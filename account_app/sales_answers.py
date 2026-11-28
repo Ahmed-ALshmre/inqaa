@@ -18,7 +18,7 @@ def same_day_delivery(question):
     arrival = r'(?:يوصل\w*|توصل\w*|يلحق\w*|التوصيل)'
     if re.search(r'وصلني|وصلتني|تاخر|وين\s+وصل|وين\s+صار|ما\s+وصل', text):
         return False
-    return bool(re.search(rf'(?<!\w){arrival}\s+(?:لنا\s+|لي\s+)?اليوم(?!\w)|'
+    return bool(re.search(rf'(?<!\w){arrival}\s+(?:(?:لنا|لي|ل\S+|داخل\s+\S+|الى\s+\S+)\s+)?اليوم(?!\w)|'
                           rf'(?<!\w)اليوم\s+(?:راح\s+)?{arrival}(?!\w)', text))
 
 

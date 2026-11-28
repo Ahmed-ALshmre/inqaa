@@ -287,10 +287,32 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(ctx['amounts'].get('total'), 15000)
         self.assertIn('total_with_delivery_check', ctx['hybrid_sales_playbook']['situations'])
 
-        # Verify fast-close checkout question is crisp & human-length
+        # Verify fast-close checkout question is crisp, human-length & neutral-safe
         close_line = wording.checkout_question('contact.details', 'female', final_detail=True)
         self.assertLessEqual(len(close_line), 75)
         self.assertIn('العنوان الكامل ورقم الموبايل', close_line)
+        neutral_line = wording.checkout_question('contact.phone', '', final_detail=True)
+        self.assertNotIn('أثبتلك', neutral_line)
+        self.assertIn('حتى أثبت الحجز', neutral_line)
+
+    def test_6_same_day_with_city_and_size_hesitation_fallback(self):
+        """'يوصل لبغداد اليوم؟' and 'بنتي ناعمة أخاف يجي كبير' recover cleanly without crashes."""
+        from account_app import sales_answers
+        _, _, policy = _make_store_and_catalog()
+        self.assertTrue(sales_answers.same_day_delivery('يوصل لبغداد اليوم؟'))
+        self.assertTrue(sales_answers.same_day_delivery('يوصل لكربلاء اليوم؟'))
+        fallback = wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'زين بنتي ناعمة أخاف يجي كبير عليها؟',
+            'question_field': None,
+            'requested_fields': [],
+            'facts': [],
+            'policies': policy,
+            'amounts': {},
+            'progress': {},
+        })
+        self.assertIsNotNone(fallback)
+        self.assertIn('تفحصين', fallback[0]['text'])
 
 
 if __name__ == '__main__':

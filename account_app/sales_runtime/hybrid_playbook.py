@@ -131,11 +131,12 @@ SITUATION_PLAYBOOK = {
     },
     'size_fit_reassurance': {
         'tactic': (
-            'عند القلق من القياس أو القصة: طمأنيها من بيانات القياس المثبتة وذكّريها '
-            'إن الفحص والقياس كدام المندوب قبل الدفع.'
+            'عند القلق من القياس أو القصة ("بنتي ناعمة / أخاف يجي كبير"): لا تضمنين ملاءمة القياس بكلمات مثل '
+            '«يجي مضبوط» أو «كلش مناسب»؛ طمأنيها فقط بنطاق قياسات الموديل وبحق الفحص والقياس كدام المندوب قبل الدفع.'
         ),
         'example': (
-            'لا تشيلين هم عيوني، هالقياس ضمن نطاق الموديل، وهم تفحصينه كدام المندوب قبل الدفع 🌷'
+            'لا تشيلين هم عيوني، تكدرين تفحصين القطعة وتقيسيها كدام المندوب قبل الدفع، '
+            'وإذا ما رهمت ترجع وياه بدون ما تدفعين أي شي 🌷'
         ),
     },
 }
@@ -143,6 +144,10 @@ SITUATION_PLAYBOOK = {
 
 def is_inspection_risk_question(text: str) -> bool:
     return bool(INSPECTION_RISK_RE.search(checkout.normalized(text or '')))
+
+
+def is_size_hesitation_question(text: str) -> bool:
+    return bool(SIZE_HESITATION_RE.search(checkout.normalized(text or '')))
 
 
 def is_total_with_delivery_question(text: str) -> bool:
@@ -318,3 +323,14 @@ def deterministic_inspection_risk_line(policy):
             'إذا ما طابق أو ما عجبج يرجع وياه مباشرة وما تدفعين أي شي حتى التوصيل ما تدفعين 🌷'
         )
     return None
+
+
+def deterministic_size_hesitation_line(policy):
+    """Safe, non-guaranteeing fit reassurance fallback when customer worries about fit."""
+    policy_text = checkout.normalized((policy or {}).get('inspection_policy') or '')
+    if policy_text and re.search(r'فحص|يرجع|بدون\s*دفع|قبل\s*الدفع', policy_text):
+        return (
+            'لا تشيلين هم عيوني، تكدرين تفحصين القطعة وتقيسيها كدام المندوب براحتج قبل الدفع، '
+            'وإذا ما رهمت ترجع وياه مباشرة بدون ما تدفعين أي شي 🌷'
+        )
+    return 'لا تشيلين هم عيوني، قياسات الموديل موضحة وبخدمتج بأي استفسار قبل التثبيت 🌷'

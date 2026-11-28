@@ -144,11 +144,16 @@ def validate_next_step(parts, step):
 
 
 def checkout_question(field, gender, *, final_detail):
-    welcome = 'من عيوني' if gender == 'female' else 'عيني'
     labels = {'contact.phone': 'رقم الموبايل', 'contact.address': 'العنوان الكامل',
               'contact.province': 'المحافظة', 'contact.details': 'العنوان الكامل ورقم الموبايل'}
-    request = 'باقي بس' if final_detail else 'دزّيلي' if gender == 'female' else 'دزلي'
-    return f'{welcome}، {request} {labels[field]} حتى أثبتلج الحجز مباشرة 🌷' if gender == 'female' else f'{welcome}، {request} {labels[field]} حتى أثبتلك الحجز مباشرة 🌷'
+    if gender == 'female':
+        request = 'باقي بس' if final_detail else 'دزّيلي'
+        return f'من عيوني، {request} {labels[field]} حتى أثبتلج الحجز مباشرة 🌷'
+    if gender == 'male':
+        request = 'باقي بس' if final_detail else 'دزلي'
+        return f'عيني، {request} {labels[field]} حتى أثبتلك الحجز مباشرة 🌷'
+    request = 'باقي بس' if final_detail else 'دزّولنا'
+    return f'من عيوني، {request} {labels[field]} حتى أثبت الحجز مباشرة 🌷'
 
 
 def fact_recovery_parts(context):
@@ -258,6 +263,8 @@ def fact_recovery_parts(context):
         if zero_risk:
             lines.append(zero_risk)
             covered.update({'inspection_policy', 'payment'})
+    elif hybrid_playbook.is_size_hesitation_question(message):
+        lines.append(hybrid_playbook.deterministic_size_hesitation_line(context.get('policies')))
     for field in context.get('requested_fields', ()):
         value = facts.get(field)
         if field in covered or not isinstance(value, str) or len(value) > 215 or field == 'sizes' and value == 'none':
