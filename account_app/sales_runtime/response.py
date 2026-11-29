@@ -799,6 +799,7 @@ class Responses:
                 matching_sizes = list(dict.fromkeys(row['size'] for row in
                     variant_inventory.choices(product, color=chosen_color) if row['size']))
                 step_options = matching_sizes if len(matching_sizes) <= 2 else []
+        product_promos = hybrid_playbook.extract_product_promotions(product) if product else None
         context = dict(
             mode=mode, state=state, facts=allowed_facts, product_facts=product_facts,
             **({'current_product': dict(
@@ -807,6 +808,13 @@ class Responses:
                 stock='متوفر' if product_albums.stock_state(product) == 'available' else 'مخلص',
                 sizes=customer_copy.fact(product.get('sizes') or ''),
                 colors=customer_copy.fact(product.get('colors') or ''),
+                **({'clearance': True} if product_promos and product_promos['clearance'] else {}),
+                **({'has_discount': True} if product_promos and product_promos['has_discount'] else {}),
+                **({'offer': product_promos['offer']} if product_promos and product_promos['offer'] else {}),
+                **({'sales_cues': product_promos['sales_cues']} if product_promos and product_promos['sales_cues'] else {}),
+                **({'low_stock': True} if product_promos and product_promos['low_stock'] else {}),
+                **({'free_delivery_at_pieces': product_promos['free_delivery_at_pieces']}
+                   if product_promos and product_promos['free_delivery_at_pieces'] else {}),
             )} if product else {}),
             **({'consultant_guidance': outcome['consultant_guidance']} if outcome.get('consultant_guidance') else {}),
             question_field=question, goal=plan.get('goal',''), policies=policy,
@@ -873,6 +881,7 @@ class Responses:
                     'occasions': p.get('occasions') or [],
                     'groups': p.get('recommendation_groups') or [],
                     'sizes': customer_copy.fact(p.get('sizes') or '')[:60],
+                    **({'clearance': True} if p.get('clearance') is True else {}),
                 }
                 if not amounts:
                     entry_map['price'] = customer_copy.fact(str(p.get('price') or ''))[:40]
@@ -1386,7 +1395,7 @@ class Responses:
             return None
         clean = checkout.normalized(context.get('customer_message', '')).strip(' .!؟?،🌷🌹❤🌸').lower()
         clean = re.sub(r'\s+(?:حبيبتي|عيني|حبي|عمري|حياتي|خويه|اخي|اختي)$', '', clean).strip()
-        if re.fullmatch(r'(?:(?:السلام|سلام)\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?|مرحبا|مراحب|هلاو?|هلو+|صباح الخير|مساء الخير|شلونكم|شخباركم|hi|hello|hey)', clean):
+        if re.fullmatch(r'(?:(?:السلام|سلام)(?:\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?)?|مرحبا|مراحب|هلاو?|هلو+|صباح (?:الخير|النور)|مساء (?:الخير|النور)|شلونكم|شخباركم|hi|hello|hey)', clean):
             greeting = ('وعليكم السلام، يا هلا بيج 🌷' if clean.startswith(('السلام', 'سلام')) else
                         'صباح النور 🌷' if clean == 'صباح الخير' else
                         'مساء النور 🌷' if clean == 'مساء الخير' else 'يا هلا بيج 🌷')

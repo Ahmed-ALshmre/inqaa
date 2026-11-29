@@ -216,7 +216,7 @@ def fact_recovery_parts(context):
     fit = progress.get('fit')
     fit_stock = context.get('value_facts', {}).get('fit_availability', {}).get('stock')
     message = context['customer_message']
-    if fit and ('sizes' in requested or sales_answers.fit_question(message)):
+    if fit and ('sizes' in requested or sales_answers.fit_question(message) or not fit['within_catalog_range']):
         if not fit['within_catalog_range']:
             lines.append('حبيبتي هالقياس للأسف ما يرهمج بهالموديل، بس تدللين نكدر نشوفلج غيره يناسبج.')
         elif fit_stock == 'available' and not context.get('variant_stock_feedback'):
@@ -281,14 +281,19 @@ def fact_recovery_parts(context):
         price_unit = progress.get('price_unit_quantity') or 1
         piece_label = 'القطعة' if price_unit == 1 else f'البكج ({price_unit} قطع)'
         offer_qty = context.get('promotion_quantity')
+        is_clearance = bool((context.get('current_product') or {}).get('clearance'))
+        clearance_tag = ' بالتصفية' if is_clearance else ''
         price_lines = {
-            'unit_price': f'سعر {piece_label} {{{{unit_price}}}} عيوني، والدفع عند الاستلام بعد الفحص كدام المندوب.',
-            'offer_total': (f'وعليه عرض خاص {offer_qty} قطع بـ{{{{offer_total}}}} بنفس التوصيل.'
-                            if offer_qty != 2 else 'وعليه عرض خاص القطعتين بـ{{offer_total}} بنفس التوصيل، يطلع عليج أوفر هواية.'),
-            'subtotal': 'سعر القطع {{subtotal}} عيوني.',
+            'unit_price': (f'سعر {piece_label} {{{{unit_price}}}}{clearance_tag} عيوني.'
+                           if 'total' in amounts else
+                           f'سعر {piece_label} {{{{unit_price}}}}{clearance_tag} عيوني، والدفع عند الاستلام بعد الفحص كدام المندوب.'),
+            'offer_total': (f'وعليه عرض {offer_qty} قطع بـ{{{{offer_total}}}} بنفس التوصيل.'
+                            if offer_qty != 2 else 'وعليه عرض القطعتين بـ{{offer_total}} بنفس التوصيل، يطلع عليج أوفر 🌷'),
+            'subtotal': f'سعر القطع {{{{subtotal}}}}{clearance_tag} عيوني.',
             'discount': 'والخصم {{discount}}.',
-            'delivery_fee': 'التوصيل {{delivery_fee}} لكل المحافظات مع حق الفحص كدام المندوب قبل الدفع.',
-            'total': 'المجموع الكلي ويا التوصيل {{total}} والدفع عند الاستلام.',
+            'delivery_fee': ('التوصيل {{delivery_fee}}.' if 'total' in amounts else
+                             'التوصيل {{delivery_fee}} لكل المحافظات مع حق الفحص كدام المندوب.'),
+            'total': 'المجموع {{total}} مع التوصيل، والدفع عند الاستلام بعد الفحص 🌷',
             'discounted_subtotal': 'سعر القطع بعد الخصم {{discounted_subtotal}}.',
             'alternative_price': 'وسعر البديل {{alternative_price}}.',
         }

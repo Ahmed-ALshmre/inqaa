@@ -7,7 +7,7 @@ stock, or unauthorized discounts.
 """
 import re
 
-from .. import checkout, pricing, product_albums
+from .. import checkout, customer_copy, pricing, product_albums, sales_strategy
 
 INSPECTION_RISK_RE = re.compile(
     r'(?:اذا|لو)\s+(?:ما\s*عجب|ماعجب|ما\s*يصير|مايصير|ما\s*رهم|مارهم|طلع\s+(?:اي\s+)?اشكال|مو\s+مضبوط)'
@@ -139,6 +139,16 @@ SITUATION_PLAYBOOK = {
             'وإذا ما رهمت ترجع وياه بدون ما تدفعين أي شي 🌷'
         ),
     },
+    'product_clearance_or_discount': {
+        'tactic': (
+            'هذا الموديل بصفحة المنتجات عليه تصفية أو تخفيض/عرض فعلي! أبرزِي هالميزة بعفوية وبجملة عراقية قصيرة '
+            '(مثل إنه نازل بالتصفية أو عليه عرض خاص لآخر قطع) بدون اختراع رقم خارج amounts، '
+            'وخلي الرد 1–2 فقاعة قصيرة مثل الموظفة.'
+        ),
+        'example': (
+            'هلا عيوني، هالموديل حالياً نازل بالتصفية بسعر كلش لقطة وباقي منه آخر قطع 🌷'
+        ),
+    },
 }
 
 
@@ -152,6 +162,54 @@ def is_size_hesitation_question(text: str) -> bool:
 
 def is_total_with_delivery_question(text: str) -> bool:
     return bool(TOTAL_WITH_DELIVERY_RE.search(checkout.normalized(text or '')))
+
+
+def extract_product_promotions(product):
+    """Read verified clearance, discount, offer, free-delivery, and cue signals from a product card."""
+    if not product or product_albums.stock_state(product) != 'available':
+        return None
+    offer_raw = customer_copy.fact(product.get('offer')).strip()
+    if re.search(r'لا يوجد|ماكو|ما اكو|بدون عرض|منتهي|انتهى|ملغي', checkout.normalized(offer_raw)):
+        offer_raw = ''
+    is_clearance = bool(
+        product.get('clearance') is True
+        or re.search(r'تصفي[هة]', checkout.normalized(offer_raw))
+    )
+    has_discount = False
+    discount_iqd = 0
+    try:
+        discount_iqd = pricing.product_discount(product.get('discount_iqd'))
+        _, base_price, _ = pricing.base_terms(product)
+        _, eff_price, _ = pricing.terms(product)
+        has_discount = bool(discount_iqd > 0 or eff_price < base_price)
+    except (TypeError, ValueError):
+        pass
+    if not has_discount and re.search(r'تخفيض|خصم|بدل\s+\d+', checkout.normalized(offer_raw)):
+        has_discount = True
+    free_at = None
+    try:
+        free_at, _ = pricing.delivery_terms(product)
+    except (TypeError, ValueError):
+        pass
+    cues = sales_strategy.approved_sales_cues(product)
+    qty_raw = checkout.normalized(product.get('stock_quantity')).strip()
+    low_stock = bool(
+        is_clearance
+        or 'limited_stock' in cues
+        or (qty_raw.isdecimal() and 1 <= int(qty_raw) <= 5)
+        or re.search(r'اخر\s*(?:ال)?(?:قطع|كمي[هة])|كمي[هة]\s*(?:قليل[هة]|محدود[هة])', checkout.normalized(offer_raw))
+    )
+    if not (is_clearance or has_discount or offer_raw or free_at or cues or low_stock):
+        return None
+    return {
+        'clearance': is_clearance,
+        'has_discount': has_discount,
+        'discount_iqd': discount_iqd if discount_iqd > 0 else None,
+        'offer': offer_raw[:120] if offer_raw else '',
+        'free_delivery_at_pieces': free_at,
+        'sales_cues': cues,
+        'low_stock': low_stock,
+    }
 
 
 def compute_upsell_context(product, policy, state, amounts):
@@ -243,6 +301,16 @@ def detect_situations(
     if question in {'contact.details', 'contact.phone', 'contact.address', 'contact.province'}:
         situations.append('fast_close_contact')
 
+    promos = extract_product_promotions(product) if catalog_stock == 'available' else None
+    if (
+        promos
+        and (promos['clearance'] or promos['has_discount'] or promos['offer'])
+        and not (state or {}).get('order_id')
+        and 'oos_or_size_pivot' not in situations
+        and 'objection_postpone' not in situations
+    ):
+        situations.append('product_clearance_or_discount')
+
     # Deduplicate preserving priority order
     return list(dict.fromkeys(situations))
 
@@ -275,7 +343,8 @@ def build_playbook(
         recent_messages=recent_messages,
     )
     upsell = compute_upsell_context(product, policy, state, amounts)
-    if not situations and not upsell:
+    promos = extract_product_promotions(product) if catalog_stock == 'available' else None
+    if not situations and not upsell and not promos:
         return None
 
     selected = situations[:3]
@@ -311,6 +380,8 @@ def build_playbook(
         playbook['winning_examples'] = safe_examples
     if upsell and not (state or {}).get('order_id'):
         playbook['upsell_angle'] = upsell
+    if promos and not (state or {}).get('order_id'):
+        playbook['product_promotions'] = promos
     return playbook
 
 

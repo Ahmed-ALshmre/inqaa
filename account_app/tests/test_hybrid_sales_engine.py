@@ -314,6 +314,65 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertIsNotNone(fallback)
         self.assertIn('تفحصين', fallback[0]['text'])
 
+    def test_7_product_clearance_discount_and_edge_recoveries(self):
+        """Clearance/discount product fields are exposed; bare 'سلام' and out-of-range weight recover cleanly."""
+        store, catalog, policy = _make_store_and_catalog()
+        clearance_prod = {
+            'store_id': 'baraah-kids',
+            'product_id': 'p005',
+            'product_name': 'فستان شتوي تصفية',
+            'product_type': 'فستان',
+            'audience': 'بناتي',
+            'status': 'active',
+            'stock': 'متوفر',
+            'price': '15000',
+            'discount_iqd': 5000,
+            'clearance': True,
+            'offer': 'تصفية آخر قطع',
+            'sales_cues': ['limited_stock', 'high_demand'],
+            'colors': 'أحمر',
+            'sizes': '1 إلى 3 سنوات',
+            'selection_mode': 'age',
+            'image_url': 'https://cdn.example.com/p005.jpg',
+        }
+        promos = hybrid_playbook.extract_product_promotions(clearance_prod)
+        self.assertIsNotNone(promos)
+        self.assertTrue(promos['clearance'])
+        self.assertTrue(promos['has_discount'])
+        self.assertEqual(promos['discount_iqd'], 5000)
+        self.assertTrue(promos['low_stock'])
+        self.assertIn('limited_stock', promos['sales_cues'])
+
+        pb = hybrid_playbook.build_playbook(
+            'شكد سعره؟',
+            product=clearance_prod,
+            policy=policy,
+            catalog_stock='available',
+            question='product.p005.size',
+            amounts={'unit_price': 10000},
+        )
+        self.assertIn('product_clearance_or_discount', pb['situations'])
+        self.assertTrue(pb['product_promotions']['clearance'])
+
+        # Bare "سلام" must recover cleanly without consultation failure
+        greet = Responses.greeting_recovery({'mode': 'continue', 'customer_message': 'سلام', 'question_field': 'product'})
+        self.assertIsNotNone(greet)
+        self.assertIn('وعليكم السلام', greet[0]['text'])
+
+        # Out-of-range weight ("وزني 45 كيلو") must recover cleanly with alternatives offer
+        fit_rec = wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'وزني 45 كيلو',
+            'question_field': 'alternatives.photos',
+            'requested_fields': [],
+            'facts': [],
+            'policies': policy,
+            'amounts': {},
+            'progress': {'fit': {'within_catalog_range': False}},
+        })
+        self.assertIsNotNone(fit_rec)
+        self.assertIn('ما يرهمج', fit_rec[0]['text'])
+
 
 if __name__ == '__main__':
     unittest.main()
