@@ -819,7 +819,7 @@ class Responses:
             **({'consultant_guidance': outcome['consultant_guidance']} if outcome.get('consultant_guidance') else {}),
             question_field=question, goal=plan.get('goal',''), policies=policy,
             customer_message=current, requested_fields=requested,
-            copy_budget=600 if len(requested) > 1 or quote_turn or recommendations else 380,
+            copy_budget=600 if len(requested) > 1 or quote_turn or recommendations else 290,
             quote=quote if quote_turn else None, amounts=amounts, business_feedback=feedback,
             recommendations=recommendations, value_facts=value_facts,
             catalog_memory=dict(market, matches=[], opportunity=None) if market['opportunity'] and question != 'catalog.show_option' else market,
@@ -1535,7 +1535,7 @@ class Responses:
                 raise ValueError('reply.layout: remove repetition or break long prose into complete short ideas')
             raw_parts = list(layout['reply_parts'])
             if sales_turn and not layout['exception']:
-                raw_parts = self.split_short_bubbles(raw_parts, max_len=115, max_parts=4)
+                raw_parts = self.split_short_bubbles(raw_parts, max_len=105, max_parts=4)
             parts = [dict(type='text', text=part) for part in raw_parts]
             if len(parts) > 1:
                 for part in parts:

@@ -122,11 +122,11 @@ SITUATION_PLAYBOOK = {
     },
     'fast_close_contact': {
         'tactic': (
-            'إغلاق سريع بأسلوب موظفة المحل: بمجرد اكتمال الاختيار، اختصري بفقاعة واحدة دافئة '
-            'واطلبي العنوان والرقم مباشرة لتثبيت الحجز.'
+            'إغلاق سريع بأسلوب الموظف (فقاعة واحدة قصيرة): بمجرد اكتمال الاختيار، '
+            'اطلبي الرقم والعنوان الكامل مباشرة بحرارة وبدون حشو.'
         ),
         'example': (
-            'من عيوني، بس دزيلي العنوان الكامل ورقم الموبايل حتى أثبتلج الحجز مباشرة 🌷'
+            'من عيوني، بس دزيلي رقم وعنوان كامل حتى ألحگ أحجزلج 🌷'
         ),
     },
     'size_fit_reassurance': {
@@ -142,11 +142,47 @@ SITUATION_PLAYBOOK = {
     'product_clearance_or_discount': {
         'tactic': (
             'هذا الموديل بصفحة المنتجات عليه تصفية أو تخفيض/عرض فعلي! أبرزِي هالميزة بعفوية وبجملة عراقية قصيرة '
-            '(مثل إنه نازل بالتصفية أو عليه عرض خاص لآخر قطع) بدون اختراع رقم خارج amounts، '
+            '(مثل «حالياً عليه تخفيض» أو «نازل بالتصفية») بدون اختراع رقم خارج amounts، '
             'وخلي الرد 1–2 فقاعة قصيرة مثل الموظفة.'
         ),
         'example': (
-            'هلا عيوني، هالموديل حالياً نازل بالتصفية بسعر كلش لقطة وباقي منه آخر قطع 🌷'
+            'حالياً عليه تخفيض ونازل بالتصفية بسعر كلش لقطة 🌷'
+        ),
+    },
+    'snappy_price_hook': {
+        'tactic': (
+            'افتتاحية الموظف الخاطفة (1–2 فقاعة قصيرة فقط، 8–16 كلمة): اعطي السعر/العرض مباشرة ثم سؤال واحد '
+            'سهل ومحايد (مثل «شكد عمر الطفل حياتي؟» وممنوع افتراض «بنوتج» إذا ما ذكرت الزبونة!). '
+            'أجّلي شرح الفحص والتوصيل لوقت سؤالها أو ترددها.'
+        ),
+        'example': (
+            'حالياً عليه عرض، القطعة بـ{{unit_price}} 🌷 شكد عمر الطفل حياتي؟'
+        ),
+    },
+    'two_color_upsell_close': {
+        'tactic': (
+            'حركة الموظف الذهبية لرفع السلة عند اختيار اللون: اسألي بعفوية إذا تحب تحجز اللونين سوة '
+            'بنفس التوصيل أو تختار لون واحد.'
+        ),
+        'example': (
+            'أي حياتي موجود 🌷 تحبين أحجزلج اللونين سوة بنفس التوصيل لو تختارين لون واحد؟'
+        ),
+    },
+    'instant_availability_close': {
+        'tactic': (
+            'إغلاق فوري بسطرين مثل الموظف: أكّدي التوفر باختصار وانتقلي مباشرة لسؤال الحجز قبل نفاد الكمية.'
+        ),
+        'example': (
+            'أي حياتي موجود، تحبين أحجزلج قبل لا تخلص الكمية؟'
+        ),
+    },
+    'included_items_question': {
+        'tactic': (
+            'إذا سألت عن الحذاء أو الإكسسوارات بالصورة: جاوبي بوضوح وبساطة من بيانات القطعة '
+            'وارجعي مباشرة لخطوة الاختيار أو الحجز بدون إطالة.'
+        ),
+        'example': (
+            'حياتي اللبس فقط بدون الحذاء، والقياس متوفر 🌷'
         ),
     },
 }
@@ -301,6 +337,31 @@ def detect_situations(
     if question in {'contact.details', 'contact.phone', 'contact.address', 'contact.province'}:
         situations.append('fast_close_contact')
 
+    if INCLUDED_ITEMS_RE.search(clean):
+        situations.append('included_items_question')
+
+    if question == 'purchase_intent' and catalog_stock == 'available':
+        situations.append('instant_availability_close')
+
+    if (
+        question
+        and question.endswith('.color')
+        and product
+        and catalog_stock == 'available'
+        and not (state or {}).get('order_id')
+        and len(re.split(r'[،,/|]+', str(product.get('colors') or ''))) >= 2
+    ):
+        situations.append('two_color_upsell_close')
+
+    if (
+        (amounts or {}).get('unit_price') is not None
+        and not (state or {}).get('order_id')
+        and not any(s.startswith('objection_') for s in situations)
+        and 'multi_photo_inquiry' not in situations
+        and 'oos_or_size_pivot' not in situations
+    ):
+        situations.append('snappy_price_hook')
+
     promos = extract_product_promotions(product) if catalog_stock == 'available' else None
     if (
         promos
@@ -370,9 +431,10 @@ def build_playbook(
     playbook = {
         'situations': selected,
         'style_target': {
-            'max_bubble_chars': 110,
+            'max_bubble_chars': 85,
+            'max_words_per_bubble': 16,
             'target_bubbles': '1-2',
-            'voice': 'iraqi_human_concise',
+            'voice': 'iraqi_staff_snappy',
         },
         'tactics': tactics,
     }

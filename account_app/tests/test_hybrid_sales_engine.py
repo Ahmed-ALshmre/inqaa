@@ -373,6 +373,30 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertIsNotNone(fit_rec)
         self.assertIn('ما يرهمج', fit_rec[0]['text'])
 
+    def test_8_zernio_33_booking_staff_formula_situations(self):
+        """Snappy price hook, 2-color upsell close, and instant availability close activate cleanly."""
+        _, catalog, policy = _make_store_and_catalog()
+        prod = catalog.get('p002')  # 2 colors: أحمر، كريمي
+
+        pb_hook = hybrid_playbook.build_playbook(
+            'شكد سعره؟', product=prod, policy=policy, catalog_stock='available',
+            question='product.p002.size', amounts={'unit_price': 10000},
+        )
+        self.assertIn('snappy_price_hook', pb_hook['situations'])
+        self.assertEqual(pb_hook['style_target']['voice'], 'iraqi_staff_snappy')
+
+        pb_2col = hybrid_playbook.build_playbook(
+            'عمر سنتين متوفر؟', product=prod, policy=policy, catalog_stock='available',
+            question='product.p002.color', amounts={},
+        )
+        self.assertIn('two_color_upsell_close', pb_2col['situations'])
+
+        pb_inst = hybrid_playbook.build_playbook(
+            'متوفر الأحمر عمر سنتين؟', product=prod, policy=policy, catalog_stock='available',
+            question='purchase_intent', amounts={},
+        )
+        self.assertIn('instant_availability_close', pb_inst['situations'])
+
 
 if __name__ == '__main__':
     unittest.main()
