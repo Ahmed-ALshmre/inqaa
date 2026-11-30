@@ -148,17 +148,31 @@ def contact_fields(text, previous=None):
     # A mall/hospital name must not overrule the city at the start of an address.
     locality = re.split(r"(?:قرب|مقابل|مقابيل|خلف|يم|مجاور|شارع|مول|جامع|مستشفى)\s", clean, maxsplit=1)[0]
     if declaration or not is_question:
+        province_hits = []
         for canonical, aliases in PROVINCES.items():
-            if any(re.search(r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)", locality) for alias in aliases):
-                province = canonical
-                result["province"] = canonical
-                break
+            for alias in aliases:
+                pat = r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)"
+                for m in re.finditer(pat, locality):
+                    # "حي القادسية" is a common neighborhood in Tikrit/Baghdad/Karbala, not Al-Diwaniyah province.
+                    if alias == "القادسية" and re.search(r'(?<!\w)حي\s+$', locality[:m.start()]):
+                        continue
+                    province_hits.append((m.start(), canonical))
+        if province_hits:
+            province_hits.sort(key=lambda item: item[0])
+            province = province_hits[0][1]
+            result["province"] = province
         if not province:
+            district_hits = []
             for canonical, aliases in DISTRICT_PROVINCES.items():
-                if any(re.search(r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)", locality) for alias in aliases):
-                    province = canonical
-                    result["province"] = canonical
-                    break
+                for alias in aliases:
+                    pat = r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)"
+                    m = re.search(pat, locality)
+                    if m:
+                        district_hits.append((m.start(), canonical))
+            if district_hits:
+                district_hits.sort(key=lambda item: item[0])
+                province = district_hits[0][1]
+                result["province"] = province
     removal = re.fullmatch(r"(?:احذف|احذفي|شيل|شيلي)\s+(?:كلمة\s+)?(.+?)(?:\s+من العنوان)?[.!]?$", original.strip())
     if removal and previous.get("address"):
         token = removal.group(1).strip()

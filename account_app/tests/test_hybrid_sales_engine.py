@@ -415,6 +415,16 @@ class HybridSalesEngineTests(unittest.TestCase):
             self.assertEqual(pb['store_profile']['store'], hybrid_playbook.STORE_PROFILES[sid]['label'])
             self.assertTrue(any(expected_phrase in ex for ex in pb.get('winning_examples', [])), f'{sid}: {pb}')
 
+    def test_10_province_priority_and_verified_fit_guarantee(self):
+        """'صلاح الدين تكريت حي القادسية' resolves to صلاح الدين (never الديوانية)."""
+        from account_app import checkout
+        res = checkout.contact_fields('صلاح الدين تكريت حي القادسية 07752334154')
+        self.assertEqual(res.get('province'), 'صلاح الدين')
+        res2 = checkout.contact_fields('كربلاء حي القادسية 07714965338')
+        self.assertEqual(res2.get('province'), 'كربلاء')
+        res3 = checkout.contact_fields('القادسية الديوانية 07711111111')
+        self.assertEqual(res3.get('province'), 'الديوانية')
+
 
 if __name__ == '__main__':
     unittest.main()

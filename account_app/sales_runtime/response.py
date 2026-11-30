@@ -506,7 +506,7 @@ class Responses:
             question=next((f for f in readiness['missing_fields'] if f.startswith('cart.') and f.endswith(('.color','.size','.age_months','.weight_kg'))),None)
             if product and product.get('selection_mode') == 'weight' and not fit:
                 question = next((f for f in cart_missing if f.endswith(('.size', '.weight_kg'))), question)
-        if question is None and not snap['data']['cart'] and focus:
+        if question in (None, 'cart') and not snap['data']['cart'] and focus:
             product=catalog.get(focus)
             if product.get('sizes') and product.get('size_system')!='none':
                 question=f'product.{focus}.size'
@@ -858,7 +858,8 @@ class Responses:
             action_results=dict(order_saved=bool(state.get('order_id')) and state.get('order_status')!='cancelled',
                                 carrier_contacted=False, delivery_time=policy.get('delivery_time'),
                                 omit_color_list=omit_color_list, omit_free_size_explanation=omit_free_size_explanation,
-                                discount_allowed=bool(quote_turn and quote.get('discount'))),
+                                discount_allowed=bool(quote_turn and quote.get('discount')),
+                                fit_guaranteed=bool(fit and fit['within_catalog_range'] and fit_stock == 'available' and not stock_conflict)),
             recent_messages=messages, recent_replies=accepted, greeting=greeting,
         )
         if market['opportunity'] and question != 'catalog.show_option':
