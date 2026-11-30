@@ -827,6 +827,7 @@ class Responses:
                 self.store.db, scope.store, current, bool(market['matches'])),
             hybrid_sales_playbook=hybrid_playbook.build_playbook(
                 current,
+                store_id=scope.store,
                 state=state,
                 product=product,
                 policy=policy,
@@ -1269,6 +1270,7 @@ class Responses:
                        photo_clarification=photo_clarification,
                        hybrid_sales_playbook=hybrid_playbook.build_playbook(
                            current,
+                           store_id=scope.store,
                            question=q_field,
                            amounts=amounts or {},
                            photo_clarification=photo_clarification,

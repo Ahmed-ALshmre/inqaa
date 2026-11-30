@@ -133,7 +133,7 @@ def validate_next_step(parts, step):
     if field == 'color' and question not in required:
         if not re.search(r'لون', last) and not set(step['options']).intersection(product_variants.colors(last)):
             raise ValueError('reply.next_step: ask about the color or its verified options')
-    if field == 'size' and not re.search(r'قياس|مقاس|سايز', last):
+    if field == 'size' and not re.search(r'قياس|مقاس|سايز|عمر', last):
         if not any(re.search(r'(?<!\w)' + re.escape(checkout.normalized(option)) + r'(?!\w)', last)
                    for option in step['options']):
             raise ValueError('reply.next_step: ask about the size or its verified options')

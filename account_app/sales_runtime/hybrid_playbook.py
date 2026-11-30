@@ -38,6 +38,56 @@ SIZE_HESITATION_RE = re.compile(
     r'|ناعم[هة]|ضعيف[هة]|مربرب[هة]|سمين[هة]|مو\s+مضبوط'
 )
 
+# Per-store Iraqi staff personas so every store keeps its own authentic identity
+# while sharing the proven snappy closing, upsell, and objection-handling skills.
+STORE_PROFILES = {
+    'baraah-kids': {
+        'label': 'عالم البراءة لملابس الأطفال',
+        'voice': 'دافئ وعفوي سريع (حياتي/عيوني)، مختصر جداً بفقاعة أو فقاعتين.',
+        'addressing': 'محايد للأطفال: اسألي دائماً «شكد عمر الطفل حياتي؟» وممنوع افتراض «بنوتج» إذا ما ذكرت الزبونة.',
+        'upsell_style': 'تحبين أحجزلج اللونين سوة بنفس التوصيل لو تختارين لون واحد؟',
+        'close_style': 'من عيوني، بس دزيلي رقم وعنوان كامل حتى ألحگ أحجزلج 🌷',
+        'price_hook_example': 'حالياً عليه عرض، القطعة بـ{{unit_price}} 🌷 شكد عمر الطفل حياتي؟',
+    },
+    'default': {
+        'label': 'لمسة ستور للملابس النسائية',
+        'voice': 'ودود وقريب للبنات والنساء (حبيبتي/عيوني)، مختصر ومقنع يبرز الراحة والدفء.',
+        'addressing': 'مؤنث افتراضياً (حبيبتي/عيوني)، اسألي عن الوزن أو القياس مباشرة حسب الموديل.',
+        'upsell_style': 'القطعتين بنفس التوصيل يطلعن عليج أوفر هواية، تاخذين عرض القطعتين لو قطعة وحدة؟',
+        'close_style': 'من عيوني حبيبتي، بس دزيلي العنوان الكامل ورقم الموبايل حتى أثبتلج الحجز 🌷',
+        'price_hook_example': 'هلا عيوني، القطعة بـ{{unit_price}} 🌷 شكد قياسج أو وزنج حتى أشوفلج المتوفر؟',
+    },
+    'khuyoot': {
+        'label': 'خيوط للملابس النسائية الأنيقة',
+        'voice': 'أنيق وواثق ومختصر (عيوني/حبيبتي)، يركز على القَصّة المرتبة والأناقة باللبس.',
+        'addressing': 'مؤنث افتراضياً (عيوني/حبيبتي)، اسألي عن القياس أو الوزن بدقة بدون حشو.',
+        'upsell_style': 'تكدرين تاخذين قطعتين سوة بنفس أجور التوصيل أو تستفادين من عرض القطعتين 🌷',
+        'close_style': 'من عيوني، دزيلي العنوان الكامل ورقم الموبايل حتى ألحگ أثبتلج هالقياس 🌷',
+        'price_hook_example': 'هلا عيوني، سعر القطعة {{unit_price}} 🌷 شنو قياسج حتى أتأكدلج من توفره؟',
+    },
+    'al-fatena': {
+        'label': 'الفاتنة للفساتين والأزياء الراقية',
+        'voice': 'راقي وناعم ومديح لطيف للذوق (حبيبتي/ذوقج كلش راقي)، قصير ومباشر بدون إطالة.',
+        'addressing': 'مؤنث افتراضياً (حبيبتي/عيوني)، أبرزِي فخامة الموديل للطلعة أو المناسبة حسب البيانات.',
+        'upsell_style': 'تكدرين تضيفين قطعة ثانية أو لون ثاني بنفس أجور التوصيل 🌷',
+        'close_style': 'ذوقج كلش راقي حبيبتي، بس دزيلي العنوان والرقم حتى ألحگ أفرزلج القياس 🌷',
+        'price_hook_example': 'هلا حبيبتي، سعره {{unit_price}} 🌷 يا قياس تلبسين حتى أشوفلج توفره؟',
+    },
+    'golden-threads': {
+        'label': 'خيوط الذهب لمبيعات الجملة',
+        'voice': 'تجاري محترم ومباشر وسريع (عيني/أخي)، واضح بالأرقام والكميات بدون مبالغة.',
+        'addressing': 'محترم ومباشر للتجار وأصحاب المحلات، وضّح عدد القطع بالسيرية والتفاصيل بدقة.',
+        'upsell_style': 'التوصيل ثابت للطلب كامل، وتكدر تجهز أكثر من سيرية أو موديل بنفس الشحنة.',
+        'close_style': 'تدلل عيني، بس دزلي العنوان الكامل ورقم الموبايل حتى نثبتلك الطلب مباشرة.',
+        'price_hook_example': 'هلا عيني، السعر {{unit_price}} 🌷 كم سيرية أو قطعة تحتاج؟',
+    },
+}
+
+
+def store_profile(store_id):
+    return STORE_PROFILES.get(store_id or '') or STORE_PROFILES['default']
+
+
 # Real anonymized winning Iraqi human-staff patterns distilled from Zernio + Inqaa DB corpus.
 # Kept concise (<= 110 chars per example) to anchor the writer's length and warmth.
 SITUATION_PLAYBOOK = {
@@ -379,6 +429,7 @@ def detect_situations(
 def build_playbook(
     customer_message,
     *,
+    store_id=None,
     state=None,
     product=None,
     policy=None,
@@ -391,6 +442,7 @@ def build_playbook(
     recent_messages=None,
 ):
     """Build the compact situation-aware Hybrid Sales Playbook for writer context."""
+    profile = store_profile(store_id)
     situations = detect_situations(
         customer_message,
         state=state,
@@ -410,11 +462,16 @@ def build_playbook(
 
     selected = situations[:3]
     tactics = [SITUATION_PLAYBOOK[s]['tactic'] for s in selected if s in SITUATION_PLAYBOOK]
-    examples = [
-        SITUATION_PLAYBOOK[s]['example']
-        for s in selected[:2]
-        if s in SITUATION_PLAYBOOK
-    ]
+    examples = []
+    for s in selected[:2]:
+        if s == 'snappy_price_hook':
+            examples.append(profile['price_hook_example'])
+        elif s == 'fast_close_contact':
+            examples.append(profile['close_style'])
+        elif s == 'two_color_upsell_close' and store_id != 'baraah-kids':
+            examples.append(profile['upsell_style'])
+        elif s in SITUATION_PLAYBOOK:
+            examples.append(SITUATION_PLAYBOOK[s]['example'])
 
     # Never inject an example containing a question mark when next_step.field is None,
     # or an example containing {{...}} tokens not present in amounts.
@@ -429,6 +486,11 @@ def build_playbook(
         safe_examples.append(ex)
 
     playbook = {
+        'store_profile': {
+            'store': profile['label'],
+            'voice': profile['voice'],
+            'addressing': profile['addressing'],
+        },
         'situations': selected,
         'style_target': {
             'max_bubble_chars': 85,

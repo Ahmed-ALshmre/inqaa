@@ -397,6 +397,24 @@ class HybridSalesEngineTests(unittest.TestCase):
         )
         self.assertIn('instant_availability_close', pb_inst['situations'])
 
+    def test_9_per_store_profiles_adapt_voice_and_sizing_across_all_5_stores(self):
+        """Each store gets its own authentic persona, addressing, and closing example."""
+        _, catalog, policy = _make_store_and_catalog()
+        prod = catalog.get('p002')
+        for sid, expected_phrase in [
+            ('baraah-kids', 'عمر الطفل'),
+            ('default', 'قياسج أو وزنج'),
+            ('khuyoot', 'شنو قياسج'),
+            ('al-fatena', 'يا قياس تلبسين'),
+            ('golden-threads', 'سيرية'),
+        ]:
+            pb = hybrid_playbook.build_playbook(
+                'شكد سعره؟', store_id=sid, product=prod, policy=policy,
+                catalog_stock='available', question=f'product.p002.size', amounts={'unit_price': 10000},
+            )
+            self.assertEqual(pb['store_profile']['store'], hybrid_playbook.STORE_PROFILES[sid]['label'])
+            self.assertTrue(any(expected_phrase in ex for ex in pb.get('winning_examples', [])), f'{sid}: {pb}')
+
 
 if __name__ == '__main__':
     unittest.main()
