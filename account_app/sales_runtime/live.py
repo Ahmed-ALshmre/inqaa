@@ -431,9 +431,18 @@ def make_entry(module, db, scope, allow_write):
     model = module.get_ai_model(db, 'main_model', module.MAIN_MODEL)
     # The runtime owns its attempt budget, including one Sol consultation.
     post = partial(module.ai_transport.post, max_attempts=1, budget_seconds=48)
+    from .. import image_contact
+    ocr_model = module.get_ai_model(db, 'catalog_match_model', module.CATALOG_MATCH_MODEL)
+    extract_contact = partial(
+        image_contact.extract_contact_from_image,
+        api_key=module.OPENROUTER_KEY,
+        model=ocr_model,
+        post=post,
+    )
     observe = ImageObserver(module.inbound_media.fetch, module.match_customer_image_with_catalog,
                             lambda current, url: module._archived_incoming_image_data(db, current.sender, url),
-                            match_album=module.match_customer_album_with_catalog)
+                            match_album=module.match_customer_album_with_catalog,
+                            extract_contact=extract_contact)
 
     def media(current, kind, references, products):
         from .contracts import DecisionUnavailable

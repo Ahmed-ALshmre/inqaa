@@ -425,6 +425,79 @@ class HybridSalesEngineTests(unittest.TestCase):
         res3 = checkout.contact_fields('القادسية الديوانية 07711111111')
         self.assertEqual(res3.get('province'), 'الديوانية')
 
+    def test_11_image_phone_extraction_and_e2e_booking(self):
+        """A screenshot containing an Iraqi mobile number is OCR-verified and auto-books a ready cart."""
+        from account_app import image_contact, inbound_voice
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.orders import migrate_tasks
+        from account_app.sales_runtime.preview import ImageObserver
+
+        # 1. Voice formats & clip limit upgraded
+        self.assertEqual(inbound_voice.MAX_CLIPS, 5)
+        for ext in ('.oga', '.opus', '.mp4', '.ogg', '.m4a'):
+            self.assertIn(ext, inbound_voice.FORMATS)
+
+        # 2. Strict server-side phone verification rejects garbage and normalizes Arabic digits
+        self.assertIsNone(image_contact.verify_extracted_contact({'phone': '12345', 'address': ''}))
+        ok = image_contact.verify_extracted_contact({'phone': '٠٧٧١ ٤٣٩ ٨٢٩٤', 'address': '', 'raw_text': ''})
+        self.assertEqual(ok['phone'], '07714398294')
+
+        # 3. ImageObserver returns contact_image when product_found=False and OCR finds verified phone
+        fake_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+        obs = ImageObserver(
+            fetch=lambda url, kind, base='': (fake_png, 'image', '.png', 'image/png'),
+            match=lambda img, prods: {'product_found': False, 'product_id': ''},
+            extract_contact=lambda img: {'phone': '07714398294'},
+        )
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'cust-img-phone')
+        res = obs(scope, 'image', ['https://fbcdn.net/phone_shot.png'], [])
+        self.assertEqual(res['status'], 'contact_image')
+        self.assertEqual(res['contact']['phone'], '07714398294')
+
+        # 4. E2E Entrypoint: ready cart + address + phone screenshot -> AUTOMATIC BOOKING!
+        db = sqlite3.connect(':memory:')
+        db.execute("""CREATE TABLE orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            store_id TEXT, sender_id TEXT, customer_name TEXT, phone TEXT,
+            province TEXT, address TEXT, product_id TEXT, product_name TEXT,
+            color TEXT, size TEXT, notes TEXT, status TEXT, order_items TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER,
+            is_paid INTEGER DEFAULT 0
+        )""")
+        migrate_tasks(db)
+        products = [{
+            'store_id': 'baraah-kids', 'product_id': 'p002', 'product_name': 'بدلة أطفال حمرة',
+            'price': '10000', 'colors': 'أحمر', 'sizes': '1 إلى 3 سنوات',
+            'size_system': 'age', 'selection_mode': 'age', 'age_min_months': 12, 'age_max_months': 36,
+            'status': 'active', 'stock': 'متوفر',
+        }]
+        entry = Entrypoint(
+            db, lambda sid: products, lambda sid, prov: 5000,
+            decide=lambda ctx: dict(intent='buy', changes=[], contact={}, answer={}),
+            media=obs,
+        )
+        entry.migrate()
+        sc = Scope('baraah-kids', 'zernio', 'acc1', 'cust-img-phone')
+        entry.store.append(sc, 'm0', kind='message', actor='customer', payload={'text': 'أريد الأحمر عمر سنتين'})
+        snap = entry.store.snapshot(sc)
+        def seed_ready(st):
+            st['focus_product_id'] = 'p002'
+            st['purchase_event'] = 1
+            st['cart'] = [{'line_id': 'L1', 'product_id': 'p002', 'color': 'أحمر', 'size_system': 'age', 'age_months': 24, 'quantity': 1}]
+            st['contact'] = {'province': 'أربيل', 'address': 'أربيل حي سركاريز'}
+            return {'ok': True}
+        entry.store.apply(sc, 'seed-ready', snap['version'], {}, seed_ready)
+        out = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc1',
+            sender_id='cust-img-phone', message_id='m-phone-img',
+            text='الرقم صار يمكم', media_kind='image',
+            media_ref=['https://fbcdn.net/phone_shot.png'],
+        )
+        self.assertEqual(out['action'], 'booked')
+        row = db.execute('SELECT phone, province, total_amount FROM orders').fetchone()
+        self.assertEqual(row, ('07714398294', 'أربيل', 15000))
+
 
 if __name__ == '__main__':
     unittest.main()

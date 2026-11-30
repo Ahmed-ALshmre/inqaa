@@ -216,7 +216,7 @@ class Entrypoint:
                 catalog = self.load_catalog(store_id)
                 observed = self.media(scope, media_kind, media_ref, list(catalog.products.values()))
                 if not isinstance(observed, dict) or observed.get('status') not in {
-                        'matched','ambiguous','unknown','unavailable','sticker','unsupported'}:
+                        'matched','ambiguous','unknown','unavailable','sticker','unsupported','contact_image'}:
                     raise ValueError('invalid_media_result')
                 candidates = observed.get('product_ids', [])
                 if not isinstance(candidates,list) or len(candidates)>10:
@@ -249,13 +249,35 @@ class Entrypoint:
                 color = product_variants.single_color(observed.get('observed_color'))
                 if clean['status'] == 'matched' and color:
                     clean['observed_color'] = color
+                img_contact = observed.get('contact')
+                if isinstance(img_contact, dict):
+                    verified_img_contact = {}
+                    if img_contact.get('phone'):
+                        ph = checkout.phone_number(img_contact['phone'])
+                        if ph:
+                            verified_img_contact['phone'] = ph
+                    if img_contact.get('province'):
+                        verified_img_contact['province'] = str(img_contact['province']).strip()[:80]
+                    if img_contact.get('address'):
+                        verified_img_contact['address'] = str(img_contact['address']).strip()[:500]
+                    if verified_img_contact:
+                        clean['contact'] = verified_img_contact
                 def remember(state):
                     state.setdefault('media_observations', {})[str(event['id'])] = clean
+                    if clean.get('contact'):
+                        state.setdefault('contact', {})
+                        state.setdefault('contact_events', {})
+                        for field, val in clean['contact'].items():
+                            if val:
+                                state['contact'][field] = val
+                                state['contact_events'][field] = event['id']
                     return dict(media=clean)
                 self.store.apply(scope,f"media:{event['id']}",saved['version'],dict(event_id=event['id']),remember)
                 observed = clean
             if observed['status'] == 'sticker':
                 return dict(action='skipped', event_id=event['id'])
+            if observed['status'] == 'contact_image':
+                return self.finish_turn(scope, event['id'])
             if observed['status'] == 'unsupported':
                 return self.handoff_service(scope, event['id'], 'media_type_requires_staff')
             if observed['status'] != 'matched':

@@ -520,13 +520,15 @@ class Runtime:
             # If the customer sends complete booking contact (phone + address) while a
             # known product is already in focus or cart, proceed to checkout instead of
             # stalling on an older unresolved photo.
+            is_contact_image = bool(media and media.get('status') == 'contact_image')
             booking_contact_now = bool(
-                captured.get('fields')
+                (captured.get('fields') or is_contact_image)
                 and state['contact'].get('phone')
                 and state['contact'].get('address')
             )
             confirming_active_cart = bool(cart_products and checkout.is_confirmation(text_now))
-            if (pending and (booking_contact_now or confirming_active_cart) and reference['status'] != 'known'
+            if ((pending or is_contact_image) and (booking_contact_now or confirming_active_cart or is_contact_image)
+                    and reference['status'] != 'known'
                     and (state.get('focus_product_id') or cart_products)):
                 fallback_pid = state.get('focus_product_id') or state['cart'][0]['product_id']
                 reference = dict(status='known', source='checkout', product_id=fallback_pid)

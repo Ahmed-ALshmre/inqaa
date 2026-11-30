@@ -20,11 +20,12 @@ def media_input(attachments):
 class ImageObserver:
     MAX_REFERENCES = 8
 
-    def __init__(self, fetch, match, archived=None, match_album=None):
+    def __init__(self, fetch, match, archived=None, match_album=None, extract_contact=None):
         self.fetch = fetch
         self.match = match
         self.archived = archived
         self.match_album = match_album
+        self.extract_contact = extract_contact
 
     def __call__(self, scope, kind, references, products):
         if kind != 'image':
@@ -43,6 +44,7 @@ class ImageObserver:
         positions = [{} for _ in urls]
         skipped_file = False
         latest_match = None
+        extracted_contact = {}
         for index, url in enumerate(urls):
             if not inbound_media.trusted_source(url, base):
                 unresolved = True
@@ -78,6 +80,13 @@ class ImageObserver:
                 unavailable = True
                 continue
             if not result.get('product_found') or not result.get('product_id'):
+                contact_info = self.extract_contact(image) if self.extract_contact else None
+                if isinstance(contact_info, dict) and (contact_info.get('phone') or contact_info.get('address')):
+                    for k in ('phone', 'province', 'address', 'raw_text'):
+                        if contact_info.get(k) and not extracted_contact.get(k):
+                            extracted_contact[k] = contact_info[k]
+                    positions[index] = dict(contact_image=True)
+                    continue
                 unresolved = True
                 continue
             product_id = result['product_id']
@@ -99,9 +108,13 @@ class ImageObserver:
                 observation['latest_match'] = latest_match
             return observation
         if not matches:
+            if extracted_contact:
+                return dict(status='contact_image', product_ids=[], contact=extracted_contact, positions=positions)
             return dict(status='sticker')
         observation = dict(status='matched' if len(matches) == 1 else 'ambiguous',
                            product_ids=sorted(matches), positions=positions)
+        if extracted_contact:
+            observation['contact'] = extracted_contact
         if len(matches) == 2:
             observation['verified_pair'] = True
         if len(matches) > 1 and latest_match:
