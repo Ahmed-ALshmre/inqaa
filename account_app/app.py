@@ -56,7 +56,7 @@ from flask import Flask, g, has_app_context, has_request_context, jsonify, redir
 if not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from account_app import sales_intelligence, variant_inventory
-from account_app import catalog_photo_match
+from account_app import catalog_photo_match, image_match_cache
 from account_app.sales_runtime import live as sales_runtime_live
 from account_app.sales_runtime.facts import only_same_day_question
 from account_app.sales_runtime.policies import APPROVED_DELIVERY_TIME
@@ -6132,18 +6132,15 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
 
     try:
         customer_images = [customer_image_url, *related_customer_images]
-        prefix = [
-            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
-            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference))}}
-              for reference in customer_images],
-            {
-                "type": "text",
-                "text": (
-                    SCREENSHOT_MATCH_GUIDANCE + " قارن صورة الزبون مع صور المنتجات التالية. "
-                    "اختر product_id المطابق أو NONE، وسجل لون القطعة في صورة الزبون إذا كان واضحاً."
-                ),
-            },
-        ]
+        # Put static catalog photos FIRST (prefix + groups) and dynamic customer photo LAST (suffix)
+        # so Gemini/OpenRouter automatically Prompt-Caches the static catalog across all customers!
+        prefix = [{
+            "type": "text",
+            "text": (
+                SCREENSHOT_MATCH_GUIDANCE + " هذه صور منتجات الكتالوج مع معرفاتها (PRODUCT_CANDIDATE). "
+                "بعدها ستجد صورة الزبون في نهاية الرسالة؛ قارن صورة الزبون بصور الكتالوج بدقة."
+            ),
+        }]
         groups = []
         for c in candidates:
             product_info = {
@@ -6157,22 +6154,27 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                 "text": "PRODUCT_CANDIDATE:\n" + json.dumps(product_info, ensure_ascii=False, indent=2),
             }
             for reference in c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else []):
-                groups.append([label, {"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference), catalog_ref=True), "detail": "high"}}])
+                groups.append([label, {"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference), catalog_ref=True), "detail": "low"}}])
 
-        suffix = [{
-            "type": "text",
-            "text": (
-                "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
-                "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
-                "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
-                'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
-                'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
-                'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
-            ),
-        }]
+        suffix = [
+            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
+            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference)), "detail": "high"}}
+              for reference in customer_images],
+            {
+                "type": "text",
+                "text": (
+                    "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
+                    "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
+                    "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
+                    'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
+                    'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
+                    'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
+                ),
+            },
+        ]
         if related_customer_images:
-            suffix[0]["text"] += (
-                " كل الصور في بداية الرسالة تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
+            suffix[-1]["text"] += (
+                " كل الصور في نهاية الرسالة تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
                 "في القصة والياقة والأكمام والتفاصيل، حتى إذا تغيّر اللون أو الوقفة. "
                 "إذا كانت الصور لموديلات مختلفة أو غير واضحة، أجب NONE. اترك observed_color فارغاً."
             )
@@ -6469,15 +6471,59 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
             product_id, color = exact
             return dict(product_found=True, product_id=product_id, confidence=100,
                         observed_color=color, reference_source="catalog_photo_copy")
+        # Layer 1 SQLite visual cache (SHA-256 + perceptual dHash) — 0 tokens!
+        try:
+            cache_db = get_db() if has_request_context() else None
+            if cache_db is None:
+                cache_db = sqlite3.connect(DB_PATH, timeout=5)
+                try:
+                    cached = image_match_cache.lookup(
+                        cache_db, current_store_id(), customer_image_url,
+                        [p.get("product_id") for p in (products or [])],
+                    )
+                finally:
+                    cache_db.close()
+            else:
+                cached = image_match_cache.lookup(
+                    cache_db, current_store_id(), customer_image_url,
+                    [p.get("product_id") for p in (products or [])],
+                )
+            if cached:
+                return cached
+        except Exception:
+            pass
+    def _save_to_local_cache(res):
+        if isinstance(res, dict) and res.get("product_found") and res.get("product_id"):
+            try:
+                cache_db = get_db() if has_request_context() else None
+                if cache_db is None:
+                    cache_db = sqlite3.connect(DB_PATH, timeout=5)
+                    try:
+                        image_match_cache.remember(
+                            cache_db, current_store_id(), customer_image_url,
+                            res["product_id"], res.get("observed_color") or "",
+                            source=res.get("reference_source") or "vision",
+                        )
+                    finally:
+                        cache_db.close()
+                else:
+                    image_match_cache.remember(
+                        cache_db, current_store_id(), customer_image_url,
+                        res["product_id"], res.get("observed_color") or "",
+                        source=res.get("reference_source") or "vision",
+                    )
+            except Exception:
+                pass
+        return res
     if vision_enabled:
         result = confirm_with_vision(customer_image_url, direct_candidates)
-        return dict(result, reference_source="labelled_product_images")
+        return _save_to_local_cache(dict(result, reference_source="labelled_product_images"))
     catalog_model = get_ai_model(None, "catalog_match_model", CATALOG_MATCH_MODEL)
     # Catalogue matching is independently configurable from the legacy vision
     # feature. Labelled product photos need no separately uploaded contact sheet.
     if direct_compare and catalog_enabled:
         result = confirm_with_vision(customer_image_url, direct_candidates, catalog_model=catalog_model)
-        return dict(result, reference_source="labelled_product_images")
+        return _save_to_local_cache(dict(result, reference_source="labelled_product_images"))
     image_flow(
         "04_catalog_match_start",
         customer_image_url=customer_image_url,
@@ -17120,6 +17166,10 @@ def teach_verified_product_image(db, sender_id, url, product, message_id):
         if not image_key:
             data = _download_image_to_data_url(url) if url.startswith(('https://', 'http://')) else _image_ref_for_openrouter(url)
             image_key = ai_efficiency.fingerprint(data)
+        else:
+            data = _archived_incoming_image_data(db, sender_id, url)
+        if data and isinstance(product, dict) and product.get('product_id'):
+            image_match_cache.remember(db, current_store_id(), data, product['product_id'], source='staff_link')
         return sales_learning.teach_image(db, current_store_id(), image_key, product, message_id)
     except (OSError, ValueError, TypeError, requests.RequestException, RuntimeError):
         return False  # An expired photo does not prevent the staff correction.

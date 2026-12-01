@@ -18,9 +18,9 @@ def image_url(reference, *, sheet=False, catalog_ref=False):
     if ';base64' not in header:
         raise ValueError('Unsupported inline image')
     raw = base64.b64decode(encoded, validate=True)
-    limit = 700_000 if sheet else (110_000 if catalog_ref else 350_000)
+    limit = 700_000 if sheet else (55_000 if catalog_ref else 350_000)
     with Image.open(io.BytesIO(raw)) as source:
-        edge = 2560 if sheet else (800 if catalog_ref else 1600)
+        edge = 2560 if sheet else (512 if catalog_ref else 1600)
         if len(raw) <= limit and max(source.size) <= edge and source.getexif().get(274, 1) == 1:
             return reference
         picture = ImageOps.exif_transpose(source).convert('RGB')

@@ -498,6 +498,60 @@ class HybridSalesEngineTests(unittest.TestCase):
         row = db.execute('SELECT phone, province, total_amount FROM orders').fetchone()
         self.assertEqual(row, ('07714398294', 'أربيل', 15000))
 
+    def test_12_local_sqlite_image_cache_and_zero_token_matching(self):
+        """SQLite visual cache matches exact, recompressed, and letterboxed copies locally (0 tokens)."""
+        import base64
+        import io
+        from PIL import Image, ImageDraw
+        from account_app import image_match_cache, vision_payload
+
+        # Create a patterned synthetic garment photo (200x260)
+        img = Image.new('RGB', (200, 260), (240, 235, 230))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([40, 30, 160, 230], fill=(180, 30, 50))
+        draw.ellipse([70, 60, 130, 120], fill=(250, 220, 120))
+        draw.line([40, 160, 160, 190], fill=(30, 40, 140), width=12)
+
+        buf1 = io.BytesIO()
+        img.save(buf1, format='PNG')
+        data_url_1 = 'data:image/png;base64,' + base64.b64encode(buf1.getvalue()).decode('ascii')
+
+        # Recompressed JPEG + black mobile screenshot letterbox bars (top & bottom)
+        framed = Image.new('RGB', (200, 340), (0, 0, 0))
+        framed.paste(img, (0, 40))
+        buf2 = io.BytesIO()
+        framed.save(buf2, format='JPEG', quality=65)
+        data_url_2 = 'data:image/jpeg;base64,' + base64.b64encode(buf2.getvalue()).decode('ascii')
+
+        db = sqlite3.connect(':memory:')
+        self.assertTrue(image_match_cache.remember(db, 'baraah-kids', data_url_1, 'P019', 'أحمر'))
+
+        # 1. Exact SHA-256 hit (0 tokens)
+        hit1 = image_match_cache.lookup(db, 'baraah-kids', data_url_1, ['P019', 'P020'])
+        self.assertIsNotNone(hit1)
+        self.assertEqual(hit1['product_id'], 'P019')
+        self.assertEqual(hit1['observed_color'], 'أحمر')
+        self.assertEqual(hit1['reference_source'], 'local_sha256_cache')
+
+        # 2. Recompressed + letterbox screenshot perceptual dHash hit (0 tokens!)
+        hit2 = image_match_cache.lookup(db, 'baraah-kids', data_url_2, ['P019', 'P020'])
+        self.assertIsNotNone(hit2)
+        self.assertEqual(hit2['product_id'], 'P019')
+        self.assertTrue(hit2['reference_source'].startswith('local_dhash_cache'))
+
+        # 3. Archived/deleted product is never returned from cache
+        self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', data_url_1, ['P020']))
+
+        # 4. Catalog reference thumbnail is compressed <= 512px for lower vision tokens
+        big = Image.new('RGB', (1200, 1200), (100, 150, 200))
+        b = io.BytesIO()
+        big.save(b, format='JPEG', quality=92)
+        big_url = 'data:image/jpeg;base64,' + base64.b64encode(b.getvalue()).decode('ascii')
+        small_url = vision_payload.image_url(big_url, catalog_ref=True)
+        raw_small = base64.b64decode(small_url.split(',', 1)[1])
+        with Image.open(io.BytesIO(raw_small)) as im_s:
+            self.assertLessEqual(max(im_s.size), 512)
+
 
 if __name__ == '__main__':
     unittest.main()

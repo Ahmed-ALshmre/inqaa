@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
+from . import image_match_cache
 from .inbound_media import MAX_BYTES
 
 
@@ -29,30 +30,52 @@ def _picture(source):
 @lru_cache(maxsize=512)
 def _catalog_thumbnail(path, modified_ns, size):
     photo = _picture(path)
-    return (photo.width / photo.height, photo.resize((SIDE, SIDE), Image.Resampling.LANCZOS)) if photo else None
+    if not photo:
+        return None
+    return (
+        photo.width / photo.height,
+        photo.resize((SIDE, SIDE), Image.Resampling.LANCZOS),
+        image_match_cache.compute_dhash(photo),
+    )
 
 
 def _same_photo(customer, catalog):
     ratio, photo = customer
-    reference_ratio, reference = catalog
-    if abs(ratio / reference_ratio - 1) > 0.01:
+    reference_ratio, reference = catalog[0], catalog[1]
+    if abs(ratio / reference_ratio - 1) > 0.03:
         return False
     difference = ImageChops.difference(photo, reference)
     if difference.getbbox() is None:
         return True
     # Require very small changes across the image and within each region.
     # A different garment, new crop or recolored photo goes to normal vision.
-    if max(ImageStat.Stat(difference).rms) > 2.5 or max(ImageStat.Stat(reference).stddev) < 8:
+    if max(ImageStat.Stat(difference).rms) > 4.5 or max(ImageStat.Stat(reference).stddev) < 8:
         return False
     return all(
-        max(ImageStat.Stat(difference.crop((x, y, x + TILE, y + TILE))).rms) <= 6
+        max(ImageStat.Stat(difference.crop((x, y, x + TILE, y + TILE))).rms) <= 9.5
         for y in range(0, SIDE, TILE) for x in range(0, SIDE, TILE)
     )
 
 
+def _dhash_same_photo(customer, cust_dhash, catalog):
+    """Match recompressed FB/IG copies of the same catalog photo locally (0 tokens)."""
+    ratio, photo = customer
+    reference_ratio, reference, ref_dhash = catalog
+    if abs(ratio / reference_ratio - 1) > 0.05:
+        return False
+    if image_match_cache.hamming_distance(cust_dhash, ref_dhash) > 4:
+        return False
+    if max(ImageStat.Stat(reference).stddev) < 12:
+        return False
+    margin = 6
+    box = (margin, margin, SIDE - margin, SIDE - margin)
+    diff = ImageChops.difference(photo.crop(box), reference.crop(box))
+    return max(ImageStat.Stat(diff).rms) <= 8.5
+
+
 def _screenshot_match(picture, screen, catalog):
     """Locate a catalog photo in a post, including two-column color collages."""
-    ratio, reference = catalog
+    ratio, reference = catalog[0], catalog[1]
     if max(ImageStat.Stat(reference).stddev) < 16:
         return False
     width, height = screen.size
@@ -176,10 +199,12 @@ def match_inline_photo(image, references):
     if not picture:
         return None
 
-    aspect = picture.width / picture.height
-    customer = aspect, picture.resize((SIDE, SIDE), Image.Resampling.LANCZOS)
-    screen = (picture.resize((224, round(224 / aspect)), Image.Resampling.LANCZOS)
-              if .25 <= aspect <= .77 else None)
+    trimmed_pic = image_match_cache.trim_letterbox(picture)
+    aspect = trimmed_pic.width / trimmed_pic.height
+    customer = aspect, trimmed_pic.resize((SIDE, SIDE), Image.Resampling.LANCZOS)
+    cust_dhash = image_match_cache.compute_dhash(trimmed_pic)
+    screen = (picture.resize((224, round(224 / (picture.width / picture.height))), Image.Resampling.LANCZOS)
+              if .25 <= (picture.width / picture.height) <= .77 else None)
     matches = {}
     candidates = []
     for product_id, color, filename in references:
@@ -198,6 +223,12 @@ def match_inline_photo(image, references):
             matches.setdefault(product_id, set()).add(color)
             if len(matches) > 1:
                 return None
+    if not matches:
+        for product_id, color, catalog in candidates:
+            if _dhash_same_photo(customer, cust_dhash, catalog):
+                matches.setdefault(product_id, set()).add(color)
+                if len(matches) > 1:
+                    return None
     if not matches and screen:
         assets = {}
         for pid, _, catalog in candidates:
