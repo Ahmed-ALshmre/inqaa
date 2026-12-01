@@ -91,8 +91,8 @@ def _screenshot_match(picture, screen, catalog):
         return total
 
     def windows():
-        widths = list(range(width, int(width * .84), -3))
-        widths += [round(width * factor) for factor in (.50, .48, .46, .44, .42, .40, .38)]
+        widths = list(range(width, int(width * .84), -6))
+        widths += [round(width * factor) for factor in (.76, .68, .50, .48, .46, .44, .42, .40, .38)]
         for w in dict.fromkeys(widths):
             h = round(w / ratio)
             if not width * .18 <= h <= height * .90:
@@ -177,10 +177,21 @@ def _screenshot_match(picture, screen, catalog):
             # Instagram overlays its small 1/4 carousel badge in this corner.
             # Keep the full-image RMS cap and every other regional check.
             regional.paste((0, 0, 0), (regional.width - 10, 0, regional.width, 10))
-            if max(ImageStat.Stat(diff).rms) <= 5.5 and all(
-                max(ImageStat.Stat(regional.crop((a, b, min(a + TILE, diff.width), min(b + TILE, diff.height)))).rms) <= 11
+            full_rms = max(ImageStat.Stat(diff).rms)
+            tile_rms = sorted(
+                max(ImageStat.Stat(regional.crop((a, b, min(a + TILE, diff.width), min(b + TILE, diff.height)))).rms)
                 for b in range(0, diff.height, TILE) for a in range(0, diff.width, TILE)
-            ):
+            )
+            strict_ok = full_rms <= 5.5 and tile_rms[-1] <= 11
+            # Tolerate at most 2 occluded edge tiles (e.g. TikTok/FB/IG heart/share/caption overlay)
+            # while requiring clean median and 14/16 tiles to match tightly.
+            overlay_ok = (
+                len(tile_rms) >= 9
+                and full_rms <= 9.5
+                and tile_rms[len(tile_rms) // 2] <= 6.5
+                and tile_rms[-3] <= 11.0
+            )
+            if strict_ok or overlay_ok:
                 return 'collage' if w <= width * .6 else 'single'
     return False
 

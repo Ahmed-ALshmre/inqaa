@@ -6465,33 +6465,6 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
     direct_compare = bool(direct_candidates)
     vision_enabled = direct_compare and is_store_feature_enabled("vision_enabled", VISION_ENABLED)
     catalog_enabled = is_store_feature_enabled("catalog_match_enabled", CATALOG_MATCH_ENABLED)
-    if direct_candidates and (vision_enabled or catalog_enabled):
-        exact = catalog_photo_match.match_inline_photo(customer_image_url, _local_catalog_photo_references(products))
-        if exact:
-            product_id, color = exact
-            return dict(product_found=True, product_id=product_id, confidence=100,
-                        observed_color=color, reference_source="catalog_photo_copy")
-        # Layer 1 SQLite visual cache (SHA-256 + perceptual dHash) — 0 tokens!
-        try:
-            cache_db = get_db() if has_request_context() else None
-            if cache_db is None:
-                cache_db = sqlite3.connect(DB_PATH, timeout=5)
-                try:
-                    cached = image_match_cache.lookup(
-                        cache_db, current_store_id(), customer_image_url,
-                        [p.get("product_id") for p in (products or [])],
-                    )
-                finally:
-                    cache_db.close()
-            else:
-                cached = image_match_cache.lookup(
-                    cache_db, current_store_id(), customer_image_url,
-                    [p.get("product_id") for p in (products or [])],
-                )
-            if cached:
-                return cached
-        except Exception:
-            pass
     def _save_to_local_cache(res):
         if isinstance(res, dict) and res.get("product_found") and res.get("product_id"):
             try:
@@ -6515,6 +6488,36 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
             except Exception:
                 pass
         return res
+    if direct_candidates and (vision_enabled or catalog_enabled):
+        # Layer 1 SQLite self-learning visual cache (<5ms, 0 tokens) runs FIRST!
+        try:
+            cache_db = get_db() if has_request_context() else None
+            if cache_db is None:
+                cache_db = sqlite3.connect(DB_PATH, timeout=5)
+                try:
+                    cached = image_match_cache.lookup(
+                        cache_db, current_store_id(), customer_image_url,
+                        [p.get("product_id") for p in (products or [])],
+                    )
+                finally:
+                    cache_db.close()
+            else:
+                cached = image_match_cache.lookup(
+                    cache_db, current_store_id(), customer_image_url,
+                    [p.get("product_id") for p in (products or [])],
+                )
+            if cached:
+                return cached
+        except Exception:
+            pass
+        # Layer 2 Direct catalog + phone screenshot match (0 tokens) — also teaches SQLite!
+        exact = catalog_photo_match.match_inline_photo(customer_image_url, _local_catalog_photo_references(products))
+        if exact:
+            product_id, color = exact
+            return _save_to_local_cache(dict(
+                product_found=True, product_id=product_id, confidence=100,
+                observed_color=color, reference_source="catalog_photo_copy",
+            ))
     if vision_enabled:
         result = confirm_with_vision(customer_image_url, direct_candidates)
         return _save_to_local_cache(dict(result, reference_source="labelled_product_images"))
@@ -6568,7 +6571,7 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
         if not catalog_image_urls:
             if direct_candidates:
                 result = confirm_with_vision(customer_image_url, direct_candidates, catalog_model=catalog_model)
-                return dict(result, reference_source="labelled_product_images")
+                return _save_to_local_cache(dict(result, reference_source="labelled_product_images"))
             image_flow("04_catalog_match_skipped", reason="no_catalog_images")
             print("[CatalogVision] returned NONE, no catalog images configured", flush=True)
             return {
@@ -6616,9 +6619,11 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
             # A newly added product may not appear on an older contact sheet.
             # Compare its labelled photos rather than guessing or overriding a
             # conflict/service failure from the sheet comparison.
-            return dict(confirm_with_vision(customer_image_url,direct_candidates,catalog_model=catalog_model),
-                        reference_source='labelled_product_images_after_sheet')
-        return result
+            return _save_to_local_cache(dict(
+                confirm_with_vision(customer_image_url,direct_candidates,catalog_model=catalog_model),
+                reference_source='labelled_product_images_after_sheet',
+            ))
+        return _save_to_local_cache(result)
     except Exception as exc:
         return vision_service_failure(exc)
 

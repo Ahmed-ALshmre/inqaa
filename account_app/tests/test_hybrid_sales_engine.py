@@ -542,7 +542,42 @@ class HybridSalesEngineTests(unittest.TestCase):
         # 3. Archived/deleted product is never returned from cache
         self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', data_url_1, ['P020']))
 
-        # 4. Catalog reference thumbnail is compressed <= 512px for lower vision tokens
+        # 4. Cross-phone screenshot learning: different top/bottom phone chrome still hits 0-token cache!
+        phone_a = Image.new('RGB', (300, 620), (245, 245, 245))
+        draw_a = ImageDraw.Draw(phone_a)
+        draw_a.rectangle([0, 0, 300, 40], fill=(20, 20, 20))     # iPhone dark status bar
+        draw_a.rectangle([0, 580, 300, 620], fill=(20, 20, 20))  # iPhone bottom bar
+        phone_a.paste(img.resize((260, 340)), (20, 140))
+        ba = io.BytesIO()
+        phone_a.save(ba, format='JPEG', quality=85)
+        url_a = 'data:image/jpeg;base64,' + base64.b64encode(ba.getvalue()).decode('ascii')
+
+        phone_b = Image.new('RGB', (300, 620), (245, 245, 245))
+        draw_b = ImageDraw.Draw(phone_b)
+        draw_b.rectangle([0, 0, 300, 48], fill=(230, 230, 250))  # Android light status bar
+        draw_b.rectangle([0, 565, 300, 620], fill=(220, 220, 220))  # Android nav bar
+        phone_b.paste(img.resize((260, 340)), (20, 140))
+        bb = io.BytesIO()
+        phone_b.save(bb, format='JPEG', quality=72)
+        url_b = 'data:image/jpeg;base64,' + base64.b64encode(bb.getvalue()).decode('ascii')
+
+        self.assertTrue(image_match_cache.remember(db, 'khuyoot', url_a, 'P099', 'أحمر', source='vision'))
+        hit_cross = image_match_cache.lookup(db, 'khuyoot', url_b, ['P099', 'P100'])
+        self.assertIsNotNone(hit_cross)
+        self.assertEqual(hit_cross['product_id'], 'P099')
+
+        # 5. Color-guard safety: same shape in a completely different color must NOT falsely match!
+        img_blue = Image.new('RGB', (200, 260), (240, 235, 230))
+        draw_bl = ImageDraw.Draw(img_blue)
+        draw_bl.rectangle([40, 30, 160, 230], fill=(20, 60, 200))  # Blue instead of red
+        draw_bl.ellipse([70, 60, 130, 120], fill=(180, 220, 250))
+        draw_bl.line([40, 160, 160, 190], fill=(10, 20, 80), width=12)
+        bbl = io.BytesIO()
+        img_blue.save(bbl, format='JPEG', quality=85)
+        url_blue = 'data:image/jpeg;base64,' + base64.b64encode(bbl.getvalue()).decode('ascii')
+        self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', url_blue, ['P019', 'P020']))
+
+        # 6. Catalog reference thumbnail is compressed <= 512px for lower vision tokens
         big = Image.new('RGB', (1200, 1200), (100, 150, 200))
         b = io.BytesIO()
         big.save(b, format='JPEG', quality=92)
