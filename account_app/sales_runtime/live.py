@@ -532,11 +532,18 @@ def make_entry(module, db, scope, allow_write):
                            if consultation else dict(actor=actor, text=text[:700]))
         return history
 
+    def record_runtime_usage(purpose, used_model, payload, latency_ms):
+        try:
+            module.ai_efficiency.record_usage(db, scope.store, purpose, used_model, payload, latency_ms)
+        except Exception:
+            pass
+
     return Entrypoint(db, lambda store: module.load_products_from_file(store_id=store),
         lambda store, province: module.delivery_fee_for_province(province, db),
-        DecisionGateway(model, module.OPENROUTER_KEY, post), module.get_order_confirmation_text(db),
-        media=media, writer=WriterGateway(model, module.OPENROUTER_KEY, post),
-        backup=BackupGateway(module.OPENROUTER_KEY, post),
+        DecisionGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
+        module.get_order_confirmation_text(db),
+        media=media, writer=WriterGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
+        backup=BackupGateway(module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         policy_loader=lambda store: {'delivery_time': module.get_delivery_settings(db)['delivery_time']},
         allow_write=allow_write, on_booking=partial(finish_order, module, db), text_reference=text_reference,
         product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history)

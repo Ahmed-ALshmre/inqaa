@@ -588,20 +588,57 @@ class Runtime:
                         raise ServiceRequired('cart_catalog_changed') from None
                 else:
                     raise
+            # Zero-risk post-booking pure courtesy/thanks fast-path (skips DecisionGateway -> 0 tokens!)
+            if (state.get('order_id') and not media and text_now
+                    and str(state.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}
+                    and len(text_now) <= 36 and '?' not in text_now and '؟' not in text_now):
+                norm_thanks = checkout.normalized(text_now)
+                if (re.fullmatch(
+                        r'(?:شكرا|شكران|مشكور[ةه]?|يسلمو|تسلم(?:ين|ي)?|عاشت\s*ايد(?:ك|ج)|'
+                        r'رحم\s*الله\s*والدي(?:ك|ج|كم)|بارك\s*الله\s*(?:بيك|بيج|فيك|فيج)|'
+                        r'ان\s*شاء\s*الله|تمام|اوكي?|ماشي|ممنون[ةه]?|يعطيك[م]?\s*العافي[ةه]|'
+                        r'الله\s*يرزقك[م]?|حبيبتي|عمري|عيوني|🌸|🌹|❤️|🤍|👍|🙏|😊|😍|😂|🥰|\s|[.!،])+',
+                        norm_thanks)
+                        and re.search(r'[\u0600-\u06ff🌸🌹❤️🤍👍🙏😊😍🥰]', norm_thanks)):
+                    return dict(action='continue', state_version=snap['version'], intent='continue',
+                                facts=[], question_field=None, goal=None)
             active_products=[p for p in catalog.products.values() if p.get('status','active')=='active']
-            image_fields = {'image_url', 'image_urls', 'images', 'photos', 'attachments'}
-            text_products = [{key: value for key, value in product.items() if key not in image_fields} for product in active_products]
+            relevant_ids = {line['product_id'] for line in state.get('cart', []) if line.get('product_id')}
+            for pid in (reference.get('product_id'), state.get('focus_product_id'), *(album_ids or ())):
+                if pid:
+                    relevant_ids.add(pid)
+            for item in ((media or {}).get('matched_products') or []):
+                if isinstance(item, dict) and item.get('product_id'):
+                    relevant_ids.add(item['product_id'])
+            # Strip URLs/media/empty metadata so DecisionGateway focuses cleanly with ~70% fewer tokens
+            drop_fields = {
+                'image_url', 'image_urls', 'image_colors', 'images', 'photos', 'attachments',
+                'video_url', 'ad_id', 'ad_ids', 'ref', 'visual_description', 'real_photo_notes',
+            }
+            compact_fields = (
+                'product_id', 'product_name', 'price', 'stock', 'colors', 'sizes', 'size_system',
+                'selection_mode', 'audience', 'product_type', 'product_type_label', 'product_family',
+                'weight_min_kg', 'weight_max_kg', 'age_min_months', 'age_max_months', 'category', 'offer',
+            )
+            text_products = []
+            for product in active_products:
+                pid = product.get('product_id')
+                if not relevant_ids or pid in relevant_ids:
+                    slim = {k: v for k, v in product.items() if k not in drop_fields and v not in (None, '', [], {})}
+                else:
+                    slim = {k: product[k] for k in compact_fields if product.get(k) not in (None, '', [], {})}
+                text_products.append(slim)
             context = dict(state=snap['data'], event=message_context(evidence['payload']), reference=reference,policies=policy,
                            products=text_products, readiness=initial_readiness,
                            contact_received=captured.get('fields', []),
                            available_fact_fields={p['product_id']:[f for f in PRODUCT_FACT_FIELDS if resolve_fact(catalog,p['product_id'],f,policy)] for p in active_products})
-            recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 30",
+            recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 14",
                                          (scope.key,)).fetchall()
             context['recent_messages']=(snap['data'].get('prior_conversation', []) +
-                [dict(actor=row[0], **message_context(json.loads(row[1]))) for row in reversed(recent)])[-30:]
+                [dict(actor=row[0], **message_context(json.loads(row[1]))) for row in reversed(recent)])[-14:]
             if self.history_loader:
                 context['recent_messages'] = [*self.history_loader(scope, event_id),
-                                              dict(actor='customer', **context['event'])][-30:]
+                                              dict(actor='customer', **context['event'])][-14:]
             replies=self.store.db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 10",
                                           (scope.key,)).fetchall()
             context['recent_replies']=[json.loads(row[0]) for row in reversed(replies)]

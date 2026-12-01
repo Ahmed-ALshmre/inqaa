@@ -587,6 +587,132 @@ class HybridSalesEngineTests(unittest.TestCase):
         with Image.open(io.BytesIO(raw_small)) as im_s:
             self.assertLessEqual(max(im_s.size), 512)
 
+    def test_13_main_model_prompt_caching_slim_context_and_courtesy_fastpath(self):
+        """Gemini 3.8 Flash uses Prompt Caching, slim catalog context, usage telemetry, and 0-token post-booking thanks."""
+        import json
+        from unittest.mock import MagicMock
+        from account_app.sales_runtime.gateway import DecisionGateway, WriterGateway
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope
+
+        captured_reqs = []
+        usage_events = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
+            captured_reqs.append(json)
+            resp = MagicMock()
+            resp.status_code = 200
+            if json.get('response_format', {}).get('json_schema', {}).get('name') == 'sales_decision':
+                body = {
+                    'choices': [{'finish_reason': 'stop', 'message': {'parsed': {
+                        'intent': 'continue', 'changes': [], 'contact': {'phone': None, 'address': None},
+                        'answer': {'facts': [], 'question_field': None, 'goal': 'answer', 'catalog_photos': None},
+                    }}}],
+                    'usage': {'prompt_tokens': 2500, 'completion_tokens': 80, 'prompt_tokens_details': {'cached_tokens': 1900}},
+                }
+            else:
+                body = {
+                    'choices': [{'finish_reason': 'stop', 'message': {'parsed': {
+                        'parts': [{'type': 'text', 'text': 'هلا حياتي، التوصيل خلال 24 إلى 48 ساعة.'}],
+                    }}}],
+                    'usage': {'prompt_tokens': 3100, 'completion_tokens': 45, 'prompt_tokens_details': {'cached_tokens': 2400}},
+                }
+            resp.json.return_value = body
+            return resp
+
+        dg = DecisionGateway('google/gemini-3.8-flash', 'fake-key', fake_post,
+                             on_usage=lambda p, m, pay, ms: usage_events.append((p, m, pay.get('usage'))))
+        wg = WriterGateway('google/gemini-3.8-flash', 'fake-key', fake_post,
+                           on_usage=lambda p, m, pay, ms: usage_events.append((p, m, pay.get('usage'))))
+
+        dg({'event': {'text': 'بكم'}})
+        wg({'customer_message': 'بكم'})
+
+        # 1. Both Gemini gateways emit explicit cache_control on static system message
+        self.assertEqual(len(captured_reqs), 2)
+        for req in captured_reqs:
+            sys_msg = req['messages'][0]
+            self.assertEqual(sys_msg['role'], 'system')
+            self.assertIsInstance(sys_msg['content'], list)
+            self.assertEqual(sys_msg['content'][0]['cache_control'], {'type': 'ephemeral'})
+
+        # 2. Both gateways emit usage telemetry
+        self.assertEqual([e[0] for e in usage_events], ['runtime_decision', 'runtime_writer'])
+
+        # 3. Slim catalog context strips bloated URLs/visual_description while keeping all product names/prices
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        products = [
+            {
+                'store_id': 'baraah-kids', 'product_id': 'P1', 'product_name': 'تراك أطفال', 'price': '15000', 'stock': 'available',
+                'colors': 'اسود، كريمي', 'sizes': '2-8 سنوات', 'status': 'active',
+                'image_colors': {'https://example.com/a.jpg': 'اسود', 'https://example.com/b.jpg': 'كريمي'},
+                'visual_description': 'وصف بصري طويل جداً ' * 50, 'ad_ids': ['123', '456'],
+            },
+            {
+                'store_id': 'baraah-kids', 'product_id': 'P2', 'product_name': 'فستان بناتي', 'price': '22000', 'stock': 'available',
+                'colors': 'وردي', 'sizes': '4-10 سنوات', 'status': 'active',
+                'image_colors': {'https://example.com/c.jpg': 'وردي'},
+                'visual_description': 'وصف طويل آخر ' * 50, 'notes': 'ملاحظة طويلة ' * 30,
+            },
+        ]
+        decision_contexts = []
+        writer_calls = []
+
+        def spy_decide(ctx):
+            decision_contexts.append(ctx)
+            return {
+                'intent': 'continue', 'changes': [], 'contact': {'phone': None, 'address': None},
+                'answer': {'facts': [], 'question_field': None, 'goal': 'answer', 'catalog_photos': None},
+            }
+
+        def spy_writer(ctx):
+            writer_calls.append(ctx)
+            return [{'type': 'text', 'text': 'هلا حياتي 🌸 السعر 15 ألف.'}]
+
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000, spy_decide, 'تم تثبيت الطلب.',
+            writer=spy_writer, policy_loader=lambda s: {'delivery_time': '24-48 ساعة'},
+            text_reference=lambda cur, txt, cat, preferred=None: {'source': 'text', 'product_id': 'P1'},
+        )
+        entry.migrate()
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'cust-slim-1')
+        entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc1',
+            sender_id='cust-slim-1', message_id='m1', text='مرحبا اريد تراك اطفال',
+        )
+        self.assertEqual(len(decision_contexts), 1)
+        sent_prods = {p['product_id']: p for p in decision_contexts[0]['products']}
+        self.assertIn('P1', sent_prods)
+        self.assertIn('P2', sent_prods)
+        self.assertNotIn('image_colors', sent_prods['P1'])
+        self.assertNotIn('visual_description', sent_prods['P1'])
+        self.assertNotIn('visual_description', sent_prods['P2'])
+        self.assertNotIn('notes', sent_prods['P2'])  # Non-focus product keeps compact fields only
+
+        # 4. Post-booking pure courtesy runs at 0 AI calls, while questions still invoke Gemini!
+        db.execute("CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, store_id TEXT, status TEXT)")
+        db.execute("INSERT INTO orders (id, store_id, status) VALUES ('ORD-1', 'baraah-kids', 'new')")
+        db.commit()
+        snap = entry.store.snapshot(scope)
+        entry.store.apply(scope, 'mark-booked', snap['version'], {}, lambda st: (st.update(order_id='ORD-1', order_status='new'), {'ok': True})[1])
+        before_d, before_w = len(decision_contexts), len(writer_calls)
+        entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc1',
+            sender_id='cust-slim-1', message_id='m2', text='شكراً رحم الله والديج 🌸',
+        )
+        self.assertEqual(len(decision_contexts), before_d)
+        self.assertEqual(len(writer_calls), before_w)
+        outbox = db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id DESC LIMIT 1", (scope.key,)).fetchone()
+        self.assertTrue(any(w in outbox[0] for w in ('حياتي', 'عيوني', 'حبيبتي')))
+
+        # Any real request/question after booking MUST still go to AI (never robotic!)
+        entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc1',
+            sender_id='cust-slim-1', message_id='m3', text='شكراً بس أريد أضيف قطعة ثانية ويا الطلب',
+        )
+        self.assertEqual(len(decision_contexts), before_d + 1)
+
 
 if __name__ == '__main__':
     unittest.main()

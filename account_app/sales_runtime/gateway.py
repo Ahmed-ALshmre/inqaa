@@ -1,11 +1,32 @@
 """Bounded OpenRouter adapters. Instantiation performs no I/O."""
 import json
 import re
+import time
 
 import requests
 
 from ..reply_consultant import GUIDE as ADVISOR_GUIDE, MODEL as BACKUP_MODEL
 from .contracts import DECISION_SCHEMA, WRITER_SCHEMA, clean_plan, obj, DecisionRejected, DecisionUnavailable
+
+
+def _system_message(text, model):
+    """Attach explicit OpenRouter Prompt Caching for Gemini/Claude models."""
+    lower = str(model or '').lower()
+    if 'gemini' in lower or 'claude' in lower or 'anthropic/' in lower:
+        return {
+            'role': 'system',
+            'content': [{'type': 'text', 'text': text, 'cache_control': {'type': 'ephemeral'}}],
+        }
+    return {'role': 'system', 'content': text}
+
+
+def _emit_usage(on_usage, purpose, model, response, started):
+    if on_usage is None:
+        return
+    try:
+        on_usage(purpose, model, response.json(), round((time.monotonic() - started) * 1000))
+    except Exception:
+        pass
 
 
 ADVISOR_SCHEMA = obj({
@@ -126,27 +147,28 @@ catalog_memory.opportunity تعني أن السياق يسمح باقتراح ا
 
 class DecisionGateway:
     fallback_allowed=True
-    def __init__(self, model, api_key, post=None, *, attempts=2):
+    def __init__(self, model, api_key, post=None, *, attempts=2, on_usage=None):
         if not model or not api_key:
             raise ValueError('decision_model_and_key_required')
         self.model, self.api_key, self.post = model, api_key, post or requests.post
+        self.on_usage = on_usage
         self.failures=[]
         self.attempts=attempts
 
     def __call__(self, context):
-        messages = [dict(role='system', content=INSTRUCTIONS),
+        messages = [_system_message(INSTRUCTIONS, self.model),
                     dict(role='user', content=json.dumps(context, ensure_ascii=False))]
         return self._generate(messages)
 
     def repair(self,context,previous,error):
-        messages=[dict(role='system',content=INSTRUCTIONS),
+        messages=[_system_message(INSTRUCTIONS, self.model),
                   dict(role='user',content=json.dumps(context,ensure_ascii=False)),
                   dict(role='assistant',content=json.dumps(previous,ensure_ascii=False)),
                   dict(role='user',content='لم تنفذ أي تغييرات من هذه المحاولة. صححي العملية فقط وفق الخطأ: '+error)]
         return self._generate(messages)
 
     def with_advice(self, context, advice):
-        messages = [dict(role='system', content=INSTRUCTIONS),
+        messages = [_system_message(INSTRUCTIONS, self.model),
                     dict(role='user', content=json.dumps(dict(context, consultant_guidance=advice), ensure_ascii=False))]
         return self._generate(messages, attempts=1)
 
@@ -154,6 +176,7 @@ class DecisionGateway:
         attempts = self.attempts if attempts is None else attempts
         token_limit=3500
         for attempt in range(attempts):
+            started = time.monotonic()
             response = post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
                 headers={'Authorization': 'Bearer ' + self.api_key},
                 json=dict(model=self.model, messages=messages, temperature=0,
@@ -164,6 +187,7 @@ class DecisionGateway:
             if response.status_code != 200:
                 # Billing/auth/provider failures are operational, not customer uncertainty.
                 raise DecisionUnavailable(f'decision_provider_http_{response.status_code}')
+            _emit_usage(self.on_usage, 'runtime_decision', self.model, response, started)
             try:
                 plan = structured_content(response)
                 return clean_plan(plan)
@@ -265,7 +289,6 @@ progress يوضح شنو وصل وشنو تغيّر. إذا استلمتي رق�
 إذا progress.product_unresolved صحيح، جاوبي عن الدفع والتوصيل من سياسة المتجر عند السؤال. إذا next_step.field هو product، اطلبي صورة القطعة بسؤال أو طلب قصير، ولا تفترضي سعرها أو توفرها. إذا الخطوة فارغة اكتفي بالمعلومة المعروفة؛ للتسعير وضحي أن الحساب يعتمد على تحديد القطعة من الصورة المطلوبة سابقاً، من غير سؤال جديد.
 إذا action_results.omit_free_size_explanation صحيح، اذكري الاختيار المحفوظ عند الحاجة واكتفي به. لا تعيدي عبارة فري سايز أو قياس موحد لنفس القطعة.
 إذا تفاوضت، اعترفي بطلبها وبيّني الحساب والخيار المتاح بلطف. استخدمي كل مفتاح في amounts مرة وحدة بصيغة {{المفتاح}} بحروفه الإنجليزية، مثل {{total}}. السيرفر يطبع المبلغ الصحيح. لا تكتبين أرقام أسعار إضافية. subtotal قبل الخصم، discount المبلغ المخصوم، delivery_fee أجور التوصيل، total المجموع النهائي، discounted_subtotal بعد الخصم وقبل التوصيل، وunit_price سعر عدد القطع في progress.price_unit_quantity. لا تعرضي خصماً تفاوضياً غير معتمد.
-خذي حقائق المنتج من facts وproduct_facts، والتفاصيل العامة من policies. reply_guidance أسلوب معتمد من المتجر ضمن الحقائق. لا تخترعين ندرة أو مهلة أو توصية أو موعد شحن، ولا تذكرين الرموز والأسماء الداخلية. business_feedback يبيّن التعارض؛ اقترحي من recommendations خياراً يناسب نفس الحاجة، بدون تغيير عمر الطفل أو الاختيار من عندج.
 خذي حقائق المنتج من facts وproduct_facts، والتفاصيل العامة من policies. reply_guidance أسلوب معتمد من المتجر ضمن الحقائق. لا تذكرين الرموز والأسماء الداخلية ولا تخترعين موعد شحن غير معتمد. business_feedback يبيّن التعارض؛ اقترحي من recommendations خياراً يناسب نفس الحاجة، بدون تغيير عمر الطفل أو الاختيار من عندج.
 catalog_memory يبيّن العروض الفعلية والبدائل المناسبة اللي طلبتها الزبونة. لا تذكري العدد الداخلي للمخزون. إذا سألت عن قطعة إضافية بعد تثبيت الحجز، اقترحي من matches خياراً واحداً يناسبها (وأعطي الأولوية للتصفية إذا تنطبق)، من دون الوعد بتغيير الطلب المحفوظ أو جمع أسعار المنتجين. إذا amounts فيه alternative_price استعملي {{alternative_price}} لسعر أول بديل فقط، مع توضيح وحدة بيعه. اذكري كلفة التوصيل للبديل إذا كانت ثابتة في بياناته. فرّقي بين سعر الوحدة الحالي وعرض كمية مؤهلة، وما تجمعين العرض والخصم كخصمين. learned_sales_tactics تساعدج تختارين خطوة مناسبة بأسلوبج العراقي الطبيعي.
 جاوبي على السؤال الحالي قبل أي خطوة بيع. إذا سألت عن القياس والوزن معروف، وضحي الملاءمة من progress.fit قبل سؤال اللون. إذا سألت عن الوصول اليوم، وضحي أن الوصول اليوم غير مضمون واذكري مدة المتجر، حتى إذا آخر الرسائل صور. السعر وحده ما يجاوب عن وقت الوصول.
@@ -278,10 +301,11 @@ action_results دليل الحفظ والتعديل. لا تقولي إن الط
 class WriterGateway:
     structured_sales = True
 
-    def __init__(self, model, api_key, post=None):
+    def __init__(self, model, api_key, post=None, *, on_usage=None):
         if not model or not api_key:
             raise ValueError('writer_model_and_key_required')
         self.model,self.api_key,self.post=model,api_key,post or requests.post
+        self.on_usage = on_usage
 
     def repair(self,context,previous,error):
         return self._generate(dict(context, validation_feedback=error), use_schema=error != 'writer_invalid_output')
@@ -295,18 +319,20 @@ class WriterGateway:
         guidance = (' consultant_guidance توجيه داخلي: طبّقيه فقط حسب الحقائق والسلة المحفوظة،'
                     ' وصيغي جوابج الخاص. لا تنسخي التوجيه ولا تذكري المستشار.')
         options = dict(model=self.model, temperature=0.45, max_tokens=4200,
-                       messages=[dict(role='system', content=SALES_WORDING + output + guidance),
+                       messages=[_system_message(SALES_WORDING + output + guidance, self.model),
                                  dict(role='user', content=json.dumps(context, ensure_ascii=False))])
         if use_schema:
             options.update(response_format={'type':'json_schema','json_schema':{
                 'name':'sales_wording','strict':True,'schema':WRITER_SCHEMA}},
                 provider={'require_parameters':True})
+        started = time.monotonic()
         response=post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
             headers={'Authorization':'Bearer '+self.api_key},
             json=options,
             timeout=45,allow_redirects=False)
         if response.status_code!=200:
             raise DecisionUnavailable(f'writer_provider_http_{response.status_code}')
+        _emit_usage(self.on_usage, 'runtime_writer', self.model, response, started)
         try:
             return writer_parts(response)
         except (ValueError,KeyError,IndexError,TypeError,AttributeError):
@@ -315,8 +341,9 @@ class WriterGateway:
 
 class BackupGateway:
     """Internal sales consultant. Only the runtime may apply its proposed changes."""
-    def __init__(self, api_key, post=None):
+    def __init__(self, api_key, post=None, *, on_usage=None):
         self.api_key, self.post = api_key, post or requests.post
+        self.on_usage = on_usage
 
     def advise(self, context):
         instructions = ADVISOR_GUIDE.rsplit('أرجع JSON', 1)[0] + '''
@@ -329,11 +356,12 @@ class BackupGateway:
 استعمل changes=[] إذا ماكو تصحيح مثبت أو إذا المرحلة writer أو fact. لا تقترح كتابة بيانات الاتصال.
 في مرحلة fact وجّه الموديل الرئيسي إلى الحقيقة الموجودة أو وضّح سبب بقاء المعلومة ناقصة.
 '''
+        started = time.monotonic()
         response = post_model(
             self.post, 'https://openrouter.ai/api/v1/chat/completions',
             headers={'Authorization': 'Bearer ' + self.api_key},
             json=dict(model=BACKUP_MODEL,
-                      messages=[dict(role='system', content=instructions),
+                      messages=[_system_message(instructions, BACKUP_MODEL),
                                 dict(role='user', content=json.dumps(context, ensure_ascii=False))],
                       reasoning={'effort': 'medium', 'exclude': True}, max_tokens=4200,
                       response_format={'type': 'json_schema', 'json_schema': {
@@ -342,6 +370,7 @@ class BackupGateway:
             timeout=35, allow_redirects=False)
         if response.status_code != 200:
             raise DecisionUnavailable(f'consultant_provider_http_{response.status_code}')
+        _emit_usage(self.on_usage, 'runtime_consultant', BACKUP_MODEL, response, started)
         try:
             choice = response.json()['choices'][0]
             if choice.get('finish_reason') not in {None, 'stop'} or choice['message'].get('refusal'):

@@ -87,14 +87,37 @@ class Responses:
             text = ('الحجز المسجل عدنا ملغي.' if status in {'cancelled', 'canceled', 'ملغي'}
                     else 'الطلب اللي حجزتيه مسجل عدنا.')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
+        # Zero-risk post-booking pure courtesy/thanks fast-path (0 tokens, authentic Iraqi warmth)
+        state_snap = snap['data']
+        if (mode == 'continue' and state_snap.get('order_id')
+                and str(state_snap.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}):
+            ev_payload = self.store.evidence(scope, turn_id)['payload']
+            raw_txt = (ev_payload.get('text') or '').strip()
+            has_media = (ev_payload.get('media_kind') not in (None, '', 'text')) or bool(ev_payload.get('media_ref'))
+            if raw_txt and not has_media and len(raw_txt) <= 36 and '?' not in raw_txt and '؟' not in raw_txt:
+                norm_thanks = checkout.normalized(raw_txt)
+                pure_thanks_re = re.compile(
+                    r'^(?:شكرا|شكران|مشكور[ةه]?|يسلمو|تسلم(?:ين|ي)?|عاشت\s*ايد(?:ك|ج)|'
+                    r'رحم\s*الله\s*والدي(?:ك|ج|كم)|بارك\s*الله\s*(?:بيك|بيج|فيك|فيج)|'
+                    r'ان\s*شاء\s*الله|تمام|اوكي?|ماشي|ممنون[ةه]?|يعطيك[م]?\s*العافي[ةه]|'
+                    r'الله\s*يرزقك[م]?|حبيبتي|عمري|عيوني|🌸|🌹|❤️|🤍|👍|🙏|😊|😍|😂|🥰|\s|[.!،])+$'
+                )
+                if pure_thanks_re.fullmatch(norm_thanks) and re.search(r'[\u0600-\u06ff🌸🌹❤️🤍👍🙏😊😍🥰]', norm_thanks):
+                    thanks_pool = (
+                        'بالعافية حياتي 🌸 نورتينا بأي وقت.',
+                        'يدللون عيوني 🤍 بالخدمة بأي وقت.',
+                        'ملبوس العافية حبيبتي 🌸 نورتي المتجر.',
+                    )
+                    reply_txt = thanks_pool[hash(f'{scope.key}:{turn_id}') % len(thanks_pool)]
+                    return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=reply_txt)])
         catalog = self.catalog_loader(scope.store)
         policy=self.policy_loader(scope.store)
-        recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 15",
+        recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 12",
                                      (scope.key,)).fetchall()
         messages=(snap['data'].get('prior_conversation', []) +
-                  [dict(actor=row[0], **message_context(json.loads(row[1]))) for row in reversed(recent)])[-15:]
+                  [dict(actor=row[0], **message_context(json.loads(row[1]))) for row in reversed(recent)])[-12:]
         if self.history_loader and messages:
-            messages = [*self.history_loader(scope, turn_id), messages[-1]][-15:]
+            messages = [*self.history_loader(scope, turn_id), messages[-1]][-12:]
         replies=self.store.db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 10",
                                       (scope.key,)).fetchall()
         accepted=[json.loads(row[0]) for row in reversed(replies)]
@@ -874,22 +897,21 @@ class Responses:
                     continue
                 if product_albums.stock_state(p) != 'available':
                     continue
-                entry_map = {
+                entry_map = {k: v for k, v in {
                     'name': customer_copy.fact(p.get('product_name'))[:60] or customer_copy.reply_category(p),
-                    'search_names': customer_copy.fact(str(p.get('keywords') or ''))[:80],
+                    'search_names': customer_copy.fact(str(p.get('keywords') or ''))[:60],
                     'stock': 'متوفر',
                     'audience': p.get('audience') or '',
                     'type': p.get('product_type') or '',
                     'occasions': p.get('occasions') or [],
                     'groups': p.get('recommendation_groups') or [],
-                    'sizes': customer_copy.fact(p.get('sizes') or '')[:60],
-                    **({'clearance': True} if p.get('clearance') is True else {}),
-                }
-                if not amounts:
-                    entry_map['price'] = customer_copy.fact(str(p.get('price') or ''))[:40]
+                    'sizes': customer_copy.fact(p.get('sizes') or '')[:50],
+                    'clearance': True if p.get('clearance') is True else None,
+                    'price': customer_copy.fact(str(p.get('price') or ''))[:40] if not amounts else '',
+                }.items() if v not in (None, '', [])}
                 catalog_map.append(entry_map)
             if catalog_map:
-                context['store_catalog_map'] = catalog_map[:25]
+                context['store_catalog_map'] = catalog_map[:12]
         if state.get('focus_source') == 'image' and focus:
             context['verified_photo_product_id'] = focus
         if tracked:
