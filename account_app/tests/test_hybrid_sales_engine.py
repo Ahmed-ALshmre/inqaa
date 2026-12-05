@@ -1022,6 +1022,48 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertIsNotNone(weight_rec)
         self.assertIn('لون أو قياس ثاني', ' '.join(p['text'] for p in weight_rec))
 
+    def test_17_ad_autolink_ref_and_returning_context(self):
+        """Ads arriving via ref or a newer conversation_ad_context auto-link without asking for product."""
+        import sqlite3
+        from account_app import ad_attribution, app as app_mod
+        from account_app.sales_runtime import live
+        from account_app.sales_runtime.store import Scope, Store
+
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_id TEXT, store_id TEXT, direction TEXT,
+                message_type TEXT, text TEXT, image_url TEXT,
+                ad_id TEXT, ref TEXT, raw_payload TEXT, media_json TEXT,
+                created_at TEXT
+            );
+            CREATE TABLE voice_interpretations (message_id INTEGER, store_id TEXT, transcripts TEXT);
+        """)
+        Store(db).migrate()
+        ad_attribution.init_db(db)
+
+        # 1. Ref-only message row extracts ad cleanly
+        db.execute("""INSERT INTO messages (id, sender_id, store_id, direction, message_type, text, ad_id, ref, raw_payload, media_json)
+                      VALUES (10, 'baraah-kids::u1', 'baraah-kids', 'incoming', 'text', 'السعر؟', '', 'promo_p026', '{}', '[]')""")
+        row1 = {'sender_id': 'baraah-kids::u1', 'store_id': 'baraah-kids', 'channel': 'zernio',
+                'account_id': 'a1', 'first_incoming_id': 10, 'handled_id': 0}
+        ev1, _ = live.pending_input(app_mod, db, row1, 10, 0)
+        self.assertEqual('promo_p026', (ev1.get('ad') or {}).get('ref'))
+
+        # 2. Returning customer with existing focus picks up newer conversation_ad_context
+        scope = Scope('baraah-kids', 'zernio', 'a1', 'baraah-kids::u2')
+        Store(db)._ensure(scope)
+        db.execute("UPDATE sales_v2_scopes SET data=json_set(data,'$.focus_product_id','P019') WHERE scope=?", (scope.key,))
+        ad_attribution.save(db, 'baraah-kids::u2', 50, {'_ad_context': {'ad_id': '120252262446840095'}})
+        db.execute("""INSERT INTO messages (id, sender_id, store_id, direction, message_type, text, ad_id, ref, raw_payload, media_json)
+                      VALUES (51, 'baraah-kids::u2', 'baraah-kids', 'incoming', 'text', 'شكد سعره؟', '', '', '{}', '[]')""")
+        row2 = {'sender_id': 'baraah-kids::u2', 'store_id': 'baraah-kids', 'channel': 'zernio',
+                'account_id': 'a1', 'first_incoming_id': 1, 'handled_id': 40}
+        ev2, _ = live.pending_input(app_mod, db, row2, 51, 0)
+        self.assertEqual('120252262446840095', (ev2.get('ad') or {}).get('ad_id'))
+
 
 if __name__ == '__main__':
     unittest.main()

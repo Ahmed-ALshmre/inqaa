@@ -288,8 +288,10 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         if text and text != message['image_url'] and not shared_post_caption:
             texts.append(text)
         extracted_ad = ad_attribution.extract(delivery_state.metadata(message['raw_payload']))
-        if not extracted_ad and message['ad_id'] and str(message['ad_id']).strip():
-            extracted_ad = {'ad_id': str(message['ad_id']).strip()}
+        if not extracted_ad:
+            fallback_ad = ad_attribution.normalize({'ad_id': message['ad_id'], 'ref': message['ref']})
+            if fallback_ad:
+                extracted_ad = fallback_ad
         ad = extracted_ad or ad
         incoming_media = module.message_media(message)
         photos = [item['url'] for item in incoming_media if item['type'] == 'image']
@@ -321,20 +323,23 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         scope_key = scope_for(row).key
         scope_row = db.execute('SELECT data FROM sales_v2_scopes WHERE scope=?', (scope_key,)).fetchone()
         has_focus = bool(scope_row and delivery_state.metadata(scope_row[0]).get('focus_product_id'))
-        if not row['handled_id'] or not has_focus:
-            saved = db.execute('SELECT data FROM conversation_ad_context WHERE sender_id=?',
-                               (row['sender_id'],)).fetchone()
-            context = delivery_state.metadata(saved[0]) if saved else {}
+        saved = db.execute('SELECT message_id, data FROM conversation_ad_context WHERE sender_id=?',
+                           (row['sender_id'],)).fetchone()
+        saved_msg_id = (saved['message_id'] or 0) if saved else 0
+        new_ad_context = bool(saved_msg_id and saved_msg_id > (row['handled_id'] or 0))
+        if not row['handled_id'] or not has_focus or new_ad_context:
+            context = delivery_state.metadata(saved['data']) if saved else {}
             stamp = module.sales_engagement.timestamp(context.get('captured_at'))
-            if context.get('ad_id') and (
+            if any(context.get(k) for k in ('ad_id', 'ref', 'source_url')) and (
                 not stamp or timedelta(0) <= datetime.now(module.BAGHDAD_TZ) - stamp < timedelta(days=7)
             ):
                 ad = context
             if not ad:
                 ad_msg = db.execute(
-                    '''SELECT ad_id, raw_payload, created_at FROM messages
+                    '''SELECT ad_id, ref, raw_payload, created_at FROM messages
                        WHERE sender_id=? AND store_id=? AND direction='incoming'
-                         AND ad_id IS NOT NULL AND TRIM(ad_id) != ''
+                         AND ((ad_id IS NOT NULL AND TRIM(ad_id) != '')
+                              OR (ref IS NOT NULL AND TRIM(ref) != ''))
                        ORDER BY id DESC LIMIT 1''',
                     (row['sender_id'], row['store_id']),
                 ).fetchone()
@@ -342,7 +347,7 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
                     msg_stamp = module.sales_engagement.timestamp(ad_msg['created_at'])
                     if not msg_stamp or timedelta(0) <= datetime.now(module.BAGHDAD_TZ) - msg_stamp < timedelta(days=7):
                         ad = (ad_attribution.extract(delivery_state.metadata(ad_msg['raw_payload']))
-                              or {'ad_id': str(ad_msg['ad_id']).strip()})
+                              or ad_attribution.normalize({'ad_id': ad_msg['ad_id'], 'ref': ad_msg['ref']}))
     # A staff request takes priority even when several messages arrive together.
     text = '\n'.join(texts)
     if any(sales_playbook.human_requested(part) for part in texts):
