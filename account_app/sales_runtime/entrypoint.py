@@ -9,7 +9,7 @@ from .cart import Catalog
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
-from .intent import explicit_cancellation
+from .intent import explicit_cancellation, exchange_or_return_request
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .runtime import Runtime
@@ -141,6 +141,8 @@ class Entrypoint:
                        re.search(r'يرد|مخلي|انت|انتي|بوت',clean) and not re.search(r'صور|اعلان|فيديو',clean))
         if sales_playbook.human_requested(text) or identity_typo:
             return self.handoff_service(scope,event['id'],'customer_requested_human')
+        if exchange_or_return_request(text, has_order=bool(state.get('order_id'))):
+            return self.handoff_service(scope, event['id'], 'exchange_or_return')
         prior_order = bool(re.search(
             r'عندي\s+طلب|وين\s+(?:صار|طلبي)|طلع\s+طلب|متابع[ةه]\s+طلب|ما\s*وصل\s+(?:ال)?طلب|تاخر\s+(?:ال)?طلب|'
             r'(?:طلبت|وصيت|حجزت|طلب\s+قبل).{0,35}(?:قبل|يومين|ايام|البارحه|البارحة|بعده)|'
@@ -182,7 +184,9 @@ class Entrypoint:
             r'|نسيتون[يى].{0,18}(?:ال)?طلب|حجزت.{0,28}انتظر\s+يوصل|ما\s*وصل(?:ني|تني|نا|ت|ل)?\s*(?:ال)?طلب'
             r'|(?:شوكت|اشوكت|يمتى|متى)\s+(?:يجي|يوصل|يصل|توصل|تصل)\s+(?:ال)?طلب'
             r'|(?:طلبي|حجزي|الطلب)\s+(?:ماكو|ما\s*ا*ج[ىاهة]|ما\s*وصل|وين[هة]?|تاخر|ات[اأ]خر)'
-            r'|(?:ماكو|وين|ما\s*ا*ج[ىاهة]|ما\s*وصل)\s+(?:طلبي|حجزي|الطلب)', clean))
+            r'|(?:ماكو|وين|ما\s*ا*ج[ىاهة]|ما\s*وصل)\s+(?:طلبي|حجزي|الطلب)'
+            r'|(?:اذا|اذه|لو)\s+(?:ما\s*(?:وصل|جه|اجه|اجاني)).{0,25}(?:ارفض|ارفظ|ماريد|ما\s*اريد|الغي)'
+            r'|(?:هسه|صار)\s+(?:اجه\s+)?(?:ليل|الليل)|بعد\s+شوكت\s+يجي|(?:لا\s+)?بعد\s+ما\s*اتصل', clean))
         carrier_request = bool(re.search(
             r'(?:اتصل(?:ي|و|وا)?|بلغ(?:ي|و|وا)?|تواصل(?:ي|و|وا)?)\s+(?:وي[هةا]?|مع|على|ع|ب)?\s*(?:ال)?مندوب|'
             r'(?:لا+[،,]?\s+)?خلي\s+(?:يدز\w*|يوصل\w*|يسلم\w*)\s+ل', clean))

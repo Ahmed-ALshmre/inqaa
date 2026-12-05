@@ -120,6 +120,35 @@ def explicit_cancellation(text):
                 and re.search(r'(?:الغي|الغاء|لغي|الغ[يه]لي)\s+(?:الطلب|الحجز|طلبي|طلب)(?!\w)', value))
 
 
+def exchange_or_return_request(text, *, has_order=False):
+    """Route any exchange/return question, request, or wrong-item complaint to human review.
+
+    Excludes normal pre-booking cart color/size/model changes (e.g. «بدليها قياس 48»
+    or «بدلي اللون لأسود») when no order has been booked yet.
+    """
+    value = normalized(text)
+    if not value:
+        return False
+    if not has_order and (color_correction(value) or photo_replaces_selection(value) or preferred_clothing_size(value)):
+        if not re.search(r'استبدال|تبديل|استرجاع|ارجاع|ترجيع|ارجع(?:ه|ها|هن)?|رجعيلي|رجعولي', value):
+            return False
+    if re.search(
+            r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
+            r'|(?<!\w)(?:استبدل(?:ه|ها|هن|لي|ولي)?|بدلولي|تبدلولي|تبدلون|تبدلو)(?!\w)'
+            r'|(?<!\w)(?:رجعيلي|رجعولي|ترجعون|ترجعو|تردون\s+(?:ال)?قطع[هة])(?!\w)'
+            r'|(?<!\w)(?:اريد|اكدر|ممكن|يصير)\s+(?:ارجع|ابدل|استبدل)(?!\w)'
+            r'|(?<!\w)(?:اذا|لو)\s+(?:ما\s*)?(?:عجب\w*|رهم\w*|طلع\w*|طابق\w*|ضبط\w*|يناسب\w*|ناسب\w*|كفى|كف[اه]|صغير|كبير).{0,25}(?:ارجع\w*|يرجع|ترجع|ابدل\w*|نبدل\w*|تبديل|استبدال|استرجاع|ارجاع)'
+            r'|(?<!\w)(?:ارجع[هها]|ارجعهن|نرجع[هها]?|ابدل[هها]|ابدلهن)\s*(?:مع|ويا|وياه|لل?مندوب|؟|\?|$)'
+            r'|(?<!\w)(?:يرجع|ترجع)\s+(?:مع|ويا|وياه)\s+(?:ال)?مندوب'
+            r'|(?:قياس|مقاس|لون|طلب|موديل)\s*(?:غلط|خطا|مخالف)'
+            r'|مبدلين\s*(?:ال)?(?:الوان|لون|قطع|طلب|قياس)'
+            r'|مو\s+نفس\s+(?:ال)?(?:الوان|القطع|الي\s+اريد|اللي\s+اريد|الموديل\s+اللي\s+طلبت)'
+            r'|(?:جاني|اجاني|وصلني|وصلتني|جتني|اجتني).{0,28}(?:صغير|كبير|غلط|مختلف|غير\s+شكل|غير\s+علام|مخالف|تالف|مشكوك)',
+            value):
+        return True
+    return False
+
+
 def constraint(text):
     value=normalized(text)
     # Politeness, fit questions and inspection questions do not suspend consent.

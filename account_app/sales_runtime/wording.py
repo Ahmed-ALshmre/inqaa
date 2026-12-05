@@ -265,6 +265,10 @@ def fact_recovery_parts(context):
             covered.update({'inspection_policy', 'payment'})
     elif hybrid_playbook.is_size_hesitation_question(message):
         lines.append(hybrid_playbook.deterministic_size_hesitation_line(context.get('policies')))
+    if (context.get('price_request') or re.search(
+            r'ما\s*بي\s*مجال|مابي\s*مجال|تخفيض|تحفيض|تحفييض|سوي\s+مجال|نزل\w*\s+السعر|غالي\s+هواي',
+            checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln for ln in lines):
+        lines.append('حبيبتي الأسعار ثابتة وعليها عرض خاص 🌷')
     for field in context.get('requested_fields', ()):
         value = facts.get(field)
         if field in covered or not isinstance(value, str) or len(value) > 215 or field == 'sizes' and value == 'none':
@@ -348,8 +352,11 @@ def fact_recovery_parts(context):
             covered.add('sizes')
             unanswered.discard('sizes')
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})
+    if question == 'product' and not lines and not unanswered and not re.search(r'[A-Za-z0-9\u0600-\u06FF]', message):
+        lines.append('أهلاً بيج عيوني، نورتينا 🌷')
     if unanswered or question and not ask or not (lines or ask and (
-            requested or context.get('verified_photo_product_id') or progress.get('contact_turn'))):
+            requested or context.get('verified_photo_product_id') or progress.get('contact_turn')
+            or product_variants.weight_answer(message))):
         return None
     if ask:
         lines.append(ask)

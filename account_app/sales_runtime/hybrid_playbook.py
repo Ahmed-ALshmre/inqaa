@@ -117,12 +117,11 @@ SITUATION_PLAYBOOK = {
     },
     'objection_inspection_risk': {
         'tactic': (
-            'إذا سألت "إذا ما عجبني أدفع توصيل؟": جاوبي بوضوح تام وطمأنة صفر-مخاطرة '
-            'حسب سياسة الفحص: تفحص وتقيس كدام المندوب وإذا ما طابق يرجع وياه بدون أي دفع حتى توصيل.'
+            'إذا سألت عن الفحص والجودة قبل الشراء: طمّنيها بحق الفحص عند الاستلام قبل الدفع فقط، '
+            'وممنوع منعاً باتاً مواعدتها بأي استبدال أو إرجاع أو ترجيع؛ أي طلب استبدال أو إرجاع يُحوّل للتدخل البشري.'
         ),
         'example': (
-            'أي عيوني أكيد، تفحصين وتقيسين كدام المندوب براحتج؛ عجبج بالعافية، '
-            'وما طابق يرجع وياه وكلشي ما تدفعين حتى توصيل ما تدفعين 🌷'
+            'إي عيوني أكيد، تفحصين القطعة وتتأكدين من الجودة والموديل كدام المندوب قبل الدفع 🌷'
         ),
     },
     'objection_delivery_fee': {
@@ -794,22 +793,20 @@ def build_playbook(
 
 
 def deterministic_inspection_risk_line(policy):
-    """Clear zero-risk fallback line when a customer asks if they pay delivery on return."""
+    """Safe pre-payment inspection reassurance without ever promising exchange or return."""
     policy_text = checkout.normalized((policy or {}).get('inspection_policy') or '')
-    if policy_text and re.search(r'فحص|يرجع|بدون\s*دفع|قبل\s*الدفع', policy_text):
+    if policy_text and re.search(r'فحص|قبل\s*الدفع', policy_text):
         return (
-            'إي عيوني أكيد، تفحصين وتقيسين كدام المندوب براحتج؛ '
-            'إذا ما طابق أو ما عجبج يرجع وياه مباشرة وما تدفعين أي شي حتى التوصيل ما تدفعين 🌷'
+            'إي عيوني أكيد، إلج حق الفحص والتأكد من القطعة كدام المندوب قبل الدفع 🌷'
         )
     return None
 
 
 def deterministic_size_hesitation_line(policy):
-    """Safe, non-guaranteeing fit reassurance fallback when customer worries about fit."""
+    """Safe, non-guaranteeing fit reassurance fallback without promising exchange or return."""
     policy_text = checkout.normalized((policy or {}).get('inspection_policy') or '')
-    if policy_text and re.search(r'فحص|يرجع|بدون\s*دفع|قبل\s*الدفع', policy_text):
+    if policy_text and re.search(r'فحص|قبل\s*الدفع', policy_text):
         return (
-            'لا تشيلين هم عيوني، تكدرين تفحصين القطعة وتقيسيها كدام المندوب براحتج قبل الدفع، '
-            'وإذا ما رهمت ترجع وياه مباشرة بدون ما تدفعين أي شي 🌷'
+            'لا تشيلين هم عيوني، تكدرين تفحصين القطعة وتتأكدين من الموديل والقياس كدام المندوب قبل الدفع 🌷'
         )
     return 'لا تشيلين هم عيوني، قياسات الموديل موضحة وبخدمتج بأي استفسار قبل التثبيت 🌷'

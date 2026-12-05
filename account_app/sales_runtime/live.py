@@ -830,7 +830,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
             deliveries = drain(module, db, entry, scope, incoming_id, allowed)
             if any(status in {'sending', 'unknown', 'rejected'} for status in deliveries):
                 response = review('تحقق من قبول الرسالة لدى مزود الإرسال قبل إعادة المحاولة')
-            elif (not deliveries and result.get('action') not in {'already_handled', 'superseded'}
+            elif (not deliveries and result.get('action') not in {'already_handled', 'superseded', 'skipped'}
                   and (result.get('reply') or {}).get('action') != 'skipped'
                   and not delivery_state.answered_turn(db, scope.store, scope.sender, incoming_id)):
                 response = review('تعذر إرسال رد تلقائي؛ تحويل فوري للموظف: empty_delivery', result)

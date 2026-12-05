@@ -314,7 +314,7 @@ CHECKER_MODEL   = os.environ.get("CHECKER_MODEL", "google/gemini-3.1-pro-preview
 VISION_MODEL    = os.environ.get("VISION_MODEL",  "google/gemini-3.1-pro-preview")
 CHECKER_ENABLED = os.environ.get("CHECKER_ENABLED", "0") == "1"
 VISION_ENABLED  = os.environ.get("VISION_ENABLED", "1") == "1"
-CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-2.5-flash")
+CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-3.5-flash-lite")
 CATALOG_MATCH_ENABLED = os.environ.get("CATALOG_MATCH_ENABLED", "1") != "0"
 CATALOG_IMAGE_PATH = os.environ.get(
     "CATALOG_IMAGE_PATH",
@@ -620,11 +620,13 @@ FOLLOWUP_REVIEW_OUTPUT_PROMPT = """Return JSON only:
 {"silent_reason":"price_hesitation|missing_info|waiting_choice|image_sent|general_interest|after_order|rejection|unknown","risk_level":"low|medium|high","reply":"short Iraqi Arabic follow-up"}"""
 
 AI_MODEL_OPTIONS = [
-    "deepseek/deepseek-chat-v3.1",
-    "google/gemini-2.5-flash",
-    "openai/gpt-5-mini",
-    "google/gemini-3.1-pro-preview",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.1-flash-lite",
     "google/gemini-3-flash-preview",
+    "google/gemini-3.1-pro-preview",
+    "deepseek/deepseek-chat-v3.1",
+    "openai/gpt-5-mini",
 ]
 
 app = Flask(__name__)
@@ -6194,6 +6196,17 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
             resp = ai_transport.post(OPENROUTER_URL,
                 headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
                 json=request_body, timeout=45)
+            if getattr(resp, 'status_code', None) == 404:
+                fallback_model = get_ai_model(None, "main_model", MAIN_MODEL)
+                if not fallback_model or fallback_model == request_body.get("model"):
+                    fallback_model = "google/gemini-3.5-flash-lite"
+                if fallback_model != request_body.get("model"):
+                    print(f"[VisionFallback] 404 on {request_body.get('model')}; retrying with {fallback_model}", flush=True)
+                    retry_body = dict(request_body, model=fallback_model)
+                    resp = ai_transport.post(OPENROUTER_URL,
+                        headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
+                        json=retry_body, timeout=45)
+                    payload['model'] = fallback_model
             resp.raise_for_status()
             response_data = resp.json()
             record_response_usage(None, 'vision_match', payload['model'], response_data)

@@ -207,7 +207,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(pb['upsell_angle']['bundle_qty'], 2)
 
     def test_4a_objection_inspection_risk_writer_and_fallback(self):
-        """'إذا ما عجبني أدفع توصيل؟' gets zero-risk human reassurance in both playbook AND fallback."""
+        """Inspection reassurance stays pre-payment ONLY — never promising exchange or return."""
         store, catalog, policy = _make_store_and_catalog()
         pb = hybrid_playbook.build_playbook(
             'إذا ما عجبني أو ما رهم أدفع فلوس التوصيل؟',
@@ -218,9 +218,11 @@ class HybridSalesEngineTests(unittest.TestCase):
             amounts={},
         )
         self.assertIn('objection_inspection_risk', pb['situations'])
-        self.assertTrue(any('ما تدفعين' in ex for ex in pb.get('winning_examples', [])))
+        self.assertTrue(any('تفحصين' in ex for ex in pb.get('winning_examples', [])))
+        self.assertFalse(any('يرجع' in ex or 'استبدال' in ex for ex in pb.get('winning_examples', [])))
 
-        # Verify deterministic fallback (fact_recovery_parts) fixes the old robotic reply!
+        # Verify deterministic fallback (fact_recovery_parts) reassures with pre-payment inspection
+        # ONLY and NEVER promises return or exchange.
         fallback = wording.fact_recovery_parts({
             'mode': 'continue',
             'customer_message': 'اذا ماعجبني ادفع فلوس التوصيل؟',
@@ -235,7 +237,9 @@ class HybridSalesEngineTests(unittest.TestCase):
         })
         self.assertIsNotNone(fallback)
         joined = ' '.join(p['text'] for p in fallback)
-        self.assertIn('حتى التوصيل ما تدفعين', joined)
+        self.assertIn('الفحص', joined)
+        self.assertNotIn('يرجع', joined)
+        self.assertNotIn('استبدال', joined)
 
     def test_4b_objections_delivery_bargaining_postpone(self):
         """Delivery fee shock, bargaining, and postponement each activate their exact winning tactic."""
@@ -931,6 +935,84 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual([], sales_answers.current_question_gaps(
             'التوصيل خلال 24 إلى 48 ساعة عيوني.', 'يوصل اليوم؟', delivery_window='من 24 ساعة إلى يومين',
         ))
+
+    def test_16_silence_fixes_and_strict_exchange_return_policy(self):
+        """Verify Dec 5 silence fixes, strict no-exchange/return handoff, and Iraqi wholesale regex fix."""
+        from account_app import sales_answers
+        from account_app.sales_runtime import copy_guard, intent
+
+        # 1. Exchange/return requests, policy questions, and wrong-item complaints MUST trigger human handoff
+        for msg in (
+            'اكو استبدال اذا ما عجبني؟',
+            'اريد ارجع القطعة',
+            'هل يمكنني إرجاع القطعة؟',
+            'اذا ما عجبني ارجعه',
+            'اجتني صغيرة اريد ابدلها',
+            'مبدلين الوان مو نفسهن',
+            'قياس غلط وصلني',
+            'رجعيلي البجامة',
+            'تبديل القياس متاح؟',
+        ):
+            self.assertTrue(intent.exchange_or_return_request(msg), msg)
+
+        # Pre-booking cart color/size edits MUST NOT be mistaken for exchange/return!
+        for msg in (
+            'بدلي اللون لأسود',
+            'بدليها الى قياس 48',
+            'مو هذا الموديل اقصد الثاني',
+            'لا اريد اسود خليها جوزي',
+        ):
+            self.assertFalse(intent.exchange_or_return_request(msg, has_order=False), msg)
+
+        # 2. copy_guard MUST reject any AI reply promising exchange or return
+        for bad_reply in (
+            'إي عيوني أكو استبدال خلال يومين.',
+            'عادي نبدللج القياس إذا ما رهم.',
+            'إذا ما عجبج يرجع مع المندوب بدون دفع.',
+            'إي نرجع القطعة عيوني لا تشيلين هم.',
+            'أكو استرجاع مجاني خلال 24 ساعة.',
+        ):
+            with self.assertRaisesRegex(ValueError, 'reply.exchange_return', msg=bad_reply):
+                copy_guard.validate_copy([{'type': 'text', 'text': bad_reply}], None)
+
+        # Safe pre-payment inspection copy without return/exchange promises MUST pass
+        copy_guard.validate_copy(
+            [{'type': 'text', 'text': 'إي عيوني، إلج حق الفحص والتأكد من القطعة كدام المندوب قبل الدفع 🌷'}],
+            None,
+        )
+
+        # 3. Iraqi "دزين لي" ("send me") MUST NOT trigger wholesale missing_fact; real "دزينة"/"درزن" MUST!
+        self.assertNotIn('wholesale', sales_answers.topics('عيوني اذا متصير زحمة بلكت دزين لي صور الطقم'))
+        self.assertIn('wholesale', sales_answers.topics('شكد سعر الدزينة؟'))
+        self.assertIn('wholesale', sales_answers.topics('شكد سعر الدرزن؟'))
+
+        # 4. Pure emoji ('🔥') and bargaining ('مابي مجال') MUST recover cleanly instead of crashing silently
+        emoji_rec = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': '🔥',
+            'question_field': 'product', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+        })
+        self.assertIsNotNone(emoji_rec)
+        self.assertIn('دزّيلي صورة', ' '.join(p['text'] for p in emoji_rec))
+
+        haggle_rec = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'مابي مجال',
+            'question_field': 'product.P1.size', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+            'current_product': {'product_id': 'P1', 'name': 'سوت تركي'},
+        })
+        self.assertIsNotNone(haggle_rec)
+        self.assertIn('الأسعار ثابتة وعليها عرض خاص', ' '.join(p['text'] for p in haggle_rec))
+
+        # 5. Weight turn on active product with valid next question recovers cleanly
+        weight_rec = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'وزني 70',
+            'question_field': 'inventory.alternative', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+            'current_product': {'product_id': 'P1', 'name': 'كيلوت'},
+        })
+        self.assertIsNotNone(weight_rec)
+        self.assertIn('لون أو قياس ثاني', ' '.join(p['text'] for p in weight_rec))
 
 
 if __name__ == '__main__':
