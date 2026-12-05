@@ -271,10 +271,6 @@ def fact_recovery_parts(context):
             continue
         if field == 'fabric':
             lines.append(f'قماشه {value} مرتب كلش، وعندج حق الفحص كدام المندوب قبل الدفع 🌷')
-        elif field == 'sizes':
-            lines.append(f'القياسات المتوفرة منه {value}.')
-        elif field == 'colors':
-            lines.append(f'الألوان المتوفرة منه {value}.')
         elif field == 'shop_address':
             lines.append(value.rstrip('.') + ' 🌷')
         elif field in labels:

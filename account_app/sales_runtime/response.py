@@ -229,7 +229,7 @@ class Responses:
             photo_prefix = self.product_photos(product, colors)[:1] or [self.no_photo(colors)]
             current = other_text
             clean = checkout.normalized(current).strip(' .،!؟?')
-        elif (self.product_photos and product and product_albums.stock_state(product) == 'available'
+        elif (not photo_text and self.product_photos and product and product_albums.stock_state(product) == 'available'
                 and not re.search(r'(?:ما|لا)\s*(?:اريد|تدز|ترسل).{0,10}صور', clean)):
             # Mixed request (e.g. "دزي الصور واللوان واريد اكس لارج" or "مكن الالوان لي عندج"):
             # attach available product/color photos alongside the AI text reply so the buyer SEES colors immediately!
