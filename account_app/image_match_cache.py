@@ -14,18 +14,18 @@ import sqlite3
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
-MAX_DHASH_DISTANCE = 5        # Legacy 64-bit fallback threshold
-AMBIGUOUS_MARGIN = 7          # Legacy 64-bit ambiguity margin
-MAX_FULL128_DISTANCE = 12     # Strict 128-bit (dHash+vHash) threshold (90.6% bit match + color guard)
-AMBIGUOUS_FULL128 = 16
-MAX_CENTER128_DISTANCE = 10   # Strict center-72% 128-bit threshold (92.2% bit match + color guard)
-AMBIGUOUS_CENTER128 = 14
-MAX_SCROLL_BAND_DIST = 4      # Strict 64-bit band match (93.8% bit match + strict color guard)
-AMBIGUOUS_SCROLL_BAND = 6
-MAX_COLOR_DIST_FULL = 12.0    # Max mean RGB channel delta (blocks wrong-color matches)
-MAX_COLOR_DIST_CENTER = 10.0
-MAX_COLOR_DIST_BAND = 8.0
-MAX_CACHE_SCAN = 2000         # Cap per-store scan for <5ms latency
+MAX_DHASH_DISTANCE = 2        # Ultra-strict 64-bit fallback (zero false positives)
+AMBIGUOUS_MARGIN = 6          # Refuse if any other active product is remotely close
+MAX_FULL128_DISTANCE = 4      # Ultra-strict 128-bit (96.9% bit match + color guard)
+AMBIGUOUS_FULL128 = 10
+MAX_CENTER128_DISTANCE = 4    # Ultra-strict center-72% 128-bit (96.9% bit match + color guard)
+AMBIGUOUS_CENTER128 = 10
+MAX_SCROLL_BAND_DIST = 2      # Ultra-strict 64-bit band match (96.9% bit match + strict color guard)
+AMBIGUOUS_SCROLL_BAND = 5
+MAX_COLOR_DIST_FULL = 5.0     # Tight RGB mean/std guard (blocks different colors/models)
+MAX_COLOR_DIST_CENTER = 4.5
+MAX_COLOR_DIST_BAND = 3.5
+MAX_CACHE_SCAN = 1200         # Cap per-store scan for <3ms latency
 
 
 def init_db(db):

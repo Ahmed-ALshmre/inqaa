@@ -37,6 +37,10 @@ SIZE_HESITATION_RE = re.compile(
     r'اخاف\s+(?:فصال|قياس|صغير|كبير|ما\s*يرهم|ما\s*يكفي)|خاف\s+(?:صغير|كبير|ما\s*يرهم)'
     r'|ناعم[هة]|ضعيف[هة]|مربرب[هة]|سمين[هة]|مو\s+مضبوط'
 )
+BUDGET_PIVOT_RE = re.compile(
+    r'(?:ام|بـ?)\s*(?:5|6|7|8|9|10|11|12|13|14|15)\b|ارخص|اقل\s+سعر|سعر\s+(?:اقل|ارخص|مناسب)'
+    r'|خلي\s+اشوف\s+(?:ام|غير|موديلات)|اكو\s+ارخص|عدكم\s+ارخص|ميزاني'
+)
 
 # Per-store Iraqi staff personas so every store keeps its own authentic identity
 # while sharing the proven snappy closing, upsell, and objection-handling skills.
@@ -236,6 +240,34 @@ SITUATION_PLAYBOOK = {
             'حياتي اللبس فقط بدون الحذاء، والقياس متوفر 🌷'
         ),
     },
+    'budget_cheaper_pivot': {
+        'tactic': (
+            'الزبونة طلبت خياراً أرخص (مثل «ام 10» أو «ارخص»): ممنوع تجاهل طلبها أو إعادة مدح الموديل الغالي! '
+            'اعرضي فوراً أقرب موديل متوفر بأقل سعر من cheaper_alternatives مع سعره واعرضي إرسال صورته.'
+        ),
+        'example': (
+            'تدللين عيوني، عدنا موديل متوفر بسعر أوفر ومرتب كلش 🌷 تحبين أدزلج صورته تشوفينه؟'
+        ),
+    },
+    'cross_model_color_pivot': {
+        'tactic': (
+            'الزبونة مصرة على لون مخلص بهذا الموديل (مثل «أريد فقط أسود»): ممنوع توديعها! '
+            'اقترحي فوراً الموديل البديل المتوفر بنفس اللون من same_color_alternatives واعرضي إرسال صورته.'
+        ),
+        'example': (
+            'حبيبتي هالموديل بهاللون خلص بقياسج، بس متوفر عدنا موديل ثاني كلش راقي وبنفس اللون! '
+            'تحبين أدزلج صورته؟'
+        ),
+    },
+    'basket_cross_sell': {
+        'tactic': (
+            'فرصة ذهبية لتكبير السلة: الزبونة مقتنعة بالقطعة الأولى؛ ذكّريها بلطف أن التوصيل ثابت للطلب كامل '
+            'واقترحي إضافة الموديل المكمّل/التصفية من basket_cross_sell أو لون ثاني سوية بنفس التوصيل.'
+        ),
+        'example': (
+            'ترا التوصيل ثابت لكل الطلب، وتكدرين تضيفين قطعة ثانية أو لون ثاني سوية بنفس التوصيل يطلع عليج أوفر 🌷'
+        ),
+    },
 }
 
 
@@ -427,6 +459,112 @@ def detect_situations(
     return list(dict.fromkeys(situations))
 
 
+def _product_unit_iqd(prod):
+    if not isinstance(prod, dict):
+        return None
+    try:
+        _, amount, _ = pricing.terms(prod)
+        if amount and int(amount) > 0:
+            return int(amount)
+    except Exception:
+        pass
+    m = re.search(r'(\d{4,6})', str(prod.get('price') or '').replace(',', ''))
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r'\b([5-9]|[1-9]\d)\s*(?:الف|ألف)\b', str(prod.get('price') or ''))
+    if m2:
+        return int(m2.group(1)) * 1000
+    return None
+
+
+def find_smart_alternatives(catalog, current_product, customer_message, *, feedback=None, inventory_feedback=None):
+    """Find grounded cheaper pivots, same-color cross-model pivots, and basket cross-sells."""
+    if catalog is None or not getattr(catalog, 'products', None):
+        return {}
+    from .. import product_variants
+    cur_id = (current_product or {}).get('product_id')
+    cur_price = _product_unit_iqd(current_product)
+    cur_audience = str((current_product or {}).get('audience') or '').strip()
+    cur_groups = set((current_product or {}).get('recommendation_groups') or [])
+    clean = checkout.normalized(customer_message or '')
+
+    available = []
+    for p in catalog.products.values():
+        if p.get('status', 'active') != 'active' or p.get('product_id') == cur_id:
+            continue
+        if p.get('recommendation_enabled') is False:
+            continue
+        if product_albums.stock_state(p) != 'available':
+            continue
+        price_iqd = _product_unit_iqd(p)
+        available.append((p, price_iqd))
+
+    result = {}
+    # 1) Cheaper / budget pivot ("ام 10", "ارخص", etc.)
+    if BUDGET_PIVOT_RE.search(clean) and available:
+        priced = [(p, pr) for p, pr in available if pr is not None]
+        if cur_price:
+            cheaper = [(p, pr) for p, pr in priced if pr < cur_price]
+        else:
+            cheaper = priced
+        cheaper.sort(key=lambda x: x[1])
+        top = cheaper[:2] or sorted(priced, key=lambda x: x[1])[:2]
+        if top:
+            result['cheaper_alternatives'] = [
+                {
+                    'product_id': p['product_id'],
+                    'name': customer_copy.fact(p.get('product_name'))[:55],
+                    'price_iqd': pr,
+                    'price_text': customer_copy.chat_amount(pr),
+                    'colors': customer_copy.fact(p.get('colors') or '')[:50],
+                    'sizes': customer_copy.fact(p.get('sizes') or '')[:50],
+                }
+                for p, pr in top
+            ]
+
+    # 2) Cross-model same-color pivot ("اريد فقط اسود" when black is OOS in current model)
+    wanted_colors = product_variants.requested(customer_message or '')['colors']
+    if not wanted_colors and feedback and feedback.get('field') == 'color' and feedback.get('requested'):
+        wanted_colors = [str(feedback['requested'])]
+    if wanted_colors and (inventory_feedback or (feedback and feedback.get('field') in {'color', 'size'})
+                          or (current_product and product_albums.stock_state(current_product) == 'out')):
+        target_color = wanted_colors[0]
+        matching_color = []
+        for p, pr in available:
+            p_colors = product_variants.colors(p.get('colors'))
+            if target_color in p_colors:
+                matching_color.append((p, pr))
+        if matching_color:
+            matching_color.sort(key=lambda x: (0 if str(x[0].get('audience') or '') == cur_audience else 1, x[1] or 999999))
+            result['same_color_alternatives'] = [
+                {
+                    'product_id': p['product_id'],
+                    'name': customer_copy.fact(p.get('product_name'))[:55],
+                    'color': target_color,
+                    'price_text': customer_copy.chat_amount(pr) if pr else customer_copy.fact(str(p.get('price') or ''))[:35],
+                    'sizes': customer_copy.fact(p.get('sizes') or '')[:50],
+                }
+                for p, pr in matching_color[:2]
+            ]
+
+    # 3) Basket-enlargement cross-sell (complementary / clearance available item in same store)
+    if current_product and available:
+        def cross_score(item):
+            p, pr = item
+            same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
+            is_clear = 0 if p.get('clearance') is True else 1
+            same_aud = 0 if (cur_audience and str(p.get('audience') or '') == cur_audience) else 1
+            return (same_group, is_clear, same_aud, pr or 999999)
+        best_p, best_pr = min(available, key=cross_score)
+        result['basket_cross_sell'] = {
+            'product_id': best_p['product_id'],
+            'name': customer_copy.fact(best_p.get('product_name'))[:55],
+            'price_text': customer_copy.chat_amount(best_pr) if best_pr else customer_copy.fact(str(best_p.get('price') or ''))[:35],
+            'clearance': bool(best_p.get('clearance')),
+        }
+    return result
+
+
 def build_playbook(
     customer_message,
     *,
@@ -441,6 +579,9 @@ def build_playbook(
     photo_clarification=None,
     market=None,
     recent_messages=None,
+    catalog=None,
+    feedback=None,
+    inventory_feedback=None,
 ):
     """Build the compact situation-aware Hybrid Sales Playbook for writer context."""
     profile = store_profile(store_id)
@@ -456,9 +597,22 @@ def build_playbook(
         market=market,
         recent_messages=recent_messages,
     )
+    smart_alts = find_smart_alternatives(
+        catalog, product, customer_message, feedback=feedback, inventory_feedback=inventory_feedback,
+    )
+    if smart_alts.get('cheaper_alternatives') and 'budget_cheaper_pivot' not in situations:
+        situations.insert(0, 'budget_cheaper_pivot')
+    if smart_alts.get('same_color_alternatives') and 'cross_model_color_pivot' not in situations:
+        situations.insert(0, 'cross_model_color_pivot')
     upsell = compute_upsell_context(product, policy, state, amounts)
     promos = extract_product_promotions(product) if catalog_stock == 'available' else None
-    if not situations and not upsell and not promos:
+    has_objection = any(s.startswith('objection_') or s in {'size_fit_reassurance', 'budget_cheaper_pivot', 'cross_model_color_pivot'} for s in situations)
+    if (smart_alts.get('basket_cross_sell') and not (state or {}).get('order_id')
+            and not has_objection and catalog_stock == 'available'
+            and len((state or {}).get('cart') or []) == 1
+            and 'basket_cross_sell' not in situations):
+        situations.append('basket_cross_sell')
+    if not situations and not upsell and not promos and not smart_alts:
         return None
 
     selected = situations[:3]
@@ -507,6 +661,12 @@ def build_playbook(
         playbook['upsell_angle'] = upsell
     if promos and not (state or {}).get('order_id'):
         playbook['product_promotions'] = promos
+    if smart_alts.get('cheaper_alternatives'):
+        playbook['cheaper_alternatives'] = smart_alts['cheaper_alternatives']
+    if smart_alts.get('same_color_alternatives'):
+        playbook['same_color_alternatives'] = smart_alts['same_color_alternatives']
+    if smart_alts.get('basket_cross_sell') and not has_objection and not (state or {}).get('order_id'):
+        playbook['basket_cross_sell'] = smart_alts['basket_cross_sell']
     return playbook
 
 

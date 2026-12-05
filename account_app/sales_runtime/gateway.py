@@ -177,12 +177,15 @@ class DecisionGateway:
         token_limit=3500
         for attempt in range(attempts):
             started = time.monotonic()
-            response = post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
-                headers={'Authorization': 'Bearer ' + self.api_key},
-                json=dict(model=self.model, messages=messages, temperature=0,
+            req_body = dict(model=self.model, messages=messages, temperature=0,
                           max_tokens=token_limit, response_format={'type':'json_schema','json_schema':
                               {'name':'sales_decision','strict':True,'schema':DECISION_SCHEMA}},
-                          provider={'require_parameters':True}),
+                          provider={'require_parameters':True})
+            if 'gemini' in str(self.model or '').lower():
+                req_body['reasoning'] = {'effort': 'low', 'exclude': True}
+            response = post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
+                headers={'Authorization': 'Bearer ' + self.api_key},
+                json=req_body,
                 timeout=45, allow_redirects=False)
             if response.status_code != 200:
                 # Billing/auth/provider failures are operational, not customer uncertainty.
@@ -219,7 +222,8 @@ customer_message هي رسالة الزبونة الحالية. قبل الصي�
   • عند تذويب كلفة التوصيل ورفع السلة: ذكّريها بعفوية أن أجور التوصيل تبقى نفسها حتى لو أخذت قطعتين أو أكثر، فالأفضل تستفاد من عرض القطعتين أو قطعة ثانية بنفس التوصيل.
 - الإغلاق الافتراضي والاختيار الثنائي (Micro-Commitments & Assumptive Close):
   • لا تنهي ردود السعر أو التوفر بنهاية مسدودة! عندما يوجد `next_step`، استعملي سؤال اختيار ثنائي لطيف يقودها بخطوة سهلة نحو الحجز (مثل «يا لون عجبج أكثر، الوردي لو الأحمر؟» أو «تاخذين قطعة وحدة لو تستفادين من عرض القطعتين بنفس التوصيل؟») بدل السؤال البارد «تحبين تحجزين؟». وإذا `next_step` فارغ (null)، لا تضعي أي علامة استفهام (? أو ؟) نهائياً، واكتفي بجواب دافئ ومطمئن بدون برود.
-  • ممنوع تكرار جملة وصف الخامة أو جملة حق الفحص حرفياً إذا انذكرت في آخر رد سابق (`recent_replies`) إلا إذا سألت عنها الزبونة من جديد — نوعّي كلامج مثل موظفة حقيقية.
+  • ممنوع تكرار جملة وصف الخامة (مثل «قديفة كوري ثقيل ودافي») أو جملة «عليه عرض خاص والكمية محدودة» أو حق الفحص حرفياً إذا انذكرت في آخر ردّين (`recent_replies`) إلا إذا سألت عنها الزبونة من جديد — نوعّي كلامج مثل موظفة حقيقية ولا تصيرين مثل الكاسيت!
+  • قاعدة عدم الاستسلام وتكبير السلة (Sales Beast): إذا ظهر `cheaper_alternatives` أو `same_color_alternatives` في `hybrid_sales_playbook` (مثل طلب «ام 10» أو «اريد فقط اسود»)، ممنوع تجاهل طلبها أو توديعها — اقترحي فوراً الموديل البديل المتوفر بالاسم والسعر واعرضي إرسال صورته! وإذا ظهر `basket_cross_sell` والزبونة مقتنعة بلا اعتراض سعر/قياس، ذكّريها بلطف أن التوصيل ثابت للطلب كامل واقترحي إضافة القطعة المكمّلة أو لون ثاني سوية بنفس التوصيل.
 - تأطير القيمة والندرة والاستعجال الذكي (FOMO العراقي الطبيعي):
   • عند ذكر السعر أو التوفر أو عند تردد الزبونة، أشعريها بالندرة وقيمة الفرصة بأسلوب بنت محل شاطرة وعفوي يحفّزها تثبّت بسرعة قبل ما يفوتها: مثل التلميح أن «الكمية كلش قليلة / باقي آخر قطعة أو قطعتين بهالقياس واللون»، أو «عليه عرض خاص واليوم آخر يوم بالتخفيض قبل ما يرجع السعر»، أو «الطلب عليه كلش عالي فأنصحج تلحگين عليه هسه قبل ما يخلص».
   • استعملي أسلوب الندرة والاستعجال بذكاء مرة واحدة بمكانها الصحيح (عند السعر أو التردد أو خطوة الحجز) من غير تكرار ممل بكل رسالة، وبشرط الحفاظ التام على أرقام الأسعار الحقيقية من amounts (مثل {{total}}) ومن دون ادعاء خصم شخصي إضافي مثل «خصمتلج».
@@ -321,6 +325,8 @@ class WriterGateway:
         options = dict(model=self.model, temperature=0.45, max_tokens=4200,
                        messages=[_system_message(SALES_WORDING + output + guidance, self.model),
                                  dict(role='user', content=json.dumps(context, ensure_ascii=False))])
+        if 'gemini' in str(self.model or '').lower():
+            options['reasoning'] = {'effort': 'low', 'exclude': True}
         if use_schema:
             options.update(response_format={'type':'json_schema','json_schema':{
                 'name':'sales_wording','strict':True,'schema':WRITER_SCHEMA}},

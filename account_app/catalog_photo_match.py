@@ -42,35 +42,35 @@ def _catalog_thumbnail(path, modified_ns, size):
 def _same_photo(customer, catalog):
     ratio, photo = customer
     reference_ratio, reference = catalog[0], catalog[1]
-    if abs(ratio / reference_ratio - 1) > 0.03:
+    if abs(ratio / reference_ratio - 1) > 0.015:
         return False
     difference = ImageChops.difference(photo, reference)
     if difference.getbbox() is None:
         return True
     # Require very small changes across the image and within each region.
     # A different garment, new crop or recolored photo goes to normal vision.
-    if max(ImageStat.Stat(difference).rms) > 4.5 or max(ImageStat.Stat(reference).stddev) < 8:
+    if max(ImageStat.Stat(difference).rms) > 3.0 or max(ImageStat.Stat(reference).stddev) < 8:
         return False
     return all(
-        max(ImageStat.Stat(difference.crop((x, y, x + TILE, y + TILE))).rms) <= 9.5
+        max(ImageStat.Stat(difference.crop((x, y, x + TILE, y + TILE))).rms) <= 8.0
         for y in range(0, SIDE, TILE) for x in range(0, SIDE, TILE)
     )
 
 
 def _dhash_same_photo(customer, cust_dhash, catalog):
-    """Match recompressed FB/IG copies of the same catalog photo locally (0 tokens)."""
+    """Match recompressed FB/IG copies of the exact same catalog photo locally (0 tokens)."""
     ratio, photo = customer
     reference_ratio, reference, ref_dhash = catalog
-    if abs(ratio / reference_ratio - 1) > 0.05:
+    if abs(ratio / reference_ratio - 1) > 0.025:
         return False
-    if image_match_cache.hamming_distance(cust_dhash, ref_dhash) > 4:
+    if image_match_cache.hamming_distance(cust_dhash, ref_dhash) > 2:
         return False
     if max(ImageStat.Stat(reference).stddev) < 12:
         return False
     margin = 6
     box = (margin, margin, SIDE - margin, SIDE - margin)
     diff = ImageChops.difference(photo.crop(box), reference.crop(box))
-    return max(ImageStat.Stat(diff).rms) <= 8.5
+    return max(ImageStat.Stat(diff).rms) <= 5.0
 
 
 def _screenshot_match(picture, screen, catalog):

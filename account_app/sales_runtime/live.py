@@ -538,13 +538,35 @@ def make_entry(module, db, scope, allow_write):
         except Exception:
             pass
 
+    def load_store_policy(store):
+        delivery = module.get_delivery_settings(db)
+        settings = module.get_store_settings(db)
+        baghdad = int(delivery.get('baghdad_fee') or 5000)
+        other = int(delivery.get('other_fee') or 5000)
+        fee_text = (
+            f'{baghdad:,} دينار لكل المحافظات'
+            if baghdad == other
+            else f'{baghdad:,} دينار لبغداد و{other:,} دينار لبقية المحافظات'
+        )
+        delivery_time = delivery.get('delivery_time') or '24 إلى 48 ساعة'
+        shop_addr = (settings.get('address') or settings.get('shop_address') or '').strip()
+        if not shop_addr:
+            shop_addr = f'متجرنا إلكتروني (أونلاين فقط) ونوصّل لكل محافظات العراق خلال {delivery_time} مع حق الفحص قبل الدفع'
+        return {
+            'delivery_time': delivery_time,
+            'delivery_fee': fee_text,
+            'inspection_policy': delivery.get('inspection_message') or 'التوصيل متوفر لجميع المحافظات مع حق الفحص والقياس كدام المندوب قبل الدفع',
+            'payment': 'الدفع عند الاستلام بعد الفحص كدام المندوب',
+            'shop_address': shop_addr,
+        }
+
     return Entrypoint(db, lambda store: module.load_products_from_file(store_id=store),
         lambda store, province: module.delivery_fee_for_province(province, db),
         DecisionGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         module.get_order_confirmation_text(db),
         media=media, writer=WriterGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         backup=BackupGateway(module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
-        policy_loader=lambda store: {'delivery_time': module.get_delivery_settings(db)['delivery_time']},
+        policy_loader=load_store_policy,
         allow_write=allow_write, on_booking=partial(finish_order, module, db), text_reference=text_reference,
         product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history)
 

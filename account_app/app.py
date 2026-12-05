@@ -6132,15 +6132,18 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
 
     try:
         customer_images = [customer_image_url, *related_customer_images]
-        # Put static catalog photos FIRST (prefix + groups) and dynamic customer photo LAST (suffix)
-        # so Gemini/OpenRouter automatically Prompt-Caches the static catalog across all customers!
-        prefix = [{
-            "type": "text",
-            "text": (
-                SCREENSHOT_MATCH_GUIDANCE + " هذه صور منتجات الكتالوج مع معرفاتها (PRODUCT_CANDIDATE). "
-                "بعدها ستجد صورة الزبون في نهاية الرسالة؛ قارن صورة الزبون بصور الكتالوج بدقة."
-            ),
-        }]
+        prefix = [
+            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
+            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference)), "detail": "high"}}
+              for reference in customer_images],
+            {
+                "type": "text",
+                "text": (
+                    SCREENSHOT_MATCH_GUIDANCE + " قارن صورة الزبون مع صور المنتجات التالية. "
+                    "اختر product_id المطابق أو NONE، وسجل لون القطعة في صورة الزبون إذا كان واضحاً."
+                ),
+            },
+        ]
         groups = []
         for c in candidates:
             product_info = {
@@ -6154,27 +6157,22 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                 "text": "PRODUCT_CANDIDATE:\n" + json.dumps(product_info, ensure_ascii=False, indent=2),
             }
             for reference in c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else []):
-                groups.append([label, {"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference), catalog_ref=True), "detail": "low"}}])
+                groups.append([label, {"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference), catalog_ref=True), "detail": "high"}}])
 
-        suffix = [
-            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
-            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference)), "detail": "high"}}
-              for reference in customer_images],
-            {
-                "type": "text",
-                "text": (
-                    "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
-                    "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
-                    "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
-                    'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
-                    'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
-                    'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
-                ),
-            },
-        ]
+        suffix = [{
+            "type": "text",
+            "text": (
+                "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
+                "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
+                "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
+                'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
+                'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
+                'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
+            ),
+        }]
         if related_customer_images:
-            suffix[-1]["text"] += (
-                " كل الصور في نهاية الرسالة تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
+            suffix[0]["text"] += (
+                " كل الصور في البداية تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
                 "في القصة والياقة والأكمام والتفاصيل، حتى إذا تغيّر اللون أو الوقفة. "
                 "إذا كانت الصور لموديلات مختلفة أو غير واضحة، أجب NONE. اترك observed_color فارغاً."
             )

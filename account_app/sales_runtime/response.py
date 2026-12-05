@@ -229,6 +229,28 @@ class Responses:
             photo_prefix = self.product_photos(product, colors)[:1] or [self.no_photo(colors)]
             current = other_text
             clean = checkout.normalized(current).strip(' .،!؟?')
+        elif (self.product_photos and product and product_albums.stock_state(product) == 'available'
+                and not re.search(r'(?:ما|لا)\s*(?:اريد|تدز|ترسل).{0,10}صور', clean)):
+            # Mixed request (e.g. "دزي الصور واللوان واريد اكس لارج" or "مكن الالوان لي عندج"):
+            # attach available product/color photos alongside the AI text reply so the buyer SEES colors immediately!
+            mixed_photo_want = bool(
+                re.search(
+                    r'(?:دز(?:ي|يلي)?|ارسل(?:ي|يلي)?|ورين(?:ي|ا)|شوفين(?:ي|ا)|راوين(?:ي|ا)).{0,24}(?:صور|الوان|الون|لون)'
+                    r'|(?:صور|الوان).{0,14}(?:دز(?:ي|يلي)?|ارسل(?:ي|يلي)?|متوفر)'
+                    r'|(?:مكن|ممكن)\s+(?:ال)?(?:الوان|صور)'
+                    r'|(?:بس\s+)?(?:اريد|ريد)\s+(?:ال)?(?:الوان|صور)',
+                    clean,
+                )
+            )
+            if mixed_photo_want and not catalog_photo_request(current) and not plan.get('catalog_photos'):
+                wanted_c = product_variants.requested(current)['colors']
+                attached = self.product_photos(product, wanted_c)[:3]
+                if attached:
+                    photo_prefix = attached
+                    if (question is None and product.get('colors')
+                            and not wanted_c and not any(line.get('color') for line in lines)
+                            and not state.get('order_id')):
+                        question = f'product.{focus}.color'
         selected_size = direct_clothing_size(current)
         if not selected_size and purchase_selected(current) and not re.search(r'[؟?]|موجود|متوفر|يناسب|يرهم', current):
             sizes = product_variants.requested(current)['sizes']
@@ -633,10 +655,30 @@ class Responses:
             question = None
         if inventory_feedback:
             alternatives_available = inventory_feedback['available']
-            if alternatives_available and inventory_feedback['product_id'] == focus:
+            refused_other_colors = bool(re.search(r'ميحتاج|ما\s*اريد\s*غير|اريد\s*فقط|فقط\s+(?:ال)?(?:اسود|نيلي|وردي|ابيض|جوزي|رصاصي|احمر|كريمي|بيجي|اخضر)', clean))
+            if refused_other_colors and product and not state.get('order_id'):
+                smart_c = hybrid_playbook.find_smart_alternatives(
+                    catalog, product, current, feedback=feedback, inventory_feedback=inventory_feedback,
+                ).get('same_color_alternatives') or []
+                if smart_c and self.product_photos and any(self.product_photos(catalog.get(m['product_id']), []) for m in smart_c):
+                    recommendations = {'matches': smart_c}
+                    question = 'alternatives.photos'
+                    stage = 'color-cross-alternatives'
+                else:
+                    question = None
+            elif alternatives_available and inventory_feedback['product_id'] == focus:
                 question = 'inventory.alternative'
             else:
                 question = None
+        if (product and not state.get('order_id') and not quote_turn
+                and hybrid_playbook.BUDGET_PIVOT_RE.search(clean)):
+            smart_b = hybrid_playbook.find_smart_alternatives(
+                catalog, product, current, feedback=feedback, inventory_feedback=inventory_feedback,
+            ).get('cheaper_alternatives') or []
+            if smart_b and self.product_photos and any(self.product_photos(catalog.get(m['product_id']), []) for m in smart_b):
+                recommendations = {'matches': smart_b}
+                question = 'alternatives.photos'
+                stage = 'budget-alternatives'
         if outcome.get('separate_photo_product'):
             if question and not (question.startswith(f'product.{focus}.')
                                  or question in {'alternative.color', 'alternatives.photos'}):
@@ -860,6 +902,9 @@ class Responses:
                 recommendations=recommendations,
                 market=market,
                 recent_messages=messages,
+                catalog=catalog,
+                feedback=feedback,
+                inventory_feedback=inventory_feedback,
             ),
             promotion_quantity=promotion[0] if promotion else None,
             free_delivery_min_quantity=free_quantity if free_quantity and free_quantity > 1 else None,
@@ -887,8 +932,10 @@ class Responses:
         )
         if market['opportunity'] and question != 'catalog.show_option':
             context['recommendations'] = None
-        if (re.search(r'ولاد[يى]|بنات[يى]|بيتي|طلع[هة]|موديلات|شنو\s+ع(?:ند|د)كم|اكو\s+بعد|غير\s+موديل|بديل|اضيف|ويا(?:ه|ها)', clean)
-                or product_albums.stock_state(product) == 'out' if product else False):
+        if (re.search(r'ولاد[يى]|بنات[يى]|بيتي|طلع[هة]|موديلات|شنو\s+ع(?:ند|د)كم|اكو\s+بعد|غير\s+موديل|بديل|اضيف|ويا(?:ه|ها)|ارخص|اقل\s+سعر|خلي\s+اشوف|(?:ام|بـ?)\s*(?:5|6|7|8|9|10|11|12|13|14|15)\b', clean)
+                or bool(inventory_feedback)
+                or bool(feedback and feedback.get('field') in {'color', 'size'})
+                or (product_albums.stock_state(product) == 'out' if product else False)):
             catalog_map = []
             for p in catalog.products.values():
                 if p.get('status', 'active') != 'active':

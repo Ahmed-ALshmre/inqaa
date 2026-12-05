@@ -577,7 +577,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         url_blue = 'data:image/jpeg;base64,' + base64.b64encode(bbl.getvalue()).decode('ascii')
         self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', url_blue, ['P019', 'P020']))
 
-        # 6. Catalog reference thumbnail is compressed <= 512px for lower vision tokens
+        # 6. Catalog reference thumbnail is crisp <= 800px for high-accuracy vision matching
         big = Image.new('RGB', (1200, 1200), (100, 150, 200))
         b = io.BytesIO()
         big.save(b, format='JPEG', quality=92)
@@ -585,7 +585,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         small_url = vision_payload.image_url(big_url, catalog_ref=True)
         raw_small = base64.b64decode(small_url.split(',', 1)[1])
         with Image.open(io.BytesIO(raw_small)) as im_s:
-            self.assertLessEqual(max(im_s.size), 512)
+            self.assertLessEqual(max(im_s.size), 800)
 
     def test_13_main_model_prompt_caching_slim_context_and_courtesy_fastpath(self):
         """Gemini 3.8 Flash uses Prompt Caching, slim catalog context, usage telemetry, and 0-token post-booking thanks."""
@@ -628,13 +628,14 @@ class HybridSalesEngineTests(unittest.TestCase):
         dg({'event': {'text': 'بكم'}})
         wg({'customer_message': 'بكم'})
 
-        # 1. Both Gemini gateways emit explicit cache_control on static system message
+        # 1. Both Gemini gateways emit explicit cache_control + reasoning=low
         self.assertEqual(len(captured_reqs), 2)
         for req in captured_reqs:
             sys_msg = req['messages'][0]
             self.assertEqual(sys_msg['role'], 'system')
             self.assertIsInstance(sys_msg['content'], list)
             self.assertEqual(sys_msg['content'][0]['cache_control'], {'type': 'ephemeral'})
+            self.assertEqual(req.get('reasoning'), {'effort': 'low', 'exclude': True})
 
         # 2. Both gateways emit usage telemetry
         self.assertEqual([e[0] for e in usage_events], ['runtime_decision', 'runtime_writer'])
@@ -712,6 +713,152 @@ class HybridSalesEngineTests(unittest.TestCase):
             sender_id='cust-slim-1', message_id='m3', text='شكراً بس أريد أضيف قطعة ثانية ويا الطلب',
         )
         self.assertEqual(len(decision_contexts), before_d + 1)
+
+    def test_14_dec05_sales_beast_all_7_real_failure_scenarios(self):
+        """Reproduce & prove fixed all 7 real Dec-5 live failures + basket cross-sell engine."""
+        import json
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope
+        from account_app.sales_runtime import hybrid_playbook, wording
+
+        products = [
+            {
+                'store_id': 'default', 'product_id': 'P019', 'product_name': 'دشداشة طاوس',
+                'price': '19000', 'stock': 'available', 'status': 'active',
+                'colors': 'اسود، نيلي، بنفسجي', 'sizes': '38، 40، 42، 44، 46، 48، 50، 52',
+                'fabric': 'قديفة كوري', 'audience': 'نسائي',
+                'image_url': ['https://example.com/p019_black.jpg', 'https://example.com/p019_navy.jpg'],
+            },
+            {
+                'store_id': 'default', 'product_id': 'P020', 'product_name': 'دشداشة دائرة',
+                'price': '15000', 'stock': 'available', 'status': 'active', 'clearance': True,
+                'colors': 'اسود، وردي', 'sizes': '38، 40، 42، 44، 46',
+                'fabric': 'كشمير', 'audience': 'نسائي',
+                'image_url': ['https://example.com/p020_black.jpg'],
+            },
+            {
+                'store_id': 'default', 'product_id': 'P017', 'product_name': 'تراك فرو كاروهات',
+                'price': '17000', 'stock': 'available', 'status': 'active',
+                'colors': 'اسود، رصاصي', 'sizes': '40، 42، 44، 46، 48',
+                'fabric': 'فرو ناعم', 'audience': 'نسائي',
+                'image_url': ['https://example.com/p017_black.jpg'],
+            },
+        ]
+
+        def fake_photos(product, colors, *, include_unavailable=False):
+            urls = product.get('image_url') or []
+            return [{'type': 'image', 'url': u, 'product_id': product['product_id']} for u in urls]
+
+        full_policy = {
+            'delivery_time': '24 إلى 48 ساعة',
+            'delivery_fee': '5,000 دينار لكل المحافظات',
+            'inspection_policy': 'حق الفحص والقياس كدام المندوب قبل الدفع',
+            'payment': 'الدفع عند الاستلام بعد الفحص',
+            'shop_address': 'متجرنا إلكتروني (أونلاين فقط) والتوصيل متوفر لكل محافظات العراق خلال 24 إلى 48 ساعة مع حق الفحص قبل الدفع',
+        }
+
+        # Scenario 1 & 2 (DEAD #3 & #6): Mixed photo + size request ("دزي الصور واللوان لمتوفره واريد اكس لارج")
+        # AND ("مكن الألوان لي عندج") MUST attach real product photos!
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        writer_ctxs = []
+
+        def spy_decide(ctx):
+            return {
+                'intent': 'continue', 'changes': [], 'contact': {'phone': None, 'address': None},
+                'answer': {'facts': [{'product_id': 'P019', 'field': 'colors'}], 'question_field': None, 'goal': 'answer', 'catalog_photos': None},
+            }
+
+        def spy_writer(ctx):
+            writer_ctxs.append(ctx)
+            return [{'type': 'text', 'text': 'تدللين حبيبتي، هاي الألوان المتوفرة وقياس إكس لارج متوفر، يا لون عجبج؟'}]
+
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000, spy_decide, 'تم تثبيت الطلب.',
+            writer=spy_writer, policy_loader=lambda s: full_policy, product_photos=fake_photos,
+            text_reference=lambda cur, txt, cat, preferred=None: {'source': 'conversation', 'product_id': 'P019'},
+        )
+        entry.migrate()
+        sc = Scope('default', 'chatwoot', 'acc1', 'cust-21513')
+        entry.receive(
+            store_id='default', channel='chatwoot', account_id='acc1',
+            sender_id='cust-21513', message_id='m1',
+            text='عمري دزي الصور واللوان لمتوفره واريد اكس لارج',
+        )
+        outbox = [json.loads(r[0]) for r in db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=?", (sc.key,)).fetchall()]
+        self.assertTrue(any(p.get('type') == 'image' for p in outbox), f'Expected attached color photos, got {outbox}')
+        self.assertTrue(any(p.get('type') == 'text' for p in outbox))
+
+        # Scenario 3 & 4 (DEAD 21728 "ما موقعك؟" & 21744 "يلبس حجم خاص"): NEVER crash even on fallback!
+        loc_parts = wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'ما موقعك؟',
+            'question_field': 'product',
+            'requested_fields': ['shop_address'],
+            'facts': [{'field': 'shop_address', 'value': full_policy['shop_address']}],
+            'policies': full_policy,
+            'progress': {'product_unresolved': True},
+            'amounts': {},
+        })
+        self.assertIsNotNone(loc_parts)
+        self.assertIn('أونلاين', loc_parts[0]['text'])
+
+        plus_parts = wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'يلبس حجم خاص',
+            'question_field': 'product',
+            'requested_fields': ['sizes'],
+            'facts': [],
+            'policies': full_policy,
+            'progress': {'product_unresolved': True},
+            'amounts': {},
+        })
+        self.assertIsNotNone(plus_parts)
+        self.assertIn('قياسات خاصة', plus_parts[0]['text'])
+
+        # Scenario 5 (DEAD #4 "لا خلي اشوف ام 10"): Budget pivot surfaces cheaper available models!
+        class FakeCatalog:
+            def __init__(self, ps):
+                self.products = {p['product_id']: p for p in ps}
+        cat = FakeCatalog(products)
+        pb_budget = hybrid_playbook.build_playbook(
+            'لا خلي اشوف ام 10', store_id='default', product=products[0],
+            policy=full_policy, catalog_stock='available', catalog=cat,
+        )
+        self.assertIn('budget_cheaper_pivot', pb_budget['situations'])
+        self.assertEqual(pb_budget['cheaper_alternatives'][0]['product_id'], 'P020')
+
+        # Scenario 6 (DEAD #5 "ميحتاج باقي الالوان اريد فقط اسود"): Cross-model same-color pivot!
+        pb_color = hybrid_playbook.build_playbook(
+            'ميحتاج باقي الالوان اريد فقط اسود', store_id='default', product=products[0],
+            policy=full_policy, catalog_stock='available', catalog=cat,
+            inventory_feedback={'product_id': 'P019', 'available': [{'color': 'نيلي', 'size': '40', 'quantity': 1}]},
+        )
+        self.assertIn('cross_model_color_pivot', pb_color['situations'])
+        self.assertTrue(len(pb_color['same_color_alternatives']) >= 1)
+        self.assertEqual(pb_color['same_color_alternatives'][0]['color'], 'أسود')
+
+        # Scenario 7 (DEAD #10 warm fabric fallback + Basket Cross-Sell enlargement!):
+        fabric_parts = wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'بس عفيه كون القماش زين',
+            'question_field': 'product.P019.color',
+            'requested_fields': ['fabric'],
+            'facts': [{'field': 'fabric', 'value': 'دبل ايطالي'}],
+            'policies': full_policy,
+            'progress': {},
+            'amounts': {},
+        })
+        self.assertIsNotNone(fabric_parts)
+        self.assertIn('الفحص', fabric_parts[0]['text'])
+
+        pb_upsell = hybrid_playbook.build_playbook(
+            'اريد اللون الاسود قياس 44', store_id='default', product=products[0],
+            state={'cart': [{'line_id': 'L1', 'product_id': 'P019', 'color': 'اسود', 'size': '44', 'quantity': 1}]},
+            policy=full_policy, catalog_stock='available', catalog=cat,
+        )
+        self.assertIn('basket_cross_sell', pb_upsell)
+        self.assertEqual(pb_upsell['basket_cross_sell']['product_id'], 'P020')
 
 
 if __name__ == '__main__':

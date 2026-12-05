@@ -125,7 +125,7 @@ def validate_next_step(parts, step):
         'purchase_intent': (r'ثبت|حجز|نسجل|اكمل|نكمل|طلب|رتب',),
         'alternatives.photos': (r'صور|اشوف|تشوف|ادز|ارسل', r'بديل|بدائل|موديل|خيارات|سوتات|اطقم'),
         'catalog.show_option': (r'صور|اشوف|تشوف|ادز|ارسل',),
-        'product': (r'صور|سكرين|لقط',),
+        'product': (r'صور|سكرين|لقط|موديل|قطع[هة]|شنو\s+تدور',),
         'photo.reference': (r'صور|سكرين|لقط|قطع[هة]|موديل|لون|تقصد',),
         'inventory.alternative': (r'بديل|(?:لون|قياس|موديل)\s+(?:ثاني|اخر|غير)|تحب|تريد|يناسب',),
     }
@@ -269,7 +269,15 @@ def fact_recovery_parts(context):
         value = facts.get(field)
         if field in covered or not isinstance(value, str) or len(value) > 215 or field == 'sizes' and value == 'none':
             continue
-        if field in labels:
+        if field == 'fabric':
+            lines.append(f'قماشه {value} مرتب كلش، وعندج حق الفحص كدام المندوب قبل الدفع 🌷')
+        elif field == 'sizes':
+            lines.append(f'القياسات المتوفرة منه {value}.')
+        elif field == 'colors':
+            lines.append(f'الألوان المتوفرة منه {value}.')
+        elif field == 'shop_address':
+            lines.append(value.rstrip('.') + ' 🌷')
+        elif field in labels:
             lines.append(f'{labels[field]} {value}.')
         elif field in plain_facts:
             lines.append(value.rstrip('.') + '.')
@@ -329,6 +337,17 @@ def fact_recovery_parts(context):
     if question == 'quote.province':
         unanswered.discard('delivery_fee')
     if question == 'product' and progress.get('product_unresolved'):
+        if 'shop_address' in requested and 'shop_address' not in covered:
+            addr = (context.get('policies') or {}).get('shop_address') or (
+                'متجرنا إلكتروني (أونلاين فقط) والتوصيل متوفر لكل محافظات العراق مع حق الفحص قبل الدفع'
+            )
+            lines.append(addr.rstrip('.') + ' 🌷')
+            covered.add('shop_address')
+            unanswered.discard('shop_address')
+        if re.search(r'(?:حجم|قياس(?:ات)?)\s+خاص|وزن\s*(?:كبير|خاص|فوق)', checkout.normalized(message)) and not lines:
+            lines.append('أكيد عيوني متوفرة عدنا موديلات بقياسات خاصة ومريحة باللبس 🌷')
+            covered.add('sizes')
+            unanswered.discard('sizes')
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})
     if unanswered or question and not ask or not (lines or ask and (
             requested or context.get('verified_photo_product_id') or progress.get('contact_turn'))):
