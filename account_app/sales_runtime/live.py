@@ -821,6 +821,12 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
         staff_product_id = recent_staff_stock_conflict(module, db, scope, incoming_id, staff_reply_id)
         if staff_product_id:
             event['staff_sold_out_product'] = staff_product_id
+    ad_info = event.get('ad') or {}
+    if ad_info.get('ad_id') and ad_info.get('image_url') and hasattr(module, 'auto_link_ad_from_image'):
+        try:
+            module.auto_link_ad_from_image(scope.store, ad_info)
+        except Exception as exc:
+            print(f"[AutoAdLink] skipped for {scope.store}/{ad_info.get('ad_id')}: {exc}", flush=True)
     entry = make_entry(module, db, scope, allowed)
     try:
         if not prior:

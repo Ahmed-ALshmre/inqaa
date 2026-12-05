@@ -1064,6 +1064,93 @@ class HybridSalesEngineTests(unittest.TestCase):
         ev2, _ = live.pending_input(app_mod, db, row2, 51, 0)
         self.assertEqual('120252262446840095', (ev2.get('ad') or {}).get('ad_id'))
 
+    def test_18_auto_link_ad_from_image_learns_and_persists_ad_id(self):
+        """Unmapped ad with image_url matches via Vision, persists ad_id to product card, and skips Vision next time."""
+        import json, os, tempfile
+        from unittest.mock import patch
+        from account_app import ad_attribution, app as app_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = os.path.join(tmp, 'products.json')
+            dbfile = os.path.join(tmp, 'sales.db')
+            seed = [
+                {
+                    'store_id': 'baraah-kids', 'product_id': 'P026', 'product_name': 'قمصلة',
+                    'price': '15000', 'colors': 'بني', 'sizes': '12 إلى 72 أشهر',
+                    'status': 'active', 'ad_id': '', 'ad_ids': [],
+                },
+                {
+                    'store_id': 'baraah-kids', 'product_id': 'P019', 'product_name': 'طقم نزلات',
+                    'price': '20000', 'colors': 'أحمر', 'sizes': '1 إلى 5 سنوات',
+                    'status': 'active', 'ad_id': '120251829540240095', 'ad_ids': ['120251829540240095'],
+                },
+            ]
+            with open(pfile, 'w', encoding='utf-8') as f:
+                json.dump(seed, f, ensure_ascii=False)
+
+            app_mod._AD_IMAGE_MISS_CACHE.clear()
+            vision_calls = []
+
+            def fake_match(url, prods):
+                vision_calls.append(url)
+                if 'p026' in url:
+                    return {'product_found': True, 'product_id': 'P026', 'confidence': 96, 'reference_source': 'labelled_product_images'}
+                if 'lowconf' in url:
+                    return {'product_found': True, 'product_id': 'P026', 'confidence': 60}
+                return {'product_found': False, 'product_id': '', 'confidence': 0, 'reason': 'No match'}
+
+            with patch.object(app_mod, 'PRODUCTS_FILE', pfile), \
+                 patch.object(app_mod, 'DB_PATH', dbfile), \
+                 patch.object(app_mod, 'match_customer_image_with_catalog', side_effect=fake_match):
+                # 1. Brand-new ad_id with matching ad creative image -> auto-links & saves to products.json!
+                res1 = app_mod.auto_link_ad_from_image('baraah-kids', {
+                    'ad_id': '120252269959920095',
+                    'image_url': 'https://cdn.example/p026_ad.jpg',
+                })
+                self.assertTrue(res1['linked'], res1)
+                self.assertEqual('P026', res1['product_id'])
+                self.assertEqual(1, len(vision_calls))
+
+                # Verify persisted inside products.json!
+                with open(pfile, encoding='utf-8') as sf:
+                    saved = json.load(sf)
+                p026_saved = next(p for p in saved if p['product_id'] == 'P026')
+                self.assertEqual('120252269959920095', p026_saved['ad_id'])
+                self.assertIn('120252269959920095', ad_attribution.product_ids(p026_saved))
+
+                # 2. Second click on same ad_id -> already_mapped, 0 Vision calls!
+                res2 = app_mod.auto_link_ad_from_image('baraah-kids', {
+                    'ad_id': '120252269959920095',
+                    'image_url': 'https://cdn.example/p026_ad.jpg',
+                })
+                self.assertFalse(res2['linked'])
+                self.assertEqual('already_mapped', res2['reason'])
+                self.assertEqual(1, len(vision_calls))
+
+                # 3. Already-mapped owner ad (P019) is NEVER overwritten!
+                res3 = app_mod.auto_link_ad_from_image('baraah-kids', {
+                    'ad_id': '120251829540240095',
+                    'image_url': 'https://cdn.example/p026_ad.jpg',
+                })
+                self.assertEqual('already_mapped', res3['reason'])
+                self.assertEqual(1, len(vision_calls))
+
+                # 4. Low-confidence or unmatched ad -> NEVER saved, miss cached so 2nd click costs 0 Vision calls!
+                res4 = app_mod.auto_link_ad_from_image('baraah-kids', {
+                    'ad_id': '120252999999990095',
+                    'image_url': 'https://cdn.example/lowconf.jpg',
+                })
+                self.assertFalse(res4['linked'])
+                self.assertEqual('low_confidence', res4['reason'])
+                self.assertEqual(2, len(vision_calls))
+
+                res5 = app_mod.auto_link_ad_from_image('baraah-kids', {
+                    'ad_id': '120252999999990095',
+                    'image_url': 'https://cdn.example/lowconf.jpg',
+                })
+                self.assertEqual('miss_cached', res5['reason'])
+                self.assertEqual(2, len(vision_calls))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6442,6 +6442,91 @@ def match_customer_image_with_catalog(customer_image_url, products):
     return dict(_match_customer_image_with_catalog_once(customer_image_url, products), attempts=1)
 
 
+_AD_IMAGE_MISS_CACHE = {}
+_AD_IMAGE_MISS_TTL_SECONDS = 6 * 3600
+
+
+def auto_link_ad_from_image(store_id, ad, *, min_confidence=85):
+    """Identify an unmapped ad's product via its ad creative image_url and save ad_id to the product card.
+
+    Strict safety gates:
+    - Never overwrites an already-mapped ad_id in this store.
+    - Requires a clear single active product match with confidence >= min_confidence.
+    - Persists atomically under _products_file_lock with ad_attribution.validate_product_ids.
+    - Throttles repeated non-error misses per (store_id, ad_id) for 6h so unmatchable collages
+      do not waste Vision tokens on every click.
+    """
+    if not isinstance(ad, dict):
+        return dict(linked=False, reason='no_ad')
+    sid = _safe_store_id(store_id or current_store_id())
+    ids = ad_attribution.normalize_product_ids([str(ad.get('ad_id') or '').strip()])
+    ad_id = ids[0] if ids else ''
+    image_url = ad_attribution.safe_url(ad.get('image_url') or '')
+    if not ad_id or not image_url:
+        return dict(linked=False, reason='missing_ad_id_or_image')
+
+    store_products = load_products_from_file(store_id=sid)
+    if not store_products:
+        return dict(linked=False, reason='no_products')
+    if ad_attribution.product_candidates(store_products, {'ad_id': ad_id}, sid):
+        return dict(linked=False, reason='already_mapped')
+
+    miss_key = (sid, ad_id)
+    now_ts = time.time()
+    missed_at = _AD_IMAGE_MISS_CACHE.get(miss_key)
+    if missed_at and (now_ts - missed_at) < _AD_IMAGE_MISS_TTL_SECONDS:
+        return dict(linked=False, reason='miss_cached')
+
+    active_products = [p for p in store_products if p.get('status', 'active') == 'active']
+    if not active_products:
+        return dict(linked=False, reason='no_active_products')
+
+    token = _current_store_id.set(sid)
+    try:
+        res = match_customer_image_with_catalog(image_url, active_products)
+    finally:
+        _current_store_id.reset(token)
+
+    if not isinstance(res, dict) or not res.get('product_found') or not res.get('product_id'):
+        if isinstance(res, dict) and not res.get('service_error'):
+            _AD_IMAGE_MISS_CACHE[miss_key] = now_ts
+        return dict(linked=False, reason=(res or {}).get('reason') or 'unmatched')
+
+    confidence = int(res.get('confidence') or 0)
+    if confidence < min_confidence:
+        _AD_IMAGE_MISS_CACHE[miss_key] = now_ts
+        return dict(linked=False, reason='low_confidence', confidence=confidence)
+
+    matched_pid = str(res['product_id']).strip()
+    if not PRODUCTS_FILE or not os.path.isfile(PRODUCTS_FILE):
+        return dict(linked=False, reason='no_products_file')
+
+    with _products_file_lock:
+        all_products = load_products_from_file(all_stores=True)
+        store_slice = [p for p in all_products if p.get('store_id') == sid]
+        if ad_attribution.product_candidates(store_slice, {'ad_id': ad_id}, sid):
+            return dict(linked=False, reason='already_mapped')
+        target = next((p for p in store_slice
+                       if str(p.get('product_id') or '').strip() == matched_pid
+                       and p.get('status', 'active') == 'active'), None)
+        if not target:
+            return dict(linked=False, reason='target_not_found')
+        existing_ids = ad_attribution.product_ids(target)
+        if ad_id in existing_ids or len(existing_ids) >= 100:
+            return dict(linked=False, reason='already_mapped_or_full')
+        target['ad_ids'] = [*existing_ids, ad_id]
+        if not str(target.get('ad_id') or '').strip():
+            target['ad_id'] = ad_id
+        ad_attribution.validate_product_ids(target, all_products)
+        save_products_to_file(all_products)
+
+    _AD_IMAGE_MISS_CACHE.pop(miss_key, None)
+    print(f"[AutoAdLink] Linked ad_id={ad_id} -> {sid}/{matched_pid} "
+          f"({target.get('product_name')}) conf={confidence} src={res.get('reference_source')}", flush=True)
+    return dict(linked=True, product_id=matched_pid, ad_id=ad_id,
+                confidence=confidence, source=res.get('reference_source'))
+
+
 def match_customer_album_with_catalog(images, products):
     candidates = build_product_vision_candidates(products, limit=len(products))
     if not candidates or not is_store_feature_enabled("catalog_match_enabled", CATALOG_MATCH_ENABLED):
