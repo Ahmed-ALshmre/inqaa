@@ -43,8 +43,12 @@ def current_question_gaps(reply, question, *, fit=None, delivery_window=''):
     if same_day_delivery(question):
         denial = r'(?:ما\s*(?:اقدر|اگدر|نكدر|نگدر|نقدر|نضمن|اضمن|اوعد|راح)|مو\s*(?:مضمون|مؤكد)|غير\s*(?:مضمون|مؤكد)|ماكو\s+ضمان)'
         approved_window = normalized(delivery_window)
-        if approved_window == 'من 24 ساعة الى يومين':
-            has_window = re.search(r'(?:24\s*ساع[ةه]|يوم)\s*(?:الى|الي|لحد|او|[-–]|ل)\s*يومين', answer)
+        is_24_48 = bool(re.search(r'(?:24\s*ساع[ةه]|24)\s*(?:الى|الي|لحد|[-–]|ل)\s*(?:يومين|48\s*ساع[ةه])', approved_window))
+        if is_24_48:
+            has_window = re.search(
+                r'(?:24\s*(?:ساع[ةه]\s*)?|يوم\s*)(?:الى|الي|لحد|او|[-–]|ل)\s*(?:يومين|48\s*ساع[ةه])',
+                answer,
+            )
         else:
             has_window = approved_window and approved_window in answer
         qualifies_today = rf'{denial}.{{0,55}}اليوم|اليوم.{{0,18}}{denial}'

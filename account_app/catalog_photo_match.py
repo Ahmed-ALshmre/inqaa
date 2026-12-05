@@ -42,14 +42,14 @@ def _catalog_thumbnail(path, modified_ns, size):
 def _same_photo(customer, catalog):
     ratio, photo = customer
     reference_ratio, reference = catalog[0], catalog[1]
-    if abs(ratio / reference_ratio - 1) > 0.015:
+    if abs(ratio / reference_ratio - 1) > 0.01:
         return False
     difference = ImageChops.difference(photo, reference)
     if difference.getbbox() is None:
         return True
     # Require very small changes across the image and within each region.
-    # A different garment, new crop or recolored photo goes to normal vision.
-    if max(ImageStat.Stat(difference).rms) > 3.0 or max(ImageStat.Stat(reference).stddev) < 8:
+    # A different garment, collar edit, new crop or recolored photo goes to normal vision.
+    if max(ImageStat.Stat(difference).rms) > 2.5 or max(ImageStat.Stat(reference).stddev) < 8:
         return False
     return all(
         max(ImageStat.Stat(difference.crop((x, y, x + TILE, y + TILE))).rms) <= 8.0
@@ -177,21 +177,10 @@ def _screenshot_match(picture, screen, catalog):
             # Instagram overlays its small 1/4 carousel badge in this corner.
             # Keep the full-image RMS cap and every other regional check.
             regional.paste((0, 0, 0), (regional.width - 10, 0, regional.width, 10))
-            full_rms = max(ImageStat.Stat(diff).rms)
-            tile_rms = sorted(
-                max(ImageStat.Stat(regional.crop((a, b, min(a + TILE, diff.width), min(b + TILE, diff.height)))).rms)
+            if max(ImageStat.Stat(diff).rms) <= 5.5 and all(
+                max(ImageStat.Stat(regional.crop((a, b, min(a + TILE, diff.width), min(b + TILE, diff.height)))).rms) <= 11
                 for b in range(0, diff.height, TILE) for a in range(0, diff.width, TILE)
-            )
-            strict_ok = full_rms <= 5.5 and tile_rms[-1] <= 11
-            # Tolerate at most 2 occluded edge tiles (e.g. TikTok/FB/IG heart/share/caption overlay)
-            # while requiring clean median and 14/16 tiles to match tightly.
-            overlay_ok = (
-                len(tile_rms) >= 9
-                and full_rms <= 9.5
-                and tile_rms[len(tile_rms) // 2] <= 6.5
-                and tile_rms[-3] <= 11.0
-            )
-            if strict_ok or overlay_ok:
+            ):
                 return 'collage' if w <= width * .6 else 'single'
     return False
 
@@ -234,12 +223,6 @@ def match_inline_photo(image, references):
             matches.setdefault(product_id, set()).add(color)
             if len(matches) > 1:
                 return None
-    if not matches:
-        for product_id, color, catalog in candidates:
-            if _dhash_same_photo(customer, cust_dhash, catalog):
-                matches.setdefault(product_id, set()).add(color)
-                if len(matches) > 1:
-                    return None
     if not matches and screen:
         assets = {}
         for pid, _, catalog in candidates:

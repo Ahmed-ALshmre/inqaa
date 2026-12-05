@@ -248,13 +248,13 @@ def _min_band_dist(bands_a, bands_b):
 
 
 def lookup(db, store_id, image_ref, active_product_ids):
-    """Zero-token local lookup by SHA-256, 128-bit dHash/vHash, center-crop, or scroll-band."""
+    """Strict zero-token local lookup by exact SHA-256 only (zero false positives on collar/detail edits)."""
     if db is None or not store_id or not active_product_ids:
         return None
-    fp = fingerprint_full(image_ref)
-    if not fp:
+    raw = _decode_image_bytes(image_ref)
+    if not raw:
         return None
-    sha = fp['sha256']
+    sha = hashlib.sha256(raw).hexdigest()
     active = {str(pid) for pid in active_product_ids if pid}
     try:
         init_db(db)
@@ -262,76 +262,10 @@ def lookup(db, store_id, image_ref, active_product_ids):
             'SELECT product_id, observed_color, sha256 FROM verified_image_matches WHERE store_id=? AND sha256=?',
             (store_id, sha),
         ).fetchone()
-        matched = None
-        source = 'local_sha256_cache'
-        if row and str(row[0]) in active:
-            matched = (str(row[0]), str(row[1] or ''), str(row[2]))
-        elif not fp.get('low_variance'):
-            candidates = db.execute(
-                '''SELECT product_id, observed_color, dhash, vhash, center_dhash, center_vhash, color_sig, band_hashes, sha256
-                   FROM verified_image_matches WHERE store_id=?
-                   ORDER BY hits DESC, last_hit_at DESC LIMIT ?''',
-                (store_id, MAX_CACHE_SCAN),
-            ).fetchall()
-
-            # Tier 1: Full 128-bit (dHash + vHash) with color guard
-            best_full = (999, None)
-            near_full = set()
-            # Tier 2: Center 72% 128-bit (ignores phone clock/battery/bottom bar) with color guard
-            best_center = (999, None)
-            near_center = set()
-            # Tier 3: Scroll-band 64-bit (slightly scrolled screenshots) with strict color guard
-            best_band = (999, None)
-            near_band = set()
-
-            for pid, color, c_dh, c_vh, c_cdh, c_cvh, c_col, c_bands, c_sha in candidates:
-                pid_s = str(pid)
-                if pid_s not in active:
-                    continue
-                col_d = _color_distance(fp['color_sig'], c_col)
-
-                # Full match
-                if c_vh and fp['vhash']:
-                    d128 = hamming_distance(fp['dhash'], c_dh) + hamming_distance(fp['vhash'], c_vh)
-                    if d128 <= AMBIGUOUS_FULL128 and col_d <= MAX_COLOR_DIST_FULL + 4.0:
-                        near_full.add(pid_s)
-                    if d128 <= MAX_FULL128_DISTANCE and col_d <= MAX_COLOR_DIST_FULL and d128 < best_full[0]:
-                        best_full = (d128, (pid_s, str(color or ''), str(c_sha)))
-                else:
-                    d64 = hamming_distance(fp['dhash'], c_dh)
-                    if d64 <= AMBIGUOUS_MARGIN:
-                        near_full.add(pid_s)
-                    if d64 <= MAX_DHASH_DISTANCE and d64 < best_full[0]:
-                        best_full = (d64, (pid_s, str(color or ''), str(c_sha)))
-
-                # Center-crop match (immune to phone status bar / bottom bar differences)
-                if c_cdh and c_cvh and fp['center_dhash'] and fp['center_vhash']:
-                    cd128 = hamming_distance(fp['center_dhash'], c_cdh) + hamming_distance(fp['center_vhash'], c_cvh)
-                    if cd128 <= AMBIGUOUS_CENTER128 and col_d <= MAX_COLOR_DIST_CENTER + 4.0:
-                        near_center.add(pid_s)
-                    if cd128 <= MAX_CENTER128_DISTANCE and col_d <= MAX_COLOR_DIST_CENTER and cd128 < best_center[0]:
-                        best_center = (cd128, (pid_s, str(color or ''), str(c_sha)))
-
-                # Scroll-band match (same post scrolled slightly up/down on phone)
-                if c_bands and fp['band_hashes']:
-                    bd = _min_band_dist(fp['band_hashes'], c_bands)
-                    if bd <= AMBIGUOUS_SCROLL_BAND and col_d <= MAX_COLOR_DIST_BAND + 3.0:
-                        near_band.add(pid_s)
-                    if bd <= MAX_SCROLL_BAND_DIST and col_d <= MAX_COLOR_DIST_BAND and bd < best_band[0]:
-                        best_band = (bd, (pid_s, str(color or ''), str(c_sha)))
-
-            if best_full[1] and len(near_full) == 1:
-                matched = best_full[1]
-                source = f'local_dhash_cache_d{best_full[0]}'
-            elif best_center[1] and len(near_center) == 1:
-                matched = best_center[1]
-                source = f'local_center_cache_d{best_center[0]}'
-            elif best_band[1] and len(near_band) == 1:
-                matched = best_band[1]
-                source = f'local_scroll_cache_d{best_band[0]}'
-
-        if not matched:
+        if not row or str(row[0]) not in active:
             return None
+        matched = (str(row[0]), str(row[1] or ''), str(row[2]))
+        source = 'local_sha256_cache'
         now = datetime.now(timezone.utc).isoformat()
         in_tx = getattr(db, 'in_transaction', False)
         db.execute(

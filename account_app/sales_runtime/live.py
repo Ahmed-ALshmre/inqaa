@@ -541,24 +541,18 @@ def make_entry(module, db, scope, allow_write):
     def load_store_policy(store):
         delivery = module.get_delivery_settings(db)
         settings = module.get_store_settings(db)
-        baghdad = int(delivery.get('baghdad_fee') or 5000)
-        other = int(delivery.get('other_fee') or 5000)
-        fee_text = (
-            f'{baghdad:,} دينار لكل المحافظات'
-            if baghdad == other
-            else f'{baghdad:,} دينار لبغداد و{other:,} دينار لبقية المحافظات'
-        )
-        delivery_time = delivery.get('delivery_time') or '24 إلى 48 ساعة'
+        delivery_time = (delivery.get('delivery_time') or '').strip()
         shop_addr = (settings.get('address') or settings.get('shop_address') or '').strip()
         if not shop_addr:
-            shop_addr = f'متجرنا إلكتروني (أونلاين فقط) ونوصّل لكل محافظات العراق خلال {delivery_time} مع حق الفحص قبل الدفع'
-        return {
-            'delivery_time': delivery_time,
-            'delivery_fee': fee_text,
-            'inspection_policy': delivery.get('inspection_message') or 'التوصيل متوفر لجميع المحافظات مع حق الفحص والقياس كدام المندوب قبل الدفع',
-            'payment': 'الدفع عند الاستلام بعد الفحص كدام المندوب',
-            'shop_address': shop_addr,
-        }
+            window_label = delivery_time or 'من 24 ساعة إلى يومين'
+            shop_addr = f'متجرنا إلكتروني (أونلاين فقط) ونوصّل لكل محافظات العراق خلال {window_label} مع حق الفحص قبل الدفع'
+        custom = {'shop_address': shop_addr}
+        if delivery_time:
+            custom['delivery_time'] = delivery_time
+        if (delivery.get('inspection_message') or '').strip():
+            custom['inspection_policy'] = delivery['inspection_message'].strip()
+        # Note: leave delivery_fee to policies.view() so it stays a numeric {province: int} dict (preserving 0 free delivery!)
+        return custom
 
     return Entrypoint(db, lambda store: module.load_products_from_file(store_id=store),
         lambda store, province: module.delivery_fee_for_province(province, db),

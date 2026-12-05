@@ -477,16 +477,103 @@ def _product_unit_iqd(prod):
     return None
 
 
-def find_smart_alternatives(catalog, current_product, customer_message, *, feedback=None, inventory_feedback=None):
-    """Find grounded cheaper pivots, same-color cross-model pivots, and basket cross-sells."""
+def _audience_bucket(prod, text=''):
+    aud = checkout.normalized(str((prod or {}).get('audience') or ''))
+    mode = str((prod or {}).get('selection_mode') or '').lower()
+    if mode == 'age' or re.search(r'اطفال|طفل|ولاد|بنات', aud):
+        return 'kids'
+    if re.search(r'نسائ|نساء|نسوان|حريم', aud):
+        return 'women'
+    if re.search(r'رجال|شباب', aud):
+        return 'men'
+    t = checkout.normalized(text or '')
+    if re.search(r'ولاد[يى]|بنات[يى]|اطفال|طفل|عمر\s*\d', t):
+        return 'kids'
+    if re.search(r'نسائ[يى]|دشداش|عباء|عباي|تنور[هة]|فستان\s+نسائ', t):
+        return 'women'
+    return ''
+
+
+def _candidate_fits_constraints(prod, *, req_size='', req_weight=None, req_age_months=None, req_color=''):
+    from .. import product_variants, variant_inventory
+    if req_color:
+        if prod.get('variant_stock'):
+            if not variant_inventory.choices(prod, color=req_color, size=req_size or ''):
+                return False
+        else:
+            p_colors = product_variants.colors(prod.get('colors'))
+            if req_color not in p_colors:
+                return False
+    if req_size:
+        if prod.get('variant_stock'):
+            if not variant_inventory.choices(prod, color=req_color or '', size=req_size):
+                return False
+        else:
+            if not prod.get('sizes') or product_variants.order_choice_error(prod, 'size', req_size):
+                return False
+    if req_weight is not None:
+        w_min = prod.get('weight_min_kg')
+        w_max = prod.get('weight_max_kg')
+        ranges = product_variants.weight_only_ranges(prod)
+        if ranges:
+            if not any(lo <= float(req_weight) <= hi for lo, hi in ranges):
+                return False
+        elif w_min is not None or w_max is not None:
+            if (w_min is not None and float(req_weight) < float(w_min)) or (
+                w_max is not None and float(req_weight) > float(w_max)
+            ):
+                return False
+    if req_age_months is not None:
+        a_min = prod.get('age_min_months')
+        a_max = prod.get('age_max_months')
+        if (a_min is not None and req_age_months < a_min) or (a_max is not None and req_age_months > a_max):
+            return False
+    return True
+
+
+def _budget_ceiling_iqd(clean_text):
+    m = re.search(r'(?:ام|بـ?)\s*(5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20)\b', clean_text)
+    if m:
+        return int(m.group(1)) * 1000
+    m2 = re.search(r'(?:ام|بـ?|حدود|تحت|اقل\s+من)\s*(\d{4,6})\b', clean_text)
+    if m2:
+        val = int(m2.group(1))
+        if 3000 <= val <= 100000:
+            return val
+    return None
+
+
+def find_smart_alternatives(catalog, current_product, customer_message, *, state=None, feedback=None, inventory_feedback=None):
+    """Find grounded cheaper pivots, same-color cross-model pivots, and basket cross-sells.
+
+    Strictly filters by audience and requested size/weight/age so kids items are never
+    recommended to women's requests and incompatible sizes are never offered.
+    """
     if catalog is None or not getattr(catalog, 'products', None):
         return {}
     from .. import product_variants
     cur_id = (current_product or {}).get('product_id')
     cur_price = _product_unit_iqd(current_product)
-    cur_audience = str((current_product or {}).get('audience') or '').strip()
     cur_groups = set((current_product or {}).get('recommendation_groups') or [])
     clean = checkout.normalized(customer_message or '')
+    target_audience = _audience_bucket(current_product, customer_message)
+
+    # Extract explicit size / weight / age constraints from message, feedback, or active cart
+    wanted = product_variants.requested(customer_message or '')
+    req_size = wanted['sizes'][0] if len(wanted['sizes']) == 1 else ''
+    if not req_size and feedback and feedback.get('field') == 'size' and feedback.get('requested'):
+        req_size = str(feedback['requested'])
+    cart_lines = (state or {}).get('cart') or []
+    if not req_size and len(cart_lines) == 1 and cart_lines[0].get('size'):
+        req_size = str(cart_lines[0]['size'])
+    w_ans = product_variants.weight_answer(customer_message or '')
+    req_weight = float(w_ans['value']) if (w_ans and w_ans.get('value') is not None) else None
+    if req_weight is None and len(cart_lines) == 1 and cart_lines[0].get('weight_kg'):
+        req_weight = float(cart_lines[0]['weight_kg'])
+    age_y = product_variants.child_age(customer_message or '')
+    req_age_months = round(age_y * 12) if age_y is not None else (
+        cart_lines[0].get('age_months') if len(cart_lines) == 1 else None
+    )
 
     available = []
     for p in catalog.products.values():
@@ -496,20 +583,50 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, feedb
             continue
         if product_albums.stock_state(p) != 'available':
             continue
+        cand_aud = _audience_bucket(p)
+        if target_audience and cand_aud and cand_aud != target_audience:
+            continue
+        if not _candidate_fits_constraints(p, req_size=req_size, req_weight=req_weight, req_age_months=req_age_months):
+            continue
         price_iqd = _product_unit_iqd(p)
         available.append((p, price_iqd))
 
     result = {}
-    # 1) Cheaper / budget pivot ("ام 10", "ارخص", etc.)
+    # 1) Cheaper / budget pivot ("ام 10", "ارخص", etc.) — NEVER emit equal/more expensive items!
     if BUDGET_PIVOT_RE.search(clean) and available:
+        target_ceiling = _budget_ceiling_iqd(clean)
         priced = [(p, pr) for p, pr in available if pr is not None]
-        if cur_price:
-            cheaper = [(p, pr) for p, pr in priced if pr < cur_price]
+        if cur_price is not None:
+            strictly_cheaper = [(p, pr) for p, pr in priced if pr < cur_price]
         else:
-            cheaper = priced
-        cheaper.sort(key=lambda x: x[1])
-        top = cheaper[:2] or sorted(priced, key=lambda x: x[1])[:2]
-        if top:
+            strictly_cheaper = priced
+        strictly_cheaper.sort(key=lambda x: x[1])
+        if target_ceiling is not None:
+            within_budget = [(p, pr) for p, pr in strictly_cheaper if pr <= target_ceiling]
+            if within_budget:
+                result['cheaper_alternatives'] = [
+                    {
+                        'product_id': p['product_id'],
+                        'name': customer_copy.fact(p.get('product_name'))[:55],
+                        'price_iqd': pr,
+                        'price_text': customer_copy.chat_amount(pr),
+                        'colors': customer_copy.fact(p.get('colors') or '')[:50],
+                        'sizes': customer_copy.fact(p.get('sizes') or '')[:50],
+                    }
+                    for p, pr in within_budget[:2]
+                ]
+            elif strictly_cheaper:
+                low_p, low_pr = strictly_cheaper[0]
+                result['budget_gap'] = {
+                    'requested_iqd': target_ceiling,
+                    'lowest_available': {
+                        'product_id': low_p['product_id'],
+                        'name': customer_copy.fact(low_p.get('product_name'))[:55],
+                        'price_iqd': low_pr,
+                        'price_text': customer_copy.chat_amount(low_pr),
+                    },
+                }
+        elif strictly_cheaper:
             result['cheaper_alternatives'] = [
                 {
                     'product_id': p['product_id'],
@@ -519,23 +636,22 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, feedb
                     'colors': customer_copy.fact(p.get('colors') or '')[:50],
                     'sizes': customer_copy.fact(p.get('sizes') or '')[:50],
                 }
-                for p, pr in top
+                for p, pr in strictly_cheaper[:2]
             ]
 
     # 2) Cross-model same-color pivot ("اريد فقط اسود" when black is OOS in current model)
-    wanted_colors = product_variants.requested(customer_message or '')['colors']
+    wanted_colors = wanted['colors']
     if not wanted_colors and feedback and feedback.get('field') == 'color' and feedback.get('requested'):
         wanted_colors = [str(feedback['requested'])]
     if wanted_colors and (inventory_feedback or (feedback and feedback.get('field') in {'color', 'size'})
                           or (current_product and product_albums.stock_state(current_product) == 'out')):
         target_color = wanted_colors[0]
-        matching_color = []
-        for p, pr in available:
-            p_colors = product_variants.colors(p.get('colors'))
-            if target_color in p_colors:
-                matching_color.append((p, pr))
+        matching_color = [
+            (p, pr) for p, pr in available
+            if _candidate_fits_constraints(p, req_size=req_size, req_weight=req_weight, req_age_months=req_age_months, req_color=target_color)
+        ]
         if matching_color:
-            matching_color.sort(key=lambda x: (0 if str(x[0].get('audience') or '') == cur_audience else 1, x[1] or 999999))
+            matching_color.sort(key=lambda x: x[1] or 999999)
             result['same_color_alternatives'] = [
                 {
                     'product_id': p['product_id'],
@@ -547,14 +663,15 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, feedb
                 for p, pr in matching_color[:2]
             ]
 
-    # 3) Basket-enlargement cross-sell (complementary / clearance available item in same store)
-    if current_product and available:
+    # 3) Basket-enlargement cross-sell — ONLY when customer actually has an active cart/purchase intent!
+    if current_product and available and len(cart_lines) >= 1 and (
+        (state or {}).get('purchase_event') or (state or {}).get('checkout_prompt')
+    ):
         def cross_score(item):
             p, pr = item
             same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
             is_clear = 0 if p.get('clearance') is True else 1
-            same_aud = 0 if (cur_audience and str(p.get('audience') or '') == cur_audience) else 1
-            return (same_group, is_clear, same_aud, pr or 999999)
+            return (same_group, is_clear, pr or 999999)
         best_p, best_pr = min(available, key=cross_score)
         result['basket_cross_sell'] = {
             'product_id': best_p['product_id'],
@@ -598,18 +715,22 @@ def build_playbook(
         recent_messages=recent_messages,
     )
     smart_alts = find_smart_alternatives(
-        catalog, product, customer_message, feedback=feedback, inventory_feedback=inventory_feedback,
+        catalog, product, customer_message, state=state, feedback=feedback, inventory_feedback=inventory_feedback,
     )
-    if smart_alts.get('cheaper_alternatives') and 'budget_cheaper_pivot' not in situations:
+    if (smart_alts.get('cheaper_alternatives') or smart_alts.get('budget_gap')) and 'budget_cheaper_pivot' not in situations:
         situations.insert(0, 'budget_cheaper_pivot')
     if smart_alts.get('same_color_alternatives') and 'cross_model_color_pivot' not in situations:
         situations.insert(0, 'cross_model_color_pivot')
     upsell = compute_upsell_context(product, policy, state, amounts)
     promos = extract_product_promotions(product) if catalog_stock == 'available' else None
     has_objection = any(s.startswith('objection_') or s in {'size_fit_reassurance', 'budget_cheaper_pivot', 'cross_model_color_pivot'} for s in situations)
+    has_buy_intent = bool(
+        len((state or {}).get('cart') or []) >= 1
+        and ((state or {}).get('purchase_event') or (state or {}).get('checkout_prompt'))
+    )
     if (smart_alts.get('basket_cross_sell') and not (state or {}).get('order_id')
             and not has_objection and catalog_stock == 'available'
-            and len((state or {}).get('cart') or []) == 1
+            and has_buy_intent
             and 'basket_cross_sell' not in situations):
         situations.append('basket_cross_sell')
     if not situations and not upsell and not promos and not smart_alts:
@@ -663,9 +784,11 @@ def build_playbook(
         playbook['product_promotions'] = promos
     if smart_alts.get('cheaper_alternatives'):
         playbook['cheaper_alternatives'] = smart_alts['cheaper_alternatives']
+    if smart_alts.get('budget_gap'):
+        playbook['budget_gap'] = smart_alts['budget_gap']
     if smart_alts.get('same_color_alternatives'):
         playbook['same_color_alternatives'] = smart_alts['same_color_alternatives']
-    if smart_alts.get('basket_cross_sell') and not has_objection and not (state or {}).get('order_id'):
+    if smart_alts.get('basket_cross_sell') and has_buy_intent and not has_objection and not (state or {}).get('order_id'):
         playbook['basket_cross_sell'] = smart_alts['basket_cross_sell']
     return playbook
 

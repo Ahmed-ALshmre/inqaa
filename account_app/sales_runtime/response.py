@@ -658,7 +658,7 @@ class Responses:
             refused_other_colors = bool(re.search(r'ميحتاج|ما\s*اريد\s*غير|اريد\s*فقط|فقط\s+(?:ال)?(?:اسود|نيلي|وردي|ابيض|جوزي|رصاصي|احمر|كريمي|بيجي|اخضر)', clean))
             if refused_other_colors and product and not state.get('order_id'):
                 smart_c = hybrid_playbook.find_smart_alternatives(
-                    catalog, product, current, feedback=feedback, inventory_feedback=inventory_feedback,
+                    catalog, product, current, state=state, feedback=feedback, inventory_feedback=inventory_feedback,
                 ).get('same_color_alternatives') or []
                 if smart_c and self.product_photos and any(self.product_photos(catalog.get(m['product_id']), []) for m in smart_c):
                     recommendations = {'matches': smart_c}
@@ -673,7 +673,7 @@ class Responses:
         if (product and not state.get('order_id') and not quote_turn
                 and hybrid_playbook.BUDGET_PIVOT_RE.search(clean)):
             smart_b = hybrid_playbook.find_smart_alternatives(
-                catalog, product, current, feedback=feedback, inventory_feedback=inventory_feedback,
+                catalog, product, current, state=state, feedback=feedback, inventory_feedback=inventory_feedback,
             ).get('cheaper_alternatives') or []
             if smart_b and self.product_photos and any(self.product_photos(catalog.get(m['product_id']), []) for m in smart_b):
                 recommendations = {'matches': smart_b}
@@ -925,6 +925,7 @@ class Responses:
                           keep_selection_open=bool(cart_missing and not price_pending and contact_turn)),
             action_results=dict(order_saved=bool(state.get('order_id')) and state.get('order_status')!='cancelled',
                                 carrier_contacted=False, delivery_time=policy.get('delivery_time'),
+                                photos_attached=bool(photo_prefix and any(p.get('type') == 'image' for p in photo_prefix)),
                                 omit_color_list=omit_color_list, omit_free_size_explanation=omit_free_size_explanation,
                                 discount_allowed=bool(quote_turn and quote.get('discount')),
                                 fit_guaranteed=bool(fit and fit['within_catalog_range'] and fit_stock == 'available' and not stock_conflict)),
@@ -961,6 +962,18 @@ class Responses:
                 context['store_catalog_map'] = catalog_map[:12]
         if state.get('focus_source') == 'image' and focus:
             context['verified_photo_product_id'] = focus
+        if product_unresolved and re.search(r'(?:حجم|قياس(?:ات)?)\s+خاص|وزن\s*(?:كبير|خاص|فوق)', clean):
+            has_plus = False
+            for p in catalog.products.values():
+                if p.get('status', 'active') != 'active' or product_albums.stock_state(p) != 'available':
+                    continue
+                blob = checkout.normalized(f"{p.get('product_name') or ''} {p.get('sizes') or ''} {p.get('keywords') or ''}")
+                w_max = p.get('weight_max_kg') or 0
+                if (re.search(r'خاص|2xl|3xl|4xl|5xl|6xl|xxl|xxxl|\b(?:48|50|52|54|56)\b', blob)
+                        or (isinstance(w_max, (int, float)) and w_max >= 90)):
+                    has_plus = True
+                    break
+            context['plus_size_available'] = has_plus
         if tracked:
             matching = variant_inventory.choices(product, color=chosen_color, size=chosen_size) if stock_rows else []
             context['variant_stock'] = dict(available=stock_rows, color=chosen_color, size=chosen_size,
@@ -1044,7 +1057,9 @@ class Responses:
             for part in parts:
                 if part['type'] == 'text' and mentions_free_size(part['text']):
                     part['size_explained_for'] = focus
-        return self.save(scope, key, reply_key, turn_id, snap['version'], [*photo_prefix, *parts][:5])
+        # Never slice off the closing text/question bubble when attaching prefix photos!
+        max_prefix = max(0, 5 - len(parts))
+        return self.save(scope, key, reply_key, turn_id, snap['version'], [*photo_prefix[:max_prefix], *parts][:5])
 
     @staticmethod
     def addon_reference(catalog, state, match, photo, *, category=None):

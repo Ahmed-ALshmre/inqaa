@@ -345,7 +345,10 @@ def fact_recovery_parts(context):
             covered.add('shop_address')
             unanswered.discard('shop_address')
         if re.search(r'(?:حجم|قياس(?:ات)?)\s+خاص|وزن\s*(?:كبير|خاص|فوق)', checkout.normalized(message)) and not lines:
-            lines.append('أكيد عيوني متوفرة عدنا موديلات بقياسات خاصة ومريحة باللبس 🌷')
+            if context.get('plus_size_available') is True:
+                lines.append('أكيد عيوني متوفرة عدنا موديلات بقياسات خاصة ومريحة باللبس 🌷')
+            else:
+                lines.append('تدللين عيوني، خليني أتأكدلج من توفر القياس الخاص للموديل اللي ببالج 🌷')
             covered.add('sizes')
             unanswered.discard('sizes')
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})

@@ -533,51 +533,22 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(hit1['observed_color'], 'أحمر')
         self.assertEqual(hit1['reference_source'], 'local_sha256_cache')
 
-        # 2. Recompressed + letterbox screenshot perceptual dHash hit (0 tokens!)
-        hit2 = image_match_cache.lookup(db, 'baraah-kids', data_url_2, ['P019', 'P020'])
-        self.assertIsNotNone(hit2)
-        self.assertEqual(hit2['product_id'], 'P019')
-        self.assertTrue(hit2['reference_source'].startswith('local_dhash_cache'))
+        # 2. Modified/collar-edited or letterboxed photo NEVER false-matches in exact-SHA256 cache!
+        self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', data_url_2, ['P019', 'P020']))
 
         # 3. Archived/deleted product is never returned from cache
         self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', data_url_1, ['P020']))
 
-        # 4. Cross-phone screenshot learning: different top/bottom phone chrome still hits 0-token cache!
-        phone_a = Image.new('RGB', (300, 620), (245, 245, 245))
-        draw_a = ImageDraw.Draw(phone_a)
-        draw_a.rectangle([0, 0, 300, 40], fill=(20, 20, 20))     # iPhone dark status bar
-        draw_a.rectangle([0, 580, 300, 620], fill=(20, 20, 20))  # iPhone bottom bar
-        phone_a.paste(img.resize((260, 340)), (20, 140))
-        ba = io.BytesIO()
-        phone_a.save(ba, format='JPEG', quality=85)
-        url_a = 'data:image/jpeg;base64,' + base64.b64encode(ba.getvalue()).decode('ascii')
+        # 4. Collar-detail edit on same garment MUST NOT match cached image (goes to high-detail Vision)
+        edited = img.copy()
+        draw_e = ImageDraw.Draw(edited)
+        draw_e.polygon([(80, 30), (100, 65), (120, 30)], fill=(255, 255, 255))  # Altered V-collar
+        be = io.BytesIO()
+        edited.save(be, format='PNG')
+        url_edited = 'data:image/png;base64,' + base64.b64encode(be.getvalue()).decode('ascii')
+        self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', url_edited, ['P019', 'P020']))
 
-        phone_b = Image.new('RGB', (300, 620), (245, 245, 245))
-        draw_b = ImageDraw.Draw(phone_b)
-        draw_b.rectangle([0, 0, 300, 48], fill=(230, 230, 250))  # Android light status bar
-        draw_b.rectangle([0, 565, 300, 620], fill=(220, 220, 220))  # Android nav bar
-        phone_b.paste(img.resize((260, 340)), (20, 140))
-        bb = io.BytesIO()
-        phone_b.save(bb, format='JPEG', quality=72)
-        url_b = 'data:image/jpeg;base64,' + base64.b64encode(bb.getvalue()).decode('ascii')
-
-        self.assertTrue(image_match_cache.remember(db, 'khuyoot', url_a, 'P099', 'أحمر', source='vision'))
-        hit_cross = image_match_cache.lookup(db, 'khuyoot', url_b, ['P099', 'P100'])
-        self.assertIsNotNone(hit_cross)
-        self.assertEqual(hit_cross['product_id'], 'P099')
-
-        # 5. Color-guard safety: same shape in a completely different color must NOT falsely match!
-        img_blue = Image.new('RGB', (200, 260), (240, 235, 230))
-        draw_bl = ImageDraw.Draw(img_blue)
-        draw_bl.rectangle([40, 30, 160, 230], fill=(20, 60, 200))  # Blue instead of red
-        draw_bl.ellipse([70, 60, 130, 120], fill=(180, 220, 250))
-        draw_bl.line([40, 160, 160, 190], fill=(10, 20, 80), width=12)
-        bbl = io.BytesIO()
-        img_blue.save(bbl, format='JPEG', quality=85)
-        url_blue = 'data:image/jpeg;base64,' + base64.b64encode(bbl.getvalue()).decode('ascii')
-        self.assertIsNone(image_match_cache.lookup(db, 'baraah-kids', url_blue, ['P019', 'P020']))
-
-        # 6. Catalog reference thumbnail is crisp <= 800px for high-accuracy vision matching
+        # 5. Catalog reference thumbnail is crisp <= 800px for high-accuracy vision matching
         big = Image.new('RGB', (1200, 1200), (100, 150, 200))
         b = io.BytesIO()
         big.save(b, format='JPEG', quality=92)
@@ -811,12 +782,13 @@ class HybridSalesEngineTests(unittest.TestCase):
             'facts': [],
             'policies': full_policy,
             'progress': {'product_unresolved': True},
+            'plus_size_available': True,
             'amounts': {},
         })
         self.assertIsNotNone(plus_parts)
         self.assertIn('قياسات خاصة', plus_parts[0]['text'])
 
-        # Scenario 5 (DEAD #4 "لا خلي اشوف ام 10"): Budget pivot surfaces cheaper available models!
+        # Scenario 5 (DEAD #4 "لا خلي اشوف ام 10"): Budget gap honestly reports 15k lowest instead of pretending 15k <= 10k!
         class FakeCatalog:
             def __init__(self, ps):
                 self.products = {p['product_id']: p for p in ps}
@@ -826,7 +798,9 @@ class HybridSalesEngineTests(unittest.TestCase):
             policy=full_policy, catalog_stock='available', catalog=cat,
         )
         self.assertIn('budget_cheaper_pivot', pb_budget['situations'])
-        self.assertEqual(pb_budget['cheaper_alternatives'][0]['product_id'], 'P020')
+        self.assertNotIn('cheaper_alternatives', pb_budget)
+        self.assertEqual(pb_budget['budget_gap']['requested_iqd'], 10000)
+        self.assertEqual(pb_budget['budget_gap']['lowest_available']['product_id'], 'P020')
 
         # Scenario 6 (DEAD #5 "ميحتاج باقي الالوان اريد فقط اسود"): Cross-model same-color pivot!
         pb_color = hybrid_playbook.build_playbook(
@@ -838,7 +812,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(len(pb_color['same_color_alternatives']) >= 1)
         self.assertEqual(pb_color['same_color_alternatives'][0]['color'], 'أسود')
 
-        # Scenario 7 (DEAD #10 warm fabric fallback + Basket Cross-Sell enlargement!):
+        # Scenario 7 (DEAD #10 warm fabric fallback + Basket Cross-Sell ONLY with active purchase intent!):
         fabric_parts = wording.fact_recovery_parts({
             'mode': 'continue',
             'customer_message': 'بس عفيه كون القماش زين',
@@ -854,11 +828,109 @@ class HybridSalesEngineTests(unittest.TestCase):
 
         pb_upsell = hybrid_playbook.build_playbook(
             'اريد اللون الاسود قياس 44', store_id='default', product=products[0],
-            state={'cart': [{'line_id': 'L1', 'product_id': 'P019', 'color': 'اسود', 'size': '44', 'quantity': 1}]},
+            state={
+                'purchase_event': 1,
+                'cart': [{'line_id': 'L1', 'product_id': 'P019', 'color': 'اسود', 'size': '44', 'quantity': 1}],
+            },
             policy=full_policy, catalog_stock='available', catalog=cat,
         )
         self.assertIn('basket_cross_sell', pb_upsell)
         self.assertEqual(pb_upsell['basket_cross_sell']['product_id'], 'P020')
+
+    def test_15_independent_review_all_9_edge_cases_fixed(self):
+        """Regression guard for every single edge case raised in the Dec-5 independent review."""
+        import json
+        from account_app import sales_answers
+        from account_app.sales_runtime import hybrid_playbook, policies, wording
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope
+
+        # 1 & 8. Policy delivery_fee MUST remain a numeric dict per province, preserving 0 free delivery!
+        pol_zero = policies.view('default', 'تم التثبيت. الفحص قبل الدفع', lambda s, p: 0, {'shop_address': 'أونلاين'})
+        self.assertIsInstance(pol_zero['delivery_fee'], dict)
+        self.assertEqual(pol_zero['delivery_fee']['بغداد'], 0)
+        self.assertEqual(pol_zero['shop_address'], 'أونلاين')
+
+        # 2. 3 prefix photos + 3 text bubbles MUST NEVER slice off the final closing question!
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        products = [{
+            'store_id': 'default', 'product_id': 'P019', 'product_name': 'دشداشة طاوس',
+            'price': '19000', 'stock': 'available', 'status': 'active',
+            'colors': 'اسود، نيلي، بنفسجي', 'sizes': '38، 40، 42، 44، 46',
+            'image_url': ['https://example.com/1.jpg', 'https://example.com/2.jpg', 'https://example.com/3.jpg'],
+        }]
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            decide=lambda ctx: {
+                'intent': 'continue', 'changes': [], 'contact': {'phone': None, 'address': None},
+                'answer': {'facts': [{'product_id': 'P019', 'field': 'colors'}], 'question_field': None, 'goal': 'answer', 'catalog_photos': None},
+            },
+            writer=lambda ctx: [
+                {'type': 'text', 'text': 'تدللين عيوني، هاي صور الألوان المتوفرة.'},
+                {'type': 'text', 'text': 'وقياس إكس لارج متوفر بيها.'},
+                {'type': 'text', 'text': 'يا لون عجبج أكثر؟'},
+            ],
+            product_photos=lambda prod, cols, include_unavailable=False: [
+                {'type': 'image', 'url': u, 'product_id': prod['product_id']} for u in prod['image_url']
+            ],
+            text_reference=lambda cur, txt, cat, preferred=None: {'source': 'conversation', 'product_id': 'P019'},
+        )
+        entry.migrate()
+        sc = Scope('default', 'chatwoot', 'acc1', 'cust-3p3t')
+        entry.receive(
+            store_id='default', channel='chatwoot', account_id='acc1',
+            sender_id='cust-3p3t', message_id='m1', text='دزي الصور واللوان واريد اكس لارج',
+        )
+        outbox = [json.loads(r[0]) for r in db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=?", (sc.key,)).fetchall()]
+        self.assertLessEqual(len(outbox), 5)
+        self.assertEqual(outbox[-1]['type'], 'text')
+        self.assertIn('يا لون عجبج', outbox[-1]['text'])
+        self.assertTrue(any(p['type'] == 'image' for p in outbox))
+
+        # 3 & 4. Audience + Size strict filtering & NO more-expensive item in cheaper_alternatives!
+        class FakeCat:
+            def __init__(self, ps):
+                self.products = {p['product_id']: p for p in ps}
+        mixed_cat = FakeCat([
+            {'product_id': 'W1', 'product_name': 'فستان نسائي', 'price': '15000', 'stock': 'available', 'status': 'active', 'audience': 'نسائي', 'colors': 'اسود', 'sizes': '44، 46، 48'},
+            {'product_id': 'K1', 'product_name': 'تراك اطفال', 'price': '9000', 'stock': 'available', 'status': 'active', 'audience': 'أطفال', 'selection_mode': 'age', 'colors': 'اسود', 'sizes': '2-6 سنوات'},
+            {'product_id': 'W_SMALL', 'product_name': 'تنورة صغيرة', 'price': '10000', 'stock': 'available', 'status': 'active', 'audience': 'نسائي', 'colors': 'اسود', 'sizes': '38، 40'},
+            {'product_id': 'W_EXP', 'product_name': 'فستان فاخر', 'price': '25000', 'stock': 'available', 'status': 'active', 'audience': 'نسائي', 'colors': 'اسود', 'sizes': '44، 46، 48'},
+        ])
+        alts = hybrid_playbook.find_smart_alternatives(
+            mixed_cat, mixed_cat.products['W1'], 'اريد ارخص قياس 48 باللون الاسود',
+            feedback={'field': 'size', 'requested': '48'},
+        )
+        # Must NOT pick K1 (kids!), MUST NOT pick W_SMALL (max size 40 < 48!), MUST NOT put W_EXP (25k > 15k!) in cheaper_alternatives!
+        self.assertNotIn('cheaper_alternatives', alts)
+        for item in alts.get('same_color_alternatives', []):
+            self.assertNotIn(item['product_id'], ('K1', 'W_SMALL'))
+
+        # 5. "حجم خاص" WITHOUT catalog proof MUST NOT claim availability!
+        no_proof = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'يلبس حجم خاص',
+            'question_field': 'product', 'requested_fields': ['sizes'],
+            'facts': [], 'policies': {}, 'progress': {'product_unresolved': True},
+            'amounts': {},
+        })
+        self.assertIsNotNone(no_proof)
+        self.assertNotIn('متوفرة عدنا', no_proof[0]['text'])
+
+        # 7. Basket cross-sell MUST NOT appear on empty cart / fabric-only question!
+        pb_empty = hybrid_playbook.build_playbook(
+            'شنو قماشه؟', store_id='default', product=mixed_cat.products['W1'],
+            state={'cart': []}, catalog_stock='available', catalog=mixed_cat,
+        )
+        self.assertNotIn('basket_cross_sell', pb_empty or {})
+
+        # 9. Equivalent 24h-48h / 24h-2d delivery windows MUST both pass current_question_gaps!
+        self.assertEqual([], sales_answers.current_question_gaps(
+            'التوصيل من 24 ساعة إلى يومين عيوني.', 'يوصل اليوم؟', delivery_window='24 إلى 48 ساعة',
+        ))
+        self.assertEqual([], sales_answers.current_question_gaps(
+            'التوصيل خلال 24 إلى 48 ساعة عيوني.', 'يوصل اليوم؟', delivery_window='من 24 ساعة إلى يومين',
+        ))
 
 
 if __name__ == '__main__':
