@@ -218,7 +218,7 @@ class HybridSalesEngineTests(unittest.TestCase):
             amounts={},
         )
         self.assertIn('objection_inspection_risk', pb['situations'])
-        self.assertTrue(any('تفحصين' in ex for ex in pb.get('winning_examples', [])))
+        self.assertTrue(any('الفحص المباشر' in ex for ex in pb.get('winning_examples', [])))
         self.assertFalse(any('يرجع' in ex or 'استبدال' in ex for ex in pb.get('winning_examples', [])))
 
         # Verify deterministic fallback (fact_recovery_parts) reassures with pre-payment inspection
@@ -316,7 +316,7 @@ class HybridSalesEngineTests(unittest.TestCase):
             'progress': {},
         })
         self.assertIsNotNone(fallback)
-        self.assertIn('تفحصين', fallback[0]['text'])
+        self.assertIn('الفحص والقياس المباشر', fallback[0]['text'])
 
     def test_7_product_clearance_discount_and_edge_recoveries(self):
         """Clearance/discount product fields are exposed; bare 'سلام' and out-of-range weight recover cleanly."""
@@ -1002,7 +1002,15 @@ class HybridSalesEngineTests(unittest.TestCase):
             'current_product': {'product_id': 'P1', 'name': 'سوت تركي'},
         })
         self.assertIsNotNone(haggle_rec)
-        self.assertIn('الأسعار ثابتة وعليها عرض خاص', ' '.join(p['text'] for p in haggle_rec))
+        self.assertIn('الأسعار ثابتة ونازلة أصلاً بالتخفيض', ' '.join(p['text'] for p in haggle_rec))
+
+        salary_rec = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'بعد يومين متانية الراتب',
+            'question_field': 'purchase_intent', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+        })
+        self.assertIsNotNone(salary_rec)
+        self.assertIn('الدفع عند الاستلام', ' '.join(p['text'] for p in salary_rec))
 
         # 5. Weight turn on active product with valid next question recovers cleanly
         weight_rec = wording.fact_recovery_parts({

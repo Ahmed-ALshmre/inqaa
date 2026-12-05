@@ -92,8 +92,10 @@ def store_profile(store_id):
     return STORE_PROFILES.get(store_id or '') or STORE_PROFILES['default']
 
 
-# Real anonymized winning Iraqi human-staff patterns distilled from Zernio + Inqaa DB corpus.
-# Kept concise (<= 110 chars per example) to anchor the writer's length and warmth.
+# Real anonymized winning Iraqi human-staff patterns distilled EXCLUSIVELY from
+# baraah-kids (عالم البراءة) Zernio live winning conversations.
+# Kept concise to anchor the writer's warmth, urgency, and zero-risk pre-payment framing
+# while strictly obeying the owner's no-exchange/no-return promise policy.
 SITUATION_PLAYBOOK = {
     'multi_photo_inquiry': {
         'tactic': (
@@ -117,11 +119,12 @@ SITUATION_PLAYBOOK = {
     },
     'objection_inspection_risk': {
         'tactic': (
-            'إذا سألت عن الفحص والجودة قبل الشراء: طمّنيها بحق الفحص عند الاستلام قبل الدفع فقط، '
-            'وممنوع منعاً باتاً مواعدتها بأي استبدال أو إرجاع أو ترجيع؛ أي طلب استبدال أو إرجاع يُحوّل للتدخل البشري.'
+            'بأسلوب موظف عالم البراءة (Zernio): طمّنيها بدفء أن الدفع ما يصير إلا بعد الفحص المباشر '
+            'بوجود المندوب (ما تدفعين ولا دينار إلا وانتي متأكدة 100%)، وممنوع منعاً باتاً مواعدتها بأي استبدال أو إرجاع.'
         ),
         'example': (
-            'إي عيوني أكيد، تفحصين القطعة وتتأكدين من الجودة والموديل كدام المندوب قبل الدفع 🌷'
+            'حبيبتي حتى يطمن قلبج، الدفع ما يصير إلا بعد الفحص المباشر بوجود المندوب؛ '
+            'يعني ما تدفعين ولا دينار إلا وانتي متأكدة 100% من القطعة 🌸'
         ),
     },
     'objection_delivery_fee': {
@@ -793,20 +796,22 @@ def build_playbook(
 
 
 def deterministic_inspection_risk_line(policy):
-    """Safe pre-payment inspection reassurance without ever promising exchange or return."""
+    """Warm baraah-kids Zernio pre-payment reassurance without ever promising exchange or return."""
     policy_text = checkout.normalized((policy or {}).get('inspection_policy') or '')
     if policy_text and re.search(r'فحص|قبل\s*الدفع', policy_text):
         return (
-            'إي عيوني أكيد، إلج حق الفحص والتأكد من القطعة كدام المندوب قبل الدفع 🌷'
+            'حبيبتي حتى يطمن قلبج، الدفع ما يصير إلا بعد الفحص المباشر بوجود المندوب؛ '
+            'يعني ما تدفعين ولا دينار إلا وانتي متأكدة 100% من القطعة 🌸'
         )
     return None
 
 
 def deterministic_size_hesitation_line(policy):
-    """Safe, non-guaranteeing fit reassurance fallback without promising exchange or return."""
+    """Safe, warm baraah-kids Zernio fit reassurance without guaranteeing fit or promising exchange/return."""
     policy_text = checkout.normalized((policy or {}).get('inspection_policy') or '')
     if policy_text and re.search(r'فحص|قبل\s*الدفع', policy_text):
         return (
-            'لا تشيلين هم عيوني، تكدرين تفحصين القطعة وتتأكدين من الموديل والقياس كدام المندوب قبل الدفع 🌷'
+            'لا تشيلين هم حبيبتي، حتى يطمن قلبج الدفع ما يصير إلا بعد الفحص والقياس المباشر '
+            'بوجود المندوب وما تدفعين ولا دينار إلا وانتي متأكدة من القطعة 🌸'
         )
     return 'لا تشيلين هم عيوني، قياسات الموديل موضحة وبخدمتج بأي استفسار قبل التثبيت 🌷'

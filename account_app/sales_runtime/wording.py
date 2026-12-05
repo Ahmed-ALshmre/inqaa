@@ -267,8 +267,10 @@ def fact_recovery_parts(context):
         lines.append(hybrid_playbook.deterministic_size_hesitation_line(context.get('policies')))
     if (context.get('price_request') or re.search(
             r'ما\s*بي\s*مجال|مابي\s*مجال|تخفيض|تحفيض|تحفييض|سوي\s+مجال|نزل\w*\s+السعر|غالي\s+هواي',
-            checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln for ln in lines):
-        lines.append('حبيبتي الأسعار ثابتة وعليها عرض خاص 🌷')
+            checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln or 'تخفيض' in ln for ln in lines):
+        lines.append('حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض والكمية كلش محدودة، استغلي العرض قبل لا يخلص 🌷')
+    elif re.search(r'(?:انتظر|متاني[هة]?|متانين)\s+(?:ال)?راتب|بعد\s+(?:يومين|[23]\s*ايام)', checkout.normalized(message)) and not lines:
+        lines.append('حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، استغلي العرض هسه حتى نضمنلج القطعة قبل لا تخلص 🌷')
     for field in context.get('requested_fields', ()):
         value = facts.get(field)
         if field in covered or not isinstance(value, str) or len(value) > 215 or field == 'sizes' and value == 'none':
