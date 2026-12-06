@@ -350,7 +350,7 @@ def fact_recovery_parts(context):
     unanswered = requested - covered
     if question == 'quote.province':
         unanswered.discard('delivery_fee')
-    if question == 'product':
+    if question == 'product' or (question is None and progress.get('product_unresolved')):
         if re.search(r'(?:كيف|شلون)\s+(?:يمكنني|اكدر|اطلب).{0,25}(?:احجام|قياسات|مختلف|طلب)|طلب\s+(?:ال)?ملابس\s+باحجام', clean_msg) and not lines:
             lines.append('تدللين عيوني، تكدرين تطلبين أكثر من قياس أو موديل بنفس الطلب ونفس التوصيل 🌷')
             covered.update({'sizes', 'delivery_fee'})
@@ -371,7 +371,13 @@ def fact_recovery_parts(context):
                 covered.add('sizes')
                 unanswered.discard('sizes')
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})
-    quantity_reply = bool(re.search(r'(?<!\w)(?:قطع[ةه]\s*وا?حد[ةه]|قطعتين(?:\s+سو[ىيةه])?|وحد[ةه]\s*بس)(?!\w)', clean_msg))
+        if question is None and progress.get('product_unresolved') and requested and not lines and not unanswered:
+            lines.append('حبيبتي بس دزّيلي صورة الموديل اللي تقصدينه حتى أكلج تفاصيله وتوفره بالضبط 🌷')
+    quantity_reply = bool(re.search(
+        r'(?<!\w)(?:قطع[ةه]\s*وا?حد[ةه]|قطعتين(?:\s+سو[ىيةه])?|وحد[ةه]\s*بس'
+        r'|ا?ثنينه[نم]|ثنتينه[نم]|كله[نم]|اريده[نما]?|ثبت(?:ي|يلي)?|احجز(?:ي|يلي)?)(?!\w)',
+        clean_msg,
+    ))
     if question == 'product' and not lines and not unanswered and not re.search(r'[A-Za-z0-9\u0600-\u06FF]', message):
         lines.append('أهلاً بيج عيوني، نورتينا 🌷')
     if progress.get('contact_turn') and ask and not lines and not unanswered and not ask.startswith('من عيوني'):

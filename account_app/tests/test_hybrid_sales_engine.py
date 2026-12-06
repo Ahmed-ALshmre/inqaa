@@ -1404,6 +1404,34 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(res_alt.get('alternatives_requested'))
         decide_mock.assert_not_called()
 
+        # 6. Buyer multi-piece confirmation ("تمام القماصل ثنينهن اريدهن") + unresolved fabric question recover cleanly
+        from account_app.sales_runtime import wording as rt_wording
+        two_jackets = rt_wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'تمام القماصل ثنينهن اريدهن',
+            'question_field': 'contact.details',
+            'requested_fields': [],
+            'facts': [],
+            'policies': {},
+            'progress': {'selection_recorded': True, 'quantity': 2},
+            'amounts': {},
+        })
+        self.assertIsNotNone(two_jackets)
+        self.assertIn('العنوان', ' '.join(p['text'] for p in two_jackets))
+
+        unres_fabric = rt_wording.fact_recovery_parts({
+            'mode': 'continue',
+            'customer_message': 'نيلي جوزي شنو قماشه',
+            'question_field': None,
+            'requested_fields': ['fabric'],
+            'facts': [],
+            'policies': {},
+            'progress': {'product_unresolved': True},
+            'amounts': {},
+        })
+        self.assertIsNotNone(unres_fabric)
+        self.assertIn('صورة الموديل', ' '.join(p['text'] for p in unres_fabric))
+
 
 if __name__ == '__main__':
     unittest.main()
