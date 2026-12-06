@@ -1862,61 +1862,88 @@ def render_setting_template(db, setting_key, default_text, **extra_context):
     return template
 
 
-def get_smart_reviewer_settings(db=None):
+def _cancel_store_pending_followups(db, store_id=None, reason="followup_disabled", *, commit=False):
+    sid = _safe_store_id(store_id or current_store_id())
+    rows = db.execute(
+        """SELECT f.id, f.meta_json
+           FROM followups f
+           JOIN customers c ON c.sender_id = f.sender_id
+           WHERE f.status = 'pending'
+             AND COALESCE(NULLIF(c.store_id, ''), 'default') = ?""",
+        (sid,),
+    ).fetchall()
+    if not rows:
+        return 0
+    now = now_baghdad_iso()
+    for row in rows:
+        meta = followup_metadata(row["meta_json"])
+        meta["cancel_reason"] = reason
+        db.execute(
+            "UPDATE followups SET status='cancelled', sent_at=?, meta_json=? WHERE id=? AND status='pending'",
+            (now, json.dumps(meta, ensure_ascii=False), row["id"]),
+        )
+    if commit:
+        db.commit()
+    return len(rows)
+
+
+def get_smart_reviewer_settings(db=None, store_id=None):
     db = db or get_db()
+    sid = _safe_store_id(store_id or current_store_id())
     return {
-        "enabled": _setting_bool(get_setting(db, "smart_reviewer_enabled", "0")),
-        "interval_minutes": _setting_int(get_setting(db, "smart_reviewer_interval_minutes", "60"), 60, 10, 1440),
+        "enabled": _setting_bool(get_app_setting("smart_reviewer_enabled", "0", db, store_id=sid)),
+        "interval_minutes": _setting_int(get_app_setting("smart_reviewer_interval_minutes", "60", db, store_id=sid), 60, 10, 1440),
     }
 
 
-def save_smart_reviewer_settings(db, data):
-    enabled = bool(data.get("enabled"))
+def save_smart_reviewer_settings(db, data, *, store_id=None, sync_followup=True):
+    sid = _safe_store_id(store_id or current_store_id())
+    enabled = _setting_bool(data.get("enabled"), False)
     interval_minutes = _setting_int(data.get("interval_minutes"), 60, 10, 1440)
-    for key, value in (
-        ("smart_reviewer_enabled", "1" if enabled else "0"),
-        ("smart_reviewer_interval_minutes", str(interval_minutes)),
-    ):
-        db.execute(
-            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (key, value, now_baghdad_iso()),
-        )
+    set_store_setting(db, "smart_reviewer_enabled", "1" if enabled else "0", sid, commit=False)
+    set_store_setting(db, "smart_reviewer_interval_minutes", str(interval_minutes), sid, commit=False)
+    set_store_setting(db, "conversion_plan_version", "2026-09-28", sid, commit=False)
+    if sync_followup:
+        set_store_setting(db, "followup_enabled", "1" if enabled else "0", sid, commit=False)
+        if not enabled:
+            _cancel_store_pending_followups(db, sid, reason="followup_disabled", commit=False)
     db.commit()
-    return get_smart_reviewer_settings(db)
+    return get_smart_reviewer_settings(db, store_id=sid)
 
 
-def get_followup_settings(db=None):
+def get_followup_settings(db=None, store_id=None):
     db = db or get_db()
+    sid = _safe_store_id(store_id or current_store_id())
     return {
-        "enabled": _setting_bool(get_app_setting("followup_enabled", "0", db)),
-        "max_per_day": _setting_int(get_app_setting("followup_max_per_day", "1", db), 1, 1, 10),
+        "enabled": _setting_bool(get_app_setting("followup_enabled", "0", db, store_id=sid)),
+        "max_per_day": _setting_int(get_app_setting("followup_max_per_day", "1", db, store_id=sid), 1, 1, 10),
         "stop_on_order": True,
         "stop_on_rejection": True,
         "default_delay_minutes": _setting_int(
-            get_app_setting("followup_default_delay_minutes", "120", db),
+            get_app_setting("followup_default_delay_minutes", "120", db, store_id=sid),
             120,
             1,
             10080,
         ),
         "min_interest_score": _setting_int(
-            get_app_setting("followup_min_interest_score", "50", db), 50, 0, 100,
+            get_app_setting("followup_min_interest_score", "50", db, store_id=sid), 50, 0, 100,
         ),
-        "review_interval_minutes": get_smart_reviewer_settings(db)["interval_minutes"],
-        "message_template": get_app_setting("followup_message_template", "", db),
-        "adaptive_timing": _setting_bool(get_app_setting("followup_adaptive_timing", "1", db)),
-        "checkout_delay_minutes": _setting_int(get_app_setting("followup_checkout_delay_minutes", "60", db), 60, 15, 1200),
-        "selection_delay_minutes": _setting_int(get_app_setting("followup_selection_delay_minutes", "120", db), 120, 15, 1200),
-        "general_delay_minutes": _setting_int(get_app_setting("followup_general_delay_minutes", "240", db), 240, 15, 1200),
-        "contact_start_hour": _setting_int(get_app_setting("followup_contact_start_hour", "9", db), 9, 0, 23),
-        "contact_end_hour": _setting_int(get_app_setting("followup_contact_end_hour", "21", db), 21, 0, 23),
+        "review_interval_minutes": get_smart_reviewer_settings(db, store_id=sid)["interval_minutes"],
+        "message_template": get_app_setting("followup_message_template", "", db, store_id=sid),
+        "adaptive_timing": _setting_bool(get_app_setting("followup_adaptive_timing", "1", db, store_id=sid)),
+        "checkout_delay_minutes": _setting_int(get_app_setting("followup_checkout_delay_minutes", "60", db, store_id=sid), 60, 15, 1200),
+        "selection_delay_minutes": _setting_int(get_app_setting("followup_selection_delay_minutes", "120", db, store_id=sid), 120, 15, 1200),
+        "general_delay_minutes": _setting_int(get_app_setting("followup_general_delay_minutes", "240", db, store_id=sid), 240, 15, 1200),
+        "contact_start_hour": _setting_int(get_app_setting("followup_contact_start_hour", "9", db, store_id=sid), 9, 0, 23),
+        "contact_end_hour": _setting_int(get_app_setting("followup_contact_end_hour", "21", db, store_id=sid), 21, 0, 23),
         "conversion_target": 30,
     }
 
 
-def save_followup_settings(db, data):
-    current = get_followup_settings(db)
-    enabled = bool(data.get("enabled"))
+def save_followup_settings(db, data, *, store_id=None):
+    sid = _safe_store_id(store_id or current_store_id())
+    current = get_followup_settings(db, store_id=sid)
+    enabled = _setting_bool(data.get("enabled"), False)
     max_per_day = _setting_int(data.get("max_per_day"), 1, 1, 10)
     stop_on_order = True
     stop_on_rejection = True
@@ -1932,17 +1959,22 @@ def save_followup_settings(db, data):
         ("followup_default_delay_minutes", str(delay)),
         ("followup_min_interest_score", str(min_interest_score)),
         ("followup_message_template", message_template),
+        ("conversion_plan_version", "2026-09-28"),
     ):
-        set_store_setting(db, key, value)
-    set_store_setting(db, "followup_adaptive_timing", "1" if _setting_bool(data.get("adaptive_timing", current["adaptive_timing"])) else "0")
+        set_store_setting(db, key, value, sid, commit=False)
+    set_store_setting(db, "followup_adaptive_timing", "1" if _setting_bool(data.get("adaptive_timing", current["adaptive_timing"])) else "0", sid, commit=False)
     for key in ("checkout_delay_minutes", "selection_delay_minutes", "general_delay_minutes", "contact_start_hour", "contact_end_hour"):
         low, high = (0, 23) if key.endswith("hour") else (15, 1200)
-        set_store_setting(db, "followup_" + key, str(_setting_int(data.get(key), current[key], low, high)))
-    save_smart_reviewer_settings(db, {
-        "enabled": enabled,
-        "interval_minutes": review_interval_minutes,
-    })
-    return get_followup_settings(db)
+        set_store_setting(db, "followup_" + key, str(_setting_int(data.get(key), current[key], low, high)), sid, commit=False)
+    if not enabled:
+        _cancel_store_pending_followups(db, sid, reason="followup_disabled", commit=False)
+    save_smart_reviewer_settings(
+        db,
+        {"enabled": enabled, "interval_minutes": review_interval_minutes},
+        store_id=sid,
+        sync_followup=False,
+    )
+    return get_followup_settings(db, store_id=sid)
 
 
 def activate_conversion_plan(db):
@@ -2081,34 +2113,40 @@ def _followup_day_bounds():
     return start, end
 
 
-def schedule_followup_if_needed(db, sender_id, stage="conversation", product=None, delay_minutes=None, meta=None):
-    settings = get_followup_settings(db)
-    if not settings["enabled"] or not sender_id or _followup_block_reason(db, sender_id):
-        return None
-    plan = conversion_growth.followup_plan(db, sender_id, now_baghdad_iso(), settings, delay_minutes)
-    if not plan:
-        return None
-    pending = db.execute("SELECT id,meta_json FROM followups WHERE sender_id=? AND status='pending' ORDER BY id DESC", (sender_id,)).fetchall()
-    for row in pending:
-        old = followup_metadata(row['meta_json'])
-        if old.get('incoming_id') == plan['incoming_id']:
-            return row['id']
-        db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=? AND status='pending'",
-                   (json.dumps(dict(old, cancel_reason='conversation_changed'), ensure_ascii=False), row['id']))
-    day_start, day_end = _followup_day_bounds()
-    count = db.execute("SELECT COUNT(*) FROM followups WHERE sender_id=? AND created_at>=? AND created_at<? AND status IN ('pending','sending','sent','uncertain')",
-                       (sender_id, day_start, day_end)).fetchone()[0]
-    if count >= settings['max_per_day']:
+def schedule_followup_if_needed(db, sender_id, stage="conversation", product=None, delay_minutes=None, meta=None, store_id=None):
+    explicit_store = store_id or (meta.get("store_id") if isinstance(meta, dict) else None)
+    token = _current_store_id.set(_safe_store_id(explicit_store)) if explicit_store else None
+    try:
+        settings = get_followup_settings(db)
+        if not settings["enabled"] or not sender_id or _followup_block_reason(db, sender_id):
+            return None
+        plan = conversion_growth.followup_plan(db, sender_id, now_baghdad_iso(), settings, delay_minutes)
+        if not plan:
+            return None
+        pending = db.execute("SELECT id,meta_json FROM followups WHERE sender_id=? AND status='pending' ORDER BY id DESC", (sender_id,)).fetchall()
+        for row in pending:
+            old = followup_metadata(row['meta_json'])
+            if old.get('incoming_id') == plan['incoming_id']:
+                return row['id']
+            db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=? AND status='pending'",
+                       (json.dumps(dict(old, cancel_reason='conversation_changed'), ensure_ascii=False), row['id']))
+        day_start, day_end = _followup_day_bounds()
+        count = db.execute("SELECT COUNT(*) FROM followups WHERE sender_id=? AND created_at>=? AND created_at<? AND status IN ('pending','sending','sent','uncertain')",
+                           (sender_id, day_start, day_end)).fetchone()[0]
+        if count >= settings['max_per_day']:
+            db.commit()
+            return None
+        metadata = dict(meta or {}, **plan, regenerate_at_send=True,
+                        product_id=(product or {}).get('product_id'))
+        # Generate only when due: no extra model request in the customer's reply path.
+        cur = db.execute("""INSERT INTO followups(sender_id,stage,message_text,status,scheduled_at,created_at,meta_json)
+            VALUES(?,?,'','pending',?,?,?)""",
+            (sender_id, stage, plan['scheduled_at'], now_baghdad_iso(), json.dumps(metadata, ensure_ascii=False)))
         db.commit()
-        return None
-    metadata = dict(meta or {}, **plan, regenerate_at_send=True,
-                    product_id=(product or {}).get('product_id'))
-    # Generate only when due: no extra model request in the customer's reply path.
-    cur = db.execute("""INSERT INTO followups(sender_id,stage,message_text,status,scheduled_at,created_at,meta_json)
-        VALUES(?,?,'','pending',?,?,?)""",
-        (sender_id, stage, plan['scheduled_at'], now_baghdad_iso(), json.dumps(metadata, ensure_ascii=False)))
-    db.commit()
-    return cur.lastrowid
+        return cur.lastrowid
+    finally:
+        if token is not None:
+            _current_store_id.reset(token)
 
 
 def followup_metadata(value):
@@ -2297,8 +2335,9 @@ def send_due_followups(db=None, limit=25):
                     if last_out != metadata['outgoing_id']:
                         reason = 'staff_or_conversation_changed'
                 if not reason and message:
+                    from .checkout import normalized as _normalize_followup_text
                     from .sales_runtime.intent import exchange_or_return_request
-                    clean_fu = checkout.normalized(message)
+                    clean_fu = _normalize_followup_text(message)
                     if re.search(
                             r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
                             r'|(?<!\w)(?:نبدل\w*|نستبدل\w*|نرجع\w*|نرتب\w*\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع))(?!\w)'
@@ -2317,10 +2356,12 @@ def send_due_followups(db=None, limit=25):
                     continue
                 db.execute("UPDATE followups SET message_text=? WHERE id=?", (message,row['id']))
                 db.commit()
-                # A store may be paused after generation but before delivery.
-                if not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id):
+                # A store or follow-up toggle may be paused after generation but before delivery.
+                followup_still_on = get_followup_settings(db)['enabled']
+                if not followup_still_on or not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id):
+                    cancel_reason = 'followup_disabled' if not followup_still_on else 'ai_disabled_before_send'
                     db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=?",
-                        (json.dumps(dict(metadata,cancel_reason='ai_disabled_before_send')),row['id']))
+                        (json.dumps(dict(metadata,cancel_reason=cancel_reason),ensure_ascii=False),row['id']))
                     db.commit(); skipped += 1
                     continue
                 ok = send_reply_via_manychat(sender_id, message, row['platform'], page_id=row['page_id'])
@@ -20187,9 +20228,8 @@ def api_send_due_followups():
 @_dash_require
 def api_cancel_pending_followups():
     db = get_db()
-    cur = db.execute("UPDATE followups SET status='cancelled' WHERE status='pending' AND sender_id IN (SELECT sender_id FROM customers WHERE COALESCE(store_id,'default')=?)", (current_store_id(),))
-    db.commit()
-    return jsonify({"ok": True, "cancelled": cur.rowcount})
+    cancelled = _cancel_store_pending_followups(db, current_store_id(), reason="manual_cancel", commit=True)
+    return jsonify({"ok": True, "cancelled": cancelled})
 
 
 def resume_pending_ai_reply(db, sender_id, payload):

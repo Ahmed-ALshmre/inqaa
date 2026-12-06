@@ -620,7 +620,12 @@ def schedule_live_followup(module, db, scope, entry, action):
     scheduler = getattr(module, 'schedule_followup_if_needed', None)
     if not callable(scheduler):
         return None
+    store_ctx = getattr(module, '_current_store_id', None)
+    token = store_ctx.set(scope.store) if store_ctx is not None else None
     try:
+        get_settings = getattr(module, 'get_followup_settings', None)
+        if callable(get_settings) and not (get_settings(db) or {}).get('enabled'):
+            return None
         state = entry.store.snapshot(scope)['data']
         if state.get('order_id') and state.get('order_status') != 'cancelled':
             return None
@@ -652,6 +657,9 @@ def schedule_live_followup(module, db, scope, entry, action):
                          meta={'source': 'sales_runtime_v2', 'store_id': scope.store})
     except Exception:
         return None
+    finally:
+        if token is not None:
+            store_ctx.reset(token)
 
 
 def drain(module, db, entry, scope, incoming_id, enabled):

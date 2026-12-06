@@ -25,7 +25,10 @@ document.addEventListener('DOMContentLoaded', () => {
         
         if (!res.ok || !data.ok) throw new Error(data.error || 'فشل الحفظ');
         
-        setAdminStatus('smartReviewerSettingsStatus', 'تم حفظ الإعدادات بنجاح.', true);
+        const statusMsg = payload.enabled
+          ? 'تم تفعيل المراجع الذكي والمتابعة التلقائية لهذا المتجر.'
+          : 'تم إيقاف المراجع الذكي والمتابعة التلقائية لهذا المتجر وإلغاء المتابعات المعلقة.';
+        setAdminStatus('smartReviewerSettingsStatus', statusMsg, true);
         applySettings(data.settings);
       } catch (err) {
         setAdminStatus('smartReviewerSettingsStatus', err.message, false);

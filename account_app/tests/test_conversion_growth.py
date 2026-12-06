@@ -185,3 +185,71 @@ class ConversionGrowthTests(unittest.TestCase):
         self.db.execute('UPDATE followups SET scheduled_at=? WHERE id=?',(self.now.isoformat(),fid)); self.db.commit()
         with patch.object(m,'load_customer_products',return_value=[]),patch.object(m,'send_reply_via_manychat') as send:
             m.send_due_followups(self.db); send.assert_not_called()
+
+    def test_disable_followup_cancels_pending_blocks_schedule_and_survives_rollout(self):
+        fid = self.due()
+        self.assertEqual(self.db.execute('SELECT status FROM followups WHERE id=?', (fid,)).fetchone()[0], 'pending')
+        saved = m.save_followup_settings(self.db, {'enabled': '0', 'max_per_day': 1, 'default_delay_minutes': 60})
+        self.assertFalse(saved['enabled'])
+        self.assertFalse(m.get_smart_reviewer_settings(self.db)['enabled'])
+        row = self.db.execute('SELECT status, meta_json FROM followups WHERE id=?', (fid,)).fetchone()
+        self.assertEqual(row['status'], 'cancelled')
+        self.assertEqual(json.loads(row['meta_json']).get('cancel_reason'), 'followup_disabled')
+        # Conversion plan rollout must never re-enable a manually disabled store.
+        m.activate_conversion_plan(self.db)
+        self.assertFalse(m.get_followup_settings(self.db)['enabled'])
+        self.assertIsNone(m.schedule_followup_if_needed(self.db, self.sender, 'selection'))
+        with patch.object(m, 'send_reply_via_manychat') as send:
+            res = m.send_due_followups(self.db)
+            self.assertEqual(res['reason'], 'followup_disabled')
+            send.assert_not_called()
+
+    def test_disable_smart_reviewer_stops_followups_per_store_without_clobbering_other_stores(self):
+        # Set up khuyoot with its own enabled followups and pending item
+        self.db.execute("INSERT INTO customers(sender_id,store_id,lead_score) VALUES('khuyoot::c1','khuyoot',80)")
+        self.db.execute("INSERT INTO messages(sender_id,store_id,direction,message_type,text,created_at) VALUES('khuyoot::c1','khuyoot','incoming','text','اريد قياس 44',?)",
+                        ((self.now - timedelta(minutes=10)).isoformat(),))
+        self.db.execute("INSERT INTO messages(sender_id,store_id,direction,message_type,text,created_at) VALUES('khuyoot::c1','khuyoot','outgoing','text','متوفر',?)",
+                        ((self.now - timedelta(minutes=5)).isoformat(),))
+        self.db.commit()
+        m.save_followup_settings(self.db, {'enabled': True}, store_id='default')
+        m.save_followup_settings(self.db, {'enabled': True}, store_id='khuyoot')
+        def_fid = self.due()
+        k_fid = m.schedule_followup_if_needed(self.db, 'khuyoot::c1', 'selection', store_id='khuyoot')
+        self.assertIsNotNone(k_fid)
+
+        # Turn OFF Smart Reviewer on khuyoot only -> must stop khuyoot followups + cancel khuyoot pending, leaving default ON
+        tok = m._current_store_id.set('khuyoot')
+        try:
+            sr = m.save_smart_reviewer_settings(self.db, {'enabled': False, 'interval_minutes': 60})
+        finally:
+            m._current_store_id.reset(tok)
+        self.assertFalse(sr['enabled'])
+        self.assertFalse(m.get_followup_settings(self.db, store_id='khuyoot')['enabled'])
+        self.assertTrue(m.get_followup_settings(self.db, store_id='default')['enabled'])
+        self.assertTrue(m.get_smart_reviewer_settings(self.db, store_id='default')['enabled'])
+        self.assertEqual(self.db.execute('SELECT status FROM followups WHERE id=?', (k_fid,)).fetchone()[0], 'cancelled')
+        self.assertEqual(self.db.execute('SELECT status FROM followups WHERE id=?', (def_fid,)).fetchone()[0], 'pending')
+        # Even while current_store_id is 'default', scheduling for khuyoot via meta.store_id must respect khuyoot=OFF
+        self.assertIsNone(m.schedule_followup_if_needed(self.db, 'khuyoot::c1', 'selection', meta={'store_id': 'khuyoot'}))
+        # And sales_runtime.live.schedule_live_followup must bind scope.store='khuyoot' and abstain completely
+        from account_app.sales_runtime import live as sales_live
+        from account_app.sales_runtime.store import Scope, Store
+        fake_entry = type('Entry', (), {'store': Store(self.db), 'load_catalog': lambda _s, _st: None})()
+        scope = Scope('khuyoot', 'zernio', 'acc', 'khuyoot::c1')
+        self.assertIsNone(sales_live.schedule_live_followup(m, self.db, scope, fake_entry, 'reply'))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM followups WHERE sender_id='khuyoot::c1' AND status='pending'").fetchone()[0], 0)
+
+    def test_disable_followup_mid_generation_aborts_before_delivery(self):
+        fid = self.due()
+        def disable_during_gen(*args):
+            m.save_followup_settings(self.db, {'enabled': False})
+            return 'متابعة تجريبية'
+        with patch.object(m, 'build_followup_message', side_effect=disable_during_gen), \
+             patch.object(m, 'send_reply_via_manychat') as send:
+            res = m.send_due_followups(self.db)
+            send.assert_not_called()
+            self.assertEqual(res['sent'], 0)
+        row = self.db.execute('SELECT status, meta_json FROM followups WHERE id=?', (fid,)).fetchone()
+        self.assertEqual(row['status'], 'cancelled')
+        self.assertEqual(json.loads(row['meta_json']).get('cancel_reason'), 'followup_disabled')
