@@ -129,14 +129,19 @@ def consult(store, scope, event_id, version, stage, backup, context, reason, pre
                 json.dumps(address, ensure_ascii=False)[1:-1], '[عنوان محفوظ]'))
         result = backup.advise(payload)
         status, error = ('returned', None) if result is not None else ('failed', 'no_backup_proposal')
+        billing_outage = None
     except (DecisionRejected, DecisionUnavailable, ValueError) as exc:
         status, error, result = 'failed', failure_code(exc), None
+        billing_outage = (exc if isinstance(exc, DecisionUnavailable)
+                          and re.search(r'402|billing|credit', str(exc), re.I) else None)
     with store.transaction():
         store.db.execute("UPDATE sales_v2_model_attempts SET status=?,error_code=? WHERE id=?",
                          (status, error, attempt))
     snapshot = store.snapshot(scope)
     if snapshot['version'] != version or snapshot['data']['control_mode'] != 'active':
         raise BackupSuperseded('backup_turn_superseded_or_paused')
+    if billing_outage is not None:
+        raise billing_outage
     if result is None:
         raise BackupFailed('backup_model_failed')
     return result

@@ -1151,6 +1151,99 @@ class HybridSalesEngineTests(unittest.TestCase):
                 self.assertEqual('miss_cached', res5['reason'])
                 self.assertEqual(2, len(vision_calls))
 
+    def test_19_dec06_live_audit_all_6_bugs_eliminated(self):
+        """Verify every single bug caught in the 17-hour Dec 6 live production audit is permanently fixed."""
+        import sqlite3
+        from unittest.mock import Mock
+        from account_app.sales_runtime import copy_guard, intent
+        from account_app.sales_runtime.contracts import DecisionUnavailable
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope, Store
+
+        # 1. Plural return ('ارجعهم' / 'ماصاروا') & plural cancel ('الغو')
+        self.assertTrue(intent.exchange_or_return_request('اكو قياس لوزن80\nاكو لون جوزي\nاذا ماصاروا لي\nعادي ارجعهم'))
+        self.assertTrue(intent.explicit_cancellation('الغو الحجز ماريده'))
+
+        # 2. All 3 leaked bad replies from Dec 5-6 live audit are now HARD BLOCKED by copy_guard
+        with self.assertRaisesRegex(ValueError, 'reply.exchange_return'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'حبيبتي حتى نرتبلج التبديل بأسرع وقت، تحبين نجهزلج قياس 40 لو 42؟'}],
+                'product.P1.size',
+            )
+        with self.assertRaisesRegex(ValueError, 'reply.media'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'من عيوني تدللين، هسة راح تظهر يمج صور الموديلات البديلة المتوفرة.'}],
+                None,
+                {'photos_attached': False},
+            )
+        with self.assertRaisesRegex(ValueError, 'reply.missing_fact'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'حبيبتي والله أتمنى أخدمج بس قياس السنتيمتر ما متوفر بالمعلومات يمي أبداً.'}],
+                None,
+            )
+
+        # 3. Recovery for all 4 real Dec 5-6 primary_reply_failed_after_consultation cases
+        ice = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'كيف يمكنني طلب الملابس بأحجام مختلفة؟',
+            'question_field': 'product', 'requested_fields': ['sizes'],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+        })
+        self.assertIsNotNone(ice)
+        self.assertIn('أكثر من قياس', ' '.join(p['text'] for p in ice))
+
+        one_pc = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'قطعه واحده',
+            'question_field': 'contact.details', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+        })
+        self.assertIsNotNone(one_pc)
+        self.assertIn('العنوان', ' '.join(p['text'] for p in one_pc))
+
+        addr_age = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'بغداد الخطيب الطابو قرب حسينيه للزهراء',
+            'question_field': 'product.P026.size', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {'contact_turn': True}, 'amounts': {},
+            'current_product': {'product_id': 'P026', 'size_system': 'age'},
+        })
+        self.assertIsNotNone(addr_age)
+        self.assertIn('عمر الطفل', ' '.join(p['text'] for p in addr_age))
+
+        male = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'أنا رجال يمعود',
+            'question_field': 'product.P026.age_months', 'requested_fields': [],
+            'facts': [], 'policies': {}, 'progress': {}, 'amounts': {},
+        })
+        self.assertIsNotNone(male)
+        self.assertIn('أخي الغالي', ' '.join(p['text'] for p in male))
+
+        # 4. OpenRouter HTTP 402 billing outage in backup MUST stay retryable service_failure (NOT permanently freeze customer!)
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE human_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                        message_text TEXT, reason TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                 customer_name TEXT, phone TEXT, province TEXT, address TEXT,
+                                 product_id TEXT, product_name TEXT, color TEXT, size TEXT,
+                                 notes TEXT, status TEXT, order_items TEXT, created_at TEXT,
+                                 product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER);
+        """)
+        prods = [{'store_id': 'baraah-kids', 'product_id': 'P026', 'product_name': 'قمصلة',
+                  'price': '15000', 'colors': 'بني', 'sizes': '12 إلى 72 أشهر', 'size_system': 'age',
+                  'status': 'active', 'stock': 'available', 'ad_ids': ['AD1']}]
+        backup = Mock()
+        backup.advise.side_effect = DecisionUnavailable('provider_http_402')
+        writer = Mock(side_effect=DecisionUnavailable('provider_http_402'))
+        decide = Mock(return_value={'intent': 'continue'})
+        entry = Entrypoint(db, lambda s: prods, lambda s, p: 5000, decide, writer=writer, backup=backup)
+        entry.migrate()
+        res_402 = entry.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                                sender_id='baraah-kids::u402', message_id='m1', text='متوفر؟', ad={'ad_id': 'AD1'})
+        self.assertEqual('service_failure', res_402['action'])
+        self.assertTrue(res_402['retryable'])
+        self.assertEqual(0, db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
+        self.assertEqual('active', Store(db).snapshot(Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u402'))['data']['control_mode'])
+
 
 if __name__ == '__main__':
     unittest.main()

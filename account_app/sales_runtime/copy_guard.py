@@ -133,13 +133,15 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.question: do not repeat product identification outside the selected step')
     if not any(part['type'] == 'image' for part in parts) and not proof.get('photos_attached') and (
             claims_sent_models(text) or promises_photo_attachment(text) or
-            re.search(r'(?:هاي|هذني|تلكين|هسه توصل\w*|راح توصل\w*)\s+(?:ال)?(?:صور|موديلات|بدائل)', text)):
+            re.search(r'(?:هاي|هذني|تلكين|هسه توصل\w*|راح توصل\w*|راح\s+تظهر\s+(?:يم[جچك]|عد[جچك]|ال[جچك])|هس[هة]\s+راح\s+تظهر)\s+(?:ال)?(?:صور|موديلات|بدائل)|راح\s+تظهر.{0,18}صور', text)):
         raise ValueError('reply.media: do not announce photos without an attachment')
-    if re.search(r'مو\s*(?:محدد|موضح|متوفر).{0,15}(?:معلومات|بيانات)|البيانات\s*(?:غير|مو)|منشا\s*الصنع\s*مو\s*محدد',text):
+    if re.search(r'(?:مو|ما)\s*(?:محدد|موضح|متوفر|موجود).{0,20}(?:معلومات|بيانات)|البيانات\s*(?:غير|مو)|منشا\s*الصنع\s*مو\s*محدد',text):
         raise ValueError('reply.missing_fact: genuine missing facts require silent handoff')
     if not proof.get('order_saved') and re.search(
             r'(?<!\w)(?:اكو|يوجد|عدنا|عندنا|ممكن|تكدرين|تقدرين|يحق\s*ل[جچك]|يصير)\s+(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
             r'|(?<!\w)(?:نبدل(?:لج|لچ|لك|ه|ها|هن)?|نستبدل(?:لج|لچ|لك|ه|ها|هن)?|نرجع(?:لج|لچ|لك|ه|ها|هن)?)(?!\w)'
+            r'|نرتب(?:لج|لچ|لك|لكم)?\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع)'
+            r'|(?:موضوع|بخصوص)\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع)'
             r'|(?:يرجع|ترجع|ترد|يرد)\s+(?:مع|ويا|وياه|لل?مندوب|بدون\s*(?:ما\s*)?دفع|مجان)',
             text) and not re.search(r'(?:ماكو|ما\s*عدنا|لا\s*يوجد|بدون|ممنوع)\s+(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)', text):
         raise ValueError('reply.exchange_return: never promise exchange or return; route to human review')

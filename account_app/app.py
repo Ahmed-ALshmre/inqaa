@@ -2296,6 +2296,16 @@ def send_due_followups(db=None, limit=25):
                     last_out = db.execute("SELECT MAX(id) FROM messages WHERE sender_id=? AND direction='outgoing'", (sender_id,)).fetchone()[0]
                     if last_out != metadata['outgoing_id']:
                         reason = 'staff_or_conversation_changed'
+                if not reason and message:
+                    from .sales_runtime.intent import exchange_or_return_request
+                    clean_fu = checkout.normalized(message)
+                    if re.search(
+                            r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
+                            r'|(?<!\w)(?:نبدل\w*|نستبدل\w*|نرجع\w*|نرتب\w*\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع))(?!\w)'
+                            r'|(?:يرجع|ترجع)\s+(?:مع|ويا|وياه|بدون\s*دفع)', clean_fu):
+                        reason = 'exchange_or_return_policy'
+                    elif latest and exchange_or_return_request(latest['text'] or ''):
+                        reason = 'exchange_or_return_policy'
                 if metadata.get('regenerate_at_send'):
                     current = sales_engagement.timestamp(now_baghdad_iso())
                     if conversion_growth.during_contact_hours(current,settings['contact_start_hour'],settings['contact_end_hour']) > current:

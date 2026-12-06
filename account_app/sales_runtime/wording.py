@@ -329,36 +329,59 @@ def fact_recovery_parts(context):
     by_field = {'color': 'يا لون عجبج أكثر حتى نعتمدلج إياه؟', 'size': 'شنو القياس اللي يناسبج عيوني؟',
                 'weight_kg': 'شكد الوزن تقريباً حتى أختارلج القياس المضبوط؟',
                 'age_months': 'فدوة شكد عمر الطفل حتى أشوفلج القياس المضبوط إله؟'}
+    clean_msg = checkout.normalized(message)
+    is_male_correction = bool(re.search(
+        r'(?:انا|اني|آني)\s+(?:رجال|رجل|ولد|شاب|ابو)|(?:يا\s*)?يمعود|مو\s+(?:بنت|بنية|مره)',
+        clean_msg,
+    ))
+    gender = 'male' if is_male_correction else 'female'
+    if is_male_correction and not any('العذر' in ln for ln in lines):
+        lines.append('العذر منك أخي الغالي، حقك علينا وتدلل بأي وقت 🌷')
     if question and question.startswith('contact.'):
-        ask = checkout_question(question, 'female', final_detail=question != 'contact.details')
+        ask = checkout_question(question, gender, final_detail=question != 'contact.details')
     else:
-        ask = asks.get(question) or by_field.get((question or '').rsplit('.', 1)[-1])
+        field_leaf = (question or '').rsplit('.', 1)[-1]
+        if field_leaf == 'size' and (context.get('current_product') or {}).get('size_system') == 'age':
+            ask = by_field['age_months']
+        else:
+            ask = asks.get(question) or by_field.get(field_leaf)
         if not ask and (question or '').startswith('alternative.') and feedback:
             ask = 'تحبين أراويج موديل ثاني متوفر يناسبج؟'
     unanswered = requested - covered
     if question == 'quote.province':
         unanswered.discard('delivery_fee')
-    if question == 'product' and progress.get('product_unresolved'):
-        if 'shop_address' in requested and 'shop_address' not in covered:
-            addr = (context.get('policies') or {}).get('shop_address') or (
-                'متجرنا إلكتروني (أونلاين فقط) والتوصيل متوفر لكل محافظات العراق مع حق الفحص قبل الدفع'
-            )
-            lines.append(addr.rstrip('.') + ' 🌷')
-            covered.add('shop_address')
-            unanswered.discard('shop_address')
-        if re.search(r'(?:حجم|قياس(?:ات)?)\s+خاص|وزن\s*(?:كبير|خاص|فوق)', checkout.normalized(message)) and not lines:
-            if context.get('plus_size_available') is True:
-                lines.append('أكيد عيوني متوفرة عدنا موديلات بقياسات خاصة ومريحة باللبس 🌷')
-            else:
-                lines.append('تدللين عيوني، خليني أتأكدلج من توفر القياس الخاص للموديل اللي ببالج 🌷')
-            covered.add('sizes')
+    if question == 'product':
+        if re.search(r'(?:كيف|شلون)\s+(?:يمكنني|اكدر|اطلب).{0,25}(?:احجام|قياسات|مختلف|طلب)|طلب\s+(?:ال)?ملابس\s+باحجام', clean_msg) and not lines:
+            lines.append('تدللين عيوني، تكدرين تطلبين أكثر من قياس أو موديل بنفس الطلب ونفس التوصيل 🌷')
+            covered.update({'sizes', 'delivery_fee'})
             unanswered.discard('sizes')
+        if progress.get('product_unresolved'):
+            if 'shop_address' in requested and 'shop_address' not in covered:
+                addr = (context.get('policies') or {}).get('shop_address') or (
+                    'متجرنا إلكتروني (أونلاين فقط) والتوصيل متوفر لكل محافظات العراق مع حق الفحص قبل الدفع'
+                )
+                lines.append(addr.rstrip('.') + ' 🌷')
+                covered.add('shop_address')
+                unanswered.discard('shop_address')
+            if re.search(r'(?:حجم|قياس(?:ات)?)\s+خاص|وزن\s*(?:كبير|خاص|فوق)', clean_msg) and not lines:
+                if context.get('plus_size_available') is True:
+                    lines.append('أكيد عيوني متوفرة عدنا موديلات بقياسات خاصة ومريحة باللبس 🌷')
+                else:
+                    lines.append('تدللين عيوني، خليني أتأكدلج من توفر القياس الخاص للموديل اللي ببالج 🌷')
+                covered.add('sizes')
+                unanswered.discard('sizes')
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})
+    quantity_reply = bool(re.search(r'(?<!\w)(?:قطع[ةه]\s*وا?حد[ةه]|قطعتين(?:\s+سو[ىيةه])?|وحد[ةه]\s*بس)(?!\w)', clean_msg))
     if question == 'product' and not lines and not unanswered and not re.search(r'[A-Za-z0-9\u0600-\u06FF]', message):
         lines.append('أهلاً بيج عيوني، نورتينا 🌷')
+    if progress.get('contact_turn') and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
+        lines.append('وصلتني تفاصيلك أخي الغالي 🌷' if is_male_correction else 'من عيوني 🌷')
+    if quantity_reply and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
+        lines.append('من عيوني وتدللين 🌷')
     if unanswered or question and not ask or not (lines or ask and (
             requested or context.get('verified_photo_product_id') or progress.get('contact_turn')
-            or product_variants.weight_answer(message))):
+            or product_variants.weight_answer(message) or quantity_reply or is_male_correction
+            or (question and question.startswith('contact.')))):
         return None
     if ask:
         lines.append(ask)
