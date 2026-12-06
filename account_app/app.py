@@ -2335,8 +2335,8 @@ def send_due_followups(db=None, limit=25):
                     if last_out != metadata['outgoing_id']:
                         reason = 'staff_or_conversation_changed'
                 if not reason and message:
-                    from .checkout import normalized as _normalize_followup_text
-                    from .sales_runtime.intent import exchange_or_return_request
+                    from account_app.checkout import normalized as _normalize_followup_text
+                    from account_app.sales_runtime.intent import exchange_or_return_request
                     clean_fu = _normalize_followup_text(message)
                     if re.search(
                             r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
@@ -19853,9 +19853,9 @@ def _auto_link_product_for_recovery(db, store_id, sender_id):
     combined_text = "\n".join((m.get("text") or "").strip() for m in reversed(recent_msgs) if (m.get("text") or "").strip())
     if combined_text:
         try:
-            from .sales_runtime.cart import Catalog as _SrCatalog
-            from .sales_runtime.references import References as _SrRefs
-            from .sales_runtime.store import Store as _SrStore
+            from account_app.sales_runtime.cart import Catalog as _SrCatalog
+            from account_app.sales_runtime.references import References as _SrRefs
+            from account_app.sales_runtime.store import Store as _SrStore
             kw_match = _SrRefs(_SrStore(db), _SrCatalog(store_id, products)).match_keywords(combined_text)
             if kw_match and kw_match.get("product_id") in by_id:
                 prod = by_id[kw_match["product_id"]]
