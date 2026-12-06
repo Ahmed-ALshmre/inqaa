@@ -6169,6 +6169,37 @@ def vision_service_failure(exc):
             "reason": "Image analysis service failed: " + code}
 
 
+_VISION_RESULT_DEDUP_LOCK = threading.Lock()
+_VISION_RESULT_DEDUP_CACHE = {}
+_VISION_RESULT_DEDUP_TTL = 600.0  # 10 minutes; auto-invalidated on any catalog change
+
+
+def _vision_system_message(text, model):
+    lower = str(model or "").lower()
+    if "gemini" in lower or "claude" in lower or "anthropic/" in lower:
+        return {
+            "role": "system",
+            "content": [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}],
+        }
+    return {"role": "system", "content": text}
+
+
+def _vision_image_fingerprint(image_ref):
+    raw = image_match_cache._decode_image_bytes(image_ref)
+    if raw:
+        return hashlib.sha256(raw).hexdigest()
+    ref = str(image_ref or "").strip()
+    return hashlib.sha256(ref.encode("utf-8")).hexdigest() if ref else ""
+
+
+def _vision_catalog_fingerprint(candidates):
+    parts = [
+        (str(c.get("product_id") or ""), tuple(c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else [])))
+        for c in sorted(candidates or [], key=lambda x: str(x.get("product_id") or ""))
+    ]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
 def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_model=None,
                         related_customer_images=(), _tiebreaker=False) -> dict:
     """إرجاع product_id فقط من Vision بعد مقارنة صورة الزبون بصور المنتجات."""
@@ -6184,21 +6215,18 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         }
 
     try:
+        ordered_candidates = sorted(candidates or [], key=lambda c: str(c.get("product_id") or ""))
         customer_images = [customer_image_url, *related_customer_images]
-        prefix = [
-            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
-            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference)), "detail": "high"}}
-              for reference in customer_images],
-            {
-                "type": "text",
-                "text": (
-                    SCREENSHOT_MATCH_GUIDANCE + " قارن صورة الزبون مع صور المنتجات التالية. "
-                    "اختر product_id المطابق أو NONE، وسجل لون القطعة في صورة الزبون إذا كان واضحاً."
-                ),
-            },
-        ]
+        # Place static store catalog photos FIRST (cached via cache_control) and
+        # the dynamic customer photo(s) LAST so repeated lookups hit prompt cache.
+        prefix = [{
+            "type": "text",
+            "text": (
+                SCREENSHOT_MATCH_GUIDANCE + " صور المنتجات المرجعية في الكتالوج (ثابتة للمقارنة):"
+            ),
+        }]
         groups = []
-        for c in candidates:
+        for c in ordered_candidates:
             product_info = {
                 "product_id": c.get("product_id"),
                 "product_name": c.get("product_name"),
@@ -6212,35 +6240,42 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
             for reference in c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else []):
                 groups.append([label, {"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference), catalog_ref=True), "detail": "high"}}])
 
-        suffix = [{
-            "type": "text",
-            "text": (
-                "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
-                "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
-                "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
-                'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
-                'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
-                'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
-            ),
-        }]
+        suffix_instructions = (
+            "قارن صورة الزبون أعلاه مع صور المنتجات المرجعية في الكتالوج. "
+            "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
+            "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
+            "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
+            'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
+            'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
+            'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
+        )
         if related_customer_images:
-            suffix[0]["text"] += (
-                " كل الصور في البداية تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
+            suffix_instructions += (
+                " كل الصور بعد عبارة «صور الزبون» تخص الزبون. اربطها بمعرف واحد فقط عندما تتطابق القطع "
                 "في القصة والياقة والأكمام والتفاصيل، حتى إذا تغيّر اللون أو الوقفة. "
                 "إذا كانت الصور لموديلات مختلفة أو غير واضحة، أجب NONE. اترك observed_color فارغاً."
             )
+        suffix = [
+            {"type": "text", "text": "صور الزبون:" if related_customer_images else "صورة الزبون:"},
+            *[{"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(reference)), "detail": "high"}}
+              for reference in customer_images],
+            {"type": "text", "text": suffix_instructions},
+        ]
 
         system_prompt = render_setting_template(None, "prompt_vision_product_id", DEFAULT_VISION_PRODUCT_ID_PROMPT)
         system_prompt += ('\nقاعدة هوية الموديل: اللون وحده ليس سبب رفض التطابق عند تطابق القصّة والنقشة والتفاصيل الأساسية. '
                           'لا تستنتج توفر اللون من الصورة. صيغة الإخراج الحالية JSON بمفتاحي product_id وobserved_color فقط؛ '
                           'هذه الصيغة تتقدم على طلب معرف منفرد في القالب القديم.')
 
+        model_name = catalog_model or get_ai_model(None, "vision_model", VISION_MODEL)
         payload = {
-            "model": catalog_model or get_ai_model(None, "vision_model", VISION_MODEL),
-            "messages": [{"role": "system", "content": system_prompt}],
-            "max_tokens": max(1200, get_ai_max_tokens(None, "vision", 20)),
+            "model": model_name,
+            "messages": [_vision_system_message(system_prompt, model_name)],
+            "max_tokens": max(250, min(600, get_ai_max_tokens(None, "vision", 250))),
             "temperature": get_ai_temperature(None, "vision", 0),
         }
+        if "gemini" in str(model_name or "").lower():
+            payload["reasoning"] = {"effort": "minimal", "exclude": True}
         batches = vision_payload.request_batches(payload, prefix, groups, suffix)
         results = []
         for request_body in batches:
@@ -6254,6 +6289,10 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                 if fallback_model != request_body.get("model"):
                     print(f"[VisionFallback] 404 on {request_body.get('model')}; retrying with {fallback_model}", flush=True)
                     retry_body = dict(request_body, model=fallback_model)
+                    if "gemini" in str(fallback_model or "").lower():
+                        retry_body["reasoning"] = {"effort": "minimal", "exclude": True}
+                    else:
+                        retry_body.pop("reasoning", None)
                     resp = ai_transport.post(OPENROUTER_URL,
                         headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
                         json=retry_body, timeout=45)
@@ -6269,8 +6308,8 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         if (not _tiebreaker and len(batches) > 1 and not final.get('product_found')
                 and final.get('reason') == 'Conflicting vision matches'):
             matched_ids = {r['product_id'] for r in results if r.get('product_found') and r.get('product_id')}
-            tie_candidates = [c for c in candidates if c.get('product_id') in matched_ids]
-            if 2 <= len(tie_candidates) < len(candidates):
+            tie_candidates = [c for c in ordered_candidates if c.get('product_id') in matched_ids]
+            if 2 <= len(tie_candidates) < len(ordered_candidates):
                 return confirm_with_vision(
                     customer_image_url,
                     tie_candidates,
@@ -6612,7 +6651,28 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
     direct_compare = bool(direct_candidates)
     vision_enabled = direct_compare and is_store_feature_enabled("vision_enabled", VISION_ENABLED)
     catalog_enabled = is_store_feature_enabled("catalog_match_enabled", CATALOG_MATCH_ENABLED)
+    dedup_key = None
+    if direct_candidates and (vision_enabled or catalog_enabled):
+        img_fp = _vision_image_fingerprint(customer_image_url)
+        if img_fp:
+            dedup_key = (current_store_id(), _vision_catalog_fingerprint(direct_candidates), img_fp)
+            now_mono = time.monotonic()
+            with _VISION_RESULT_DEDUP_LOCK:
+                entry = _VISION_RESULT_DEDUP_CACHE.get(dedup_key)
+                if entry and (now_mono - entry[0]) < _VISION_RESULT_DEDUP_TTL:
+                    return dict(entry[1])
+
     def _save_to_local_cache(res):
+        if isinstance(res, dict) and dedup_key and not res.get("service_error") and not res.get("pending"):
+            now_mono = time.monotonic()
+            with _VISION_RESULT_DEDUP_LOCK:
+                if len(_VISION_RESULT_DEDUP_CACHE) >= 512:
+                    expired = [k for k, v in _VISION_RESULT_DEDUP_CACHE.items() if (now_mono - v[0]) >= _VISION_RESULT_DEDUP_TTL]
+                    for k in expired:
+                        _VISION_RESULT_DEDUP_CACHE.pop(k, None)
+                    if len(_VISION_RESULT_DEDUP_CACHE) >= 512:
+                        _VISION_RESULT_DEDUP_CACHE.pop(next(iter(_VISION_RESULT_DEDUP_CACHE)), None)
+                _VISION_RESULT_DEDUP_CACHE[dedup_key] = (now_mono, dict(res))
         if isinstance(res, dict) and res.get("product_found") and res.get("product_id"):
             try:
                 cache_db = get_db() if has_request_context() else None
@@ -6746,13 +6806,16 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
         print("[CatalogVision] sending customer image to OpenRouter", flush=True)
         payload = {"model": catalog_model,
                    "temperature": get_ai_temperature(None, "catalog_match", 0.1),
-                   "max_tokens": max(1200, get_ai_max_tokens(None, "catalog_match", 20))}
-        prefix = [{"type": "text", "text": prompt},
-                  {"type": "image_url", "image_url": {"url": customer_openrouter_url, "detail": "high"}}]
+                   "max_tokens": max(250, min(600, get_ai_max_tokens(None, "catalog_match", 250)))}
+        if "gemini" in str(catalog_model or "").lower():
+            payload["reasoning"] = {"effort": "minimal", "exclude": True}
+        prefix = [{"type": "text", "text": prompt}]
         groups = [[{"type": "image_url", "image_url": {"url": url, "detail": "high"}}]
                   for url in catalog_image_urls]
+        suffix = [{"type": "text", "text": "صورة الزبون:"},
+                  {"type": "image_url", "image_url": {"url": customer_openrouter_url, "detail": "high"}}]
         results = []
-        for request_body in vision_payload.request_batches(payload, prefix, groups):
+        for request_body in vision_payload.request_batches(payload, prefix, groups, suffix):
             resp = ai_transport.post(OPENROUTER_URL,
                 headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
                 json=request_body, timeout=45)

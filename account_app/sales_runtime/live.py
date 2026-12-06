@@ -735,6 +735,24 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
         with db:
             mark_handled()
         return dict(ok=True, reason='already_answered')
+    if staff_reply_id > 0:
+        # If staff already replied after an older unresolved photo, don't let that
+        # stale photo trap later customer messages in product_image_unresolved.
+        try:
+            snap_row = db.execute('SELECT data FROM sales_v2_scopes WHERE scope=?', (scope.key,)).fetchone()
+            if snap_row:
+                st = json.loads(snap_row[0])
+                pending_id, _ = Runtime.pending_photo(st)
+                if pending_id:
+                    ev_row = db.execute('SELECT external_id FROM sales_v2_events WHERE scope=? AND id=?',
+                                        (scope.key, pending_id)).fetchone()
+                    m_ext = re.fullmatch(r'incoming:(\d+)(?::resume:\d+)?', ev_row[0]) if ev_row else None
+                    if m_ext and int(m_ext[1]) < staff_reply_id:
+                        st['resolved_photo_event'] = max(int(st.get('resolved_photo_event') or 0), pending_id)
+                        with db:
+                            db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (encode(st), scope.key))
+        except Exception:
+            pass
     external_id = f'incoming:{incoming_id}'
     prior = db.execute('''SELECT id,payload,external_id FROM sales_v2_events WHERE scope=? AND
                           (external_id=? OR external_id GLOB ?) ORDER BY id DESC LIMIT 1''',

@@ -1244,6 +1244,166 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(0, db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
         self.assertEqual('active', Store(db).snapshot(Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u402'))['data']['control_mode'])
 
+    def test_20_vision_caching_dedup_decision_prefix_and_midsale_fixes(self):
+        """Vision puts static catalog first with cache_control + minimal reasoning + SHA-256 dedup;
+        DecisionGateway emits byte-identical cached store prefixes; sold-out alternative filter replies
+        never hit backup_model_failed."""
+        import json
+        from unittest.mock import MagicMock, Mock, patch
+        import account_app.app as app_mod
+        from account_app.sales_runtime.gateway import BackupGateway, DecisionGateway
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope, Store
+
+        # 1. Vision caching: static catalog sorted BEFORE cache_control + customer photo LAST + reasoning=minimal
+        captured_vis = []
+        fake_vis_resp = Mock()
+        fake_vis_resp.status_code = 200
+        fake_vis_resp.raise_for_status.return_value = None
+        fake_vis_resp.json.return_value = {
+            'choices': [{'message': {'content': '{"product_id":"P002","observed_color":"اسود"}'}, 'finish_reason': 'stop'}]
+        }
+
+        def fake_vis_post(url, headers=None, json=None, timeout=None):
+            captured_vis.append(json)
+            return fake_vis_resp
+
+        cands_unsorted = [
+            {'product_id': 'P002', 'product_name': 'تنورة', 'image_urls': ['https://example.test/p2.jpg']},
+            {'product_id': 'P001', 'product_name': 'قميص', 'image_urls': ['https://example.test/p1.jpg']},
+        ]
+        with patch.object(app_mod, 'OPENROUTER_KEY', 'test-key'), \
+             patch.object(app_mod, 'is_store_feature_enabled', return_value=True), \
+             patch.object(app_mod, '_image_ref_for_openrouter', side_effect=lambda u: u), \
+             patch.object(app_mod, 'record_response_usage'), \
+             patch.object(app_mod.ai_transport, 'post', side_effect=fake_vis_post):
+            res = app_mod.confirm_with_vision('https://example.test/cust.jpg', cands_unsorted,
+                                              catalog_model='google/gemini-3.5-flash-lite')
+        self.assertTrue(res['product_found'])
+        self.assertEqual('P002', res['product_id'])
+        vis_req = captured_vis[0]
+        self.assertEqual(vis_req.get('reasoning'), {'effort': 'minimal', 'exclude': True})
+        self.assertEqual(vis_req['messages'][0]['content'][0]['cache_control'], {'type': 'ephemeral'})
+        user_parts = vis_req['messages'][1]['content']
+        # Catalog candidates appear sorted (P001 before P002) BEFORE cache_control breakpoint, customer image AFTER
+        p1_idx = next(i for i, p in enumerate(user_parts) if p.get('type') == 'text' and '"P001"' in p.get('text', ''))
+        p2_idx = next(i for i, p in enumerate(user_parts) if p.get('type') == 'text' and '"P002"' in p.get('text', ''))
+        cache_idx = next(i for i, p in enumerate(user_parts) if p.get('cache_control') == {'type': 'ephemeral'})
+        cust_idx = next(i for i, p in enumerate(user_parts)
+                        if p.get('type') == 'image_url' and p['image_url']['url'] == 'https://example.test/cust.jpg')
+        self.assertLess(p1_idx, p2_idx)
+        self.assertLess(p2_idx, cache_idx)
+        self.assertLess(cache_idx, cust_idx)
+
+        # 2. Vision SHA-256 dedup avoids repeat OpenRouter calls for repeated NONE images
+        app_mod._VISION_RESULT_DEDUP_CACHE.clear()
+        none_res = {'product_found': False, 'product_id': '', 'confidence': 0, 'reason': 'No confident vision match'}
+        prods = [{'product_id': 'P001', 'product_name': 'تنورة', 'image_url': 'https://example.test/p1.jpg',
+                  'image_urls': ['https://example.test/p1.jpg'], 'status': 'active'}]
+        with patch.object(app_mod, 'is_store_feature_enabled', return_value=True), \
+             patch.object(app_mod.image_match_cache, 'lookup', return_value=None), \
+             patch.object(app_mod.catalog_photo_match, 'match_inline_photo', return_value=None), \
+             patch.object(app_mod, 'confirm_with_vision', return_value=none_res) as mock_cv:
+            r1 = app_mod._match_customer_image_with_catalog_once('https://example.test/non-catalog.jpg', prods)
+            r2 = app_mod._match_customer_image_with_catalog_once('https://example.test/non-catalog.jpg', prods)
+        self.assertFalse(r1['product_found'])
+        self.assertFalse(r2['product_found'])
+        self.assertEqual(1, mock_cv.call_count)
+
+        # 3. DecisionGateway emits byte-identical cached store prefixes across different focused products
+        dg_reqs = []
+        def fake_dg_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
+            dg_reqs.append(json)
+            r = MagicMock(status_code=200)
+            r.json.return_value = {'choices': [{'finish_reason': 'stop', 'message': {'parsed': {
+                'intent': 'continue', 'changes': [], 'contact': {'phone': None, 'address': None},
+                'answer': {'facts': [], 'question_field': None, 'goal': 'answer', 'catalog_photos': None},
+            }}}]}
+            return r
+
+        dg = DecisionGateway('google/gemini-3.8-flash', 'key', fake_dg_post)
+        ctx_a = {
+            'policies': {'delivery_fee': 5000},
+            'available_fact_fields': {'P2': ['price'], 'P1': ['price', 'colors']},
+            'products': [
+                {'product_id': 'P1', 'product_name': 'تنورة', 'price': '16000', 'notes': 'تفصيل اضافي P1'},
+                {'product_id': 'P2', 'product_name': 'قميص', 'price': '14000'},
+            ],
+            'event': {'text': 'بكم P1'},
+        }
+        ctx_b = {
+            'policies': {'delivery_fee': 5000},
+            'available_fact_fields': {'P1': ['price', 'colors'], 'P2': ['price']},
+            'products': [
+                {'product_id': 'P2', 'product_name': 'قميص', 'price': '14000', 'notes': 'تفصيل اضافي P2'},
+                {'product_id': 'P1', 'product_name': 'تنورة', 'price': '16000'},
+            ],
+            'event': {'text': 'بكم P2'},
+        }
+        dg(ctx_a)
+        dg(ctx_b)
+        self.assertEqual(dg_reqs[0]['messages'][1]['content'][0]['cache_control'], {'type': 'ephemeral'})
+        self.assertEqual(dg_reqs[0]['messages'][1]['content'][0]['text'], dg_reqs[1]['messages'][1]['content'][0]['text'])
+
+        # 4. BackupGateway uses reasoning=low for writer stage, medium for decision stage
+        bg_reqs = []
+        def fake_bg_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
+            bg_reqs.append(json)
+            r = MagicMock(status_code=200)
+            r.json.return_value = {'choices': [{'finish_reason': 'stop', 'message': {'parsed': {
+                'decision': 'assist', 'reason': 'ok', 'guidance': 'جاوبي باختصار', 'changes': [],
+            }}}]}
+            return r
+        bg = BackupGateway('key', fake_bg_post)
+        bg.advise({'recovery': {'stage': 'writer', 'reason': 'copy_guard'}})
+        bg.advise({'recovery': {'stage': 'decision', 'reason': 'cart_conflict'}})
+        self.assertEqual(bg_reqs[0]['reasoning'], {'effort': 'low', 'exclude': True})
+        self.assertEqual(bg_reqs[1]['reasoning'], {'effort': 'medium', 'exclude': True})
+
+        # 5. Sold-out alternative filter reply ("بس عفيه طول 100\nاسود") routes to alternatives_requested (no backup_model_failed!)
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE human_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                        message_text TEXT, reason TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                 customer_name TEXT, phone TEXT, province TEXT, address TEXT,
+                                 product_id TEXT, product_name TEXT, color TEXT, size TEXT,
+                                 notes TEXT, status TEXT, order_items TEXT, created_at TEXT,
+                                 product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER);
+        """)
+        sk_prods = [
+            {'store_id': 'khuyoot', 'product_id': 'P013', 'product_name': 'تنورة كسرات', 'price': '17000',
+             'colors': 'اسود', 'sizes': '38 40 42', 'status': 'active', 'stock': 'نفذ', 'product_type': 'skirt',
+             'ad_ids': ['AD_P13']},
+            {'store_id': 'khuyoot', 'product_id': 'P007', 'product_name': 'تنورة تركي', 'price': '16000',
+             'colors': 'اسود جوزي', 'sizes': '38 42', 'status': 'active', 'stock': 'متوفر', 'product_type': 'skirt',
+             'image_url': 'https://example.test/p007.jpg'},
+        ]
+        decide_mock = Mock(side_effect=AssertionError('DecisionGateway should not be called for alternative filter reply'))
+        entry = Entrypoint(
+            db, lambda s: sk_prods, lambda s, p: 5000, decide_mock,
+            writer=lambda ctx: [dict(type='text', text='هالموديل مخلص، تحبين بديل؟')],
+            product_photos=lambda p, cols: [dict(type='image', url=p['image_url'], product_id=p['product_id'])] if p.get('image_url') else [],
+        )
+        entry.migrate()
+        scope = Scope('khuyoot', 'chatwoot', '1', 'khuyoot::u22162')
+        store = Store(db)
+        store._ensure(scope)
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P013'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.execute(
+            "INSERT INTO sales_v2_outbox (scope, reply_key, state_version, part_index, payload, status) VALUES (?, 'k1', 1, 0, ?, 'accepted')",
+            (scope.key, json.dumps({'type': 'text', 'text': 'تحبين أدزلج صور موديلات بديلة؟', 'photo_offer_product': 'P013'})),
+        )
+        db.commit()
+        res_alt = entry.receive(store_id='khuyoot', channel='chatwoot', account_id='1',
+                                sender_id='khuyoot::u22162', message_id='m2', text='بس عفيه طول 100\nاسود')
+        self.assertEqual('continue', res_alt['action'])
+        self.assertTrue(res_alt.get('alternatives_requested'))
+        decide_mock.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

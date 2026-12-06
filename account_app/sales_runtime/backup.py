@@ -111,12 +111,12 @@ def consult(store, scope, event_id, version, stage, backup, context, reason, pre
                                                 observation=state.get('media_observations', {}).get(str(event_id))),
                                            limit=8000)
         history = consultation_history(store, scope, event_id, history_loader)
-        budget = 600000 - len(json.dumps(payload, ensure_ascii=False))
+        budget = 60000 - len(json.dumps(payload, ensure_ascii=False))
         tail = []
-        for message in reversed(history):
+        for message in reversed(history[-60:]):
             if message.get('actor') == 'customer':
                 message = dict(message, text=redact_delivery(message.get('text') or ''))
-            message = scrub(message, limit=8000)
+            message = scrub(message, limit=4000)
             budget -= len(json.dumps(message, ensure_ascii=False)) + 2
             if budget < 0:
                 break

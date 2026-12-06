@@ -145,6 +145,60 @@ catalog_memory.opportunity تعني أن السياق يسمح باقتراح ا
 '''
 
 
+_DECISION_STATIC_PRODUCT_FIELDS = (
+    'product_id', 'product_name', 'price', 'stock', 'colors', 'sizes', 'size_system',
+    'selection_mode', 'audience', 'product_type', 'product_type_label', 'product_family',
+    'weight_min_kg', 'weight_max_kg', 'age_min_months', 'age_max_months', 'category', 'offer',
+)
+
+
+def _decision_user_message(context, model):
+    """Split store-invariant catalog/policies into a cached prefix for Gemini/Claude."""
+    lower = str(model or '').lower()
+    if (isinstance(context, dict)
+            and ('gemini' in lower or 'claude' in lower or 'anthropic/' in lower)
+            and any(k in context for k in ('products', 'policies', 'available_fact_fields'))):
+        static_store = {}
+        dynamic = {}
+        focused_details = []
+        for k, v in context.items():
+            if k == 'policies':
+                static_store['policies'] = v
+            elif k == 'available_fact_fields' and isinstance(v, dict):
+                static_store['available_fact_fields'] = dict(sorted(v.items()))
+            elif k == 'products' and isinstance(v, list):
+                compact_catalog = []
+                for prod in sorted(v, key=lambda p: str((p or {}).get('product_id') or '')):
+                    if not isinstance(prod, dict):
+                        continue
+                    compact = {f: prod[f] for f in _DECISION_STATIC_PRODUCT_FIELDS if prod.get(f) not in (None, '', [], {})}
+                    compact_catalog.append(compact)
+                    extra = {fk: fv for fk, fv in prod.items() if fk not in _DECISION_STATIC_PRODUCT_FIELDS and fv not in (None, '', [], {})}
+                    if extra and prod.get('product_id'):
+                        focused_details.append(dict(product_id=prod['product_id'], **extra))
+                static_store['products'] = compact_catalog
+            else:
+                dynamic[k] = v
+        if focused_details:
+            dynamic['focused_product_details'] = focused_details
+        if static_store:
+            return {
+                'role': 'user',
+                'content': [
+                    {
+                        'type': 'text',
+                        'text': json.dumps(static_store, ensure_ascii=False, sort_keys=True),
+                        'cache_control': {'type': 'ephemeral'},
+                    },
+                    {
+                        'type': 'text',
+                        'text': json.dumps(dynamic, ensure_ascii=False),
+                    },
+                ],
+            }
+    return dict(role='user', content=json.dumps(context, ensure_ascii=False))
+
+
 class DecisionGateway:
     fallback_allowed=True
     def __init__(self, model, api_key, post=None, *, attempts=2, on_usage=None):
@@ -157,19 +211,19 @@ class DecisionGateway:
 
     def __call__(self, context):
         messages = [_system_message(INSTRUCTIONS, self.model),
-                    dict(role='user', content=json.dumps(context, ensure_ascii=False))]
+                    _decision_user_message(context, self.model)]
         return self._generate(messages)
 
     def repair(self,context,previous,error):
         messages=[_system_message(INSTRUCTIONS, self.model),
-                  dict(role='user',content=json.dumps(context,ensure_ascii=False)),
+                  _decision_user_message(context, self.model),
                   dict(role='assistant',content=json.dumps(previous,ensure_ascii=False)),
                   dict(role='user',content='لم تنفذ أي تغييرات من هذه المحاولة. صححي العملية فقط وفق الخطأ: '+error)]
         return self._generate(messages)
 
     def with_advice(self, context, advice):
         messages = [_system_message(INSTRUCTIONS, self.model),
-                    dict(role='user', content=json.dumps(dict(context, consultant_guidance=advice), ensure_ascii=False))]
+                    _decision_user_message(dict(context, consultant_guidance=advice), self.model)]
         return self._generate(messages, attempts=1)
 
     def _generate(self,messages, *, attempts=None):
@@ -363,13 +417,15 @@ class BackupGateway:
 في مرحلة fact وجّه الموديل الرئيسي إلى الحقيقة الموجودة أو وضّح سبب بقاء المعلومة ناقصة.
 '''
         started = time.monotonic()
+        stage = (context.get('recovery') or {}).get('stage') if isinstance(context, dict) else None
+        effort = 'low' if stage == 'writer' else 'medium'
         response = post_model(
             self.post, 'https://openrouter.ai/api/v1/chat/completions',
             headers={'Authorization': 'Bearer ' + self.api_key},
             json=dict(model=BACKUP_MODEL,
                       messages=[_system_message(instructions, BACKUP_MODEL),
                                 dict(role='user', content=json.dumps(context, ensure_ascii=False))],
-                      reasoning={'effort': 'medium', 'exclude': True}, max_tokens=4200,
+                      reasoning={'effort': effort, 'exclude': True}, max_tokens=4200,
                       response_format={'type': 'json_schema', 'json_schema': {
                           'name': 'sales_consultation', 'strict': True, 'schema': ADVISOR_SCHEMA}},
                       provider={'require_parameters': True}),

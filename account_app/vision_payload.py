@@ -38,12 +38,20 @@ def image_url(reference, *, sheet=False, catalog_ref=False):
 def request_batches(payload, prefix, groups, suffix=()):
     """Every labelled group appears once; measure the actual UTF-8 JSON body.
 
-    Prefix (including customer photo) repeats in each request. A caller must
-    combine all results and reject conflicting identities or partial failures.
+    Static prefix/groups sit before the cache breakpoint when suffix carries
+    the dynamic customer photo, enabling high prompt-cache hit rates on
+    Gemini/Claude without changing any image pixels or candidate coverage.
     """
+    model_lower = str(payload.get('model') or '').lower()
+    cache_breakpoint = (
+        [{'type': 'text', 'text': '---', 'cache_control': {'type': 'ephemeral'}}]
+        if suffix and ('gemini' in model_lower or 'claude' in model_lower or 'anthropic/' in model_lower)
+        else []
+    )
+
     def body(content):
         return dict(payload, messages=payload.get('messages', []) + [
-            {'role': 'user', 'content': list(prefix) + content + list(suffix)}])
+            {'role': 'user', 'content': list(prefix) + content + cache_breakpoint + list(suffix)}])
 
     def fits(content):
         return len(json.dumps(body(content), ensure_ascii=True).encode('utf-8')) <= MAX_REQUEST_BYTES
