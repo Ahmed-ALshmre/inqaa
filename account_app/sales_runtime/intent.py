@@ -184,8 +184,14 @@ def purchase_selected(text):
 
 def purchase_declined(text):
     value = normalized(text)
-    return bool(re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value) or
-                re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value))
+    if re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value):
+        return True
+    if re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value):
+        return True
+    if (re.search(r'لا\s+(?:ال)?لون\s+ولا\s+(?:ال)?قياس\s+(?:يرهم|يناسب)|(?:ما\s*يرهم|ما\s*يناسب)(?:\s+(?:لي|الي|النا))?(?:\s|$|[.!،])', value)
+            and not re.search(r'غير\s+موديل|موديل\s+ثاني|بديل|اكو|عندكم|عدكم|شوفي|دزي|دور|وريني|[؟?]', value)):
+        return True
+    return False
 
 
 def accepts_purchase_prompt(state, reply):

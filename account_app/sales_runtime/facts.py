@@ -181,15 +181,22 @@ def choice_alternatives(catalog,feedback):
     source=catalog.get(feedback['product_id']);matches=[]
     requested=feedback.get('requested')
     if requested is None:return dict(matches=[],searched=False)
-    for product in catalog.products.values():
-        if product['product_id']==source['product_id'] or product.get('status','active')!='active':continue
-        if stock_state(product)!='available' or product.get('selection_mode')!=source.get('selection_mode'):continue
-        if source.get('product_type') and product.get('product_type')!=source['product_type']:continue
-        if source.get('audience') and product.get('audience') not in (source['audience'],'all','unisex'):continue
-        line=dict(product_id=product['product_id'],size_system=product.get('size_system') or 'legacy',quantity=1,color='',size='')
-        line[feedback['field']]=requested
-        try:catalog.validate(line)
-        except ValueError:continue
-        matches.append(dict(product_id=product['product_id'],label=customer_copy.reply_category(product) or 'موديل ثاني',
-                            sizes=product.get('sizes'),colors=product.get('colors'),price=product.get('price')))
+    def _collect(strict_type):
+        found = []
+        for product in catalog.products.values():
+            if product['product_id']==source['product_id'] or product.get('status','active')!='active':continue
+            if stock_state(product)!='available' or product.get('selection_mode')!=source.get('selection_mode'):continue
+            if strict_type and source.get('product_type') and product.get('product_type')!=source['product_type']:continue
+            if source.get('audience') and product.get('audience') not in (source['audience'],'all','unisex'):continue
+            line=dict(product_id=product['product_id'],size_system=product.get('size_system') or 'legacy',quantity=1,color='',size='')
+            line[feedback['field']]=requested
+            try:catalog.validate(line)
+            except ValueError:continue
+            found.append(dict(product_id=product['product_id'],label=customer_copy.reply_category(product) or 'موديل ثاني',
+                              sizes=product.get('sizes'),colors=product.get('colors'),price=product.get('price')))
+        return found
+    matches = _collect(strict_type=True)
+    if not matches and (feedback.get('field') == 'age_months' or (
+            feedback.get('field') == 'size' and source.get('selection_mode') == 'age')):
+        matches = _collect(strict_type=False)
     return dict(matches=matches[:5],searched=True,requested=requested,never_substitute_without_consent=True)

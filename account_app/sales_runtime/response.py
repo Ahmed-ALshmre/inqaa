@@ -42,6 +42,21 @@ class Responses:
         self.product_photos = product_photos
         self.history_loader = history_loader
 
+    def _customer_gender(self, scope, current, messages=()):
+        """Resolve addressing gender from explicit state, messages, or profile name (never persists)."""
+        name, explicit = '', ''
+        try:
+            row = self.store.db.execute(
+                'SELECT name, gender FROM customers WHERE sender_id=?', (scope.sender,)
+            ).fetchone()
+            if row:
+                name = row[0] or ''
+                explicit = row[1] or ''
+        except Exception:
+            pass
+        history = [dict(role='user', text=m.get('text')) for m in messages if m.get('actor') == 'customer']
+        return owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
+
     def prepare(self, scope, turn_id, outcome, *, retry_revision=None):
         mode = 'withdrawn' if outcome.get('withdrawn') else outcome['action']
         booking_eta = None
@@ -103,10 +118,17 @@ class Responses:
                     r'الله\s*يرزقك[م]?|حبيبتي|عمري|عيوني|🌸|🌹|❤️|🤍|👍|🙏|😊|😍|😂|🥰|\s|[.!،])+$'
                 )
                 if pure_thanks_re.fullmatch(norm_thanks) and re.search(r'[\u0600-\u06ff🌸🌹❤️🤍👍🙏😊😍🥰]', norm_thanks):
+                    thanks_gender = self._customer_gender(scope, raw_txt)
                     thanks_pool = (
-                        'بالعافية حياتي 🌸 نورتينا بأي وقت.',
-                        'يدللون عيوني 🤍 بالخدمة بأي وقت.',
-                        'ملبوس العافية حبيبتي 🌸 نورتي المتجر.',
+                        (
+                            'بالعافية أخي 🌸 نورتنا بأي وقت.',
+                            'تدلل عيني 🤍 بالخدمة بأي وقت.',
+                            'ملبوس العافية أستاذ 🌸 نورت المتجر.',
+                        ) if thanks_gender == 'male' else (
+                            'بالعافية حياتي 🌸 نورتينا بأي وقت.',
+                            'يدللون عيوني 🤍 بالخدمة بأي وقت.',
+                            'ملبوس العافية حبيبتي 🌸 نورتي المتجر.',
+                        )
                     )
                     reply_txt = thanks_pool[hash(f'{scope.key}:{turn_id}') % len(thanks_pool)]
                     return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=reply_txt)])
@@ -349,8 +371,7 @@ class Responses:
                     ))
                 else:
                     avail_colors = product_variants.colors(product.get('colors'))
-                history = [dict(role='user', text=m.get('text')) for m in messages if m['actor'] == 'customer']
-                gender = owner_sales.address_gender('', text=current, history=history, store_id=scope.store)
+                gender = self._customer_gender(scope, current, messages)
                 if (len(avail_colors) >= 2 and not colors and not any(line.get('color') for line in lines)
                         and not any(part.get('question_key') == color_key for part in accepted)):
                     prompt = 'أي لون عجبج؟' if gender == 'female' else 'يا لون نختار؟'
@@ -892,8 +913,10 @@ class Responses:
                     variant_inventory.choices(product, color=chosen_color) if row['size']))
                 step_options = matching_sizes if len(matching_sizes) <= 2 else []
         product_promos = hybrid_playbook.extract_product_promotions(product) if product else None
+        customer_gender = self._customer_gender(scope, current, messages)
         context = dict(
             mode=mode, state=state, facts=allowed_facts, product_facts=product_facts,
+            **({'customer_gender': customer_gender} if customer_gender == 'male' else {}),
             **({'current_product': dict(
                 name=customer_copy.fact(product.get('product_name') or ''),
                 category=customer_copy.reply_category(product) or '',
@@ -1024,7 +1047,10 @@ class Responses:
         if (outcome.get('waiting_for_color') and self.product_photos and product
                 and question and question.endswith('.color') and not requested):
             photos = self.product_photos(product, [])[:4]
-            parts = photos + [dict(type='text', text='باقي بس اللون اللي يعجبج حتى أثبتلج الحجز 🌷')]
+            wait_color_txt = ('باقي بس اللون اللي يعجبك حتى أثبتلك الحجز 🌷'
+                              if customer_gender == 'male'
+                              else 'باقي بس اللون اللي يعجبج حتى أثبتلج الحجز 🌷')
+            parts = photos + [dict(type='text', text=wait_color_txt)]
         elif (needs_weight and question == f'product.{focus}.weight_kg' and set(requested) <= {'sizes'}
               and 'verified_photo_product_id' not in context):
             parts = [dict(type='text', text='هالموديل قياساته حسب الوزن عيني، شكد الوزن تقريباً؟')]
@@ -1033,26 +1059,25 @@ class Responses:
             if not question:
                 return dict(action='skipped')
             if question.startswith('contact.'):
-                history = [dict(role='user', text=m.get('text')) for m in messages if m['actor'] == 'customer']
-                gender = owner_sales.address_gender('', text=current, history=history, store_id=scope.store)
                 final_detail = set(missing) == {question} or question == 'contact.details'
-                parts = [dict(type='text', text=checkout_question(question, gender, final_detail=final_detail))]
+                parts = [dict(type='text', text=checkout_question(question, customer_gender, final_detail=final_detail))]
             else:
                 try:
                     parts = self.write(context, catalog, scope, turn_id, snap['version'])
                 except (DecisionRejected, DecisionUnavailable):
                     if not outcome.get('waiting_for_color'):
                         raise
-                    parts = [dict(type='text', text='باقي بس اللون اللي يعجبج حتى أثبتلج الحجز 🌷')]
+                    wait_color_txt = ('باقي بس اللون اللي يعجبك حتى أثبتلك الحجز 🌷'
+                                      if customer_gender == 'male'
+                                      else 'باقي بس اللون اللي يعجبج حتى أثبتلج الحجز 🌷')
+                    parts = [dict(type='text', text=wait_color_txt)]
         else:
             try:
                 parts = self.write(context, catalog, scope, turn_id, snap['version'])
             except (DecisionRejected, DecisionUnavailable):
                 if not addon or not (question or '').startswith('contact.'):
                     raise
-                history = [dict(role='user', text=m.get('text')) for m in messages if m['actor'] == 'customer']
-                gender = owner_sales.address_gender('', text=current, history=history, store_id=scope.store)
-                parts = [dict(type='text', text=checkout_question(question, gender, final_detail=True))]
+                parts = [dict(type='text', text=checkout_question(question, customer_gender, final_detail=True))]
         if question in {'contact.phone','contact.address','contact.province','contact.details'}:
             text_parts=[p for p in parts if p['type']=='text']
             if text_parts:

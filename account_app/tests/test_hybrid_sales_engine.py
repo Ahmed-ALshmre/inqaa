@@ -1798,6 +1798,176 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertNotIn('أي لون عجبج', texts[-1])
         self.assertIn('عمر الطفل', texts[-1])
 
+    def test_dec07_age7_boys_cross_family_alternatives_found(self):
+        """Reproduces SA RA / ابو حسن الياسري: age-7 boys from P012/P027 finds P016 & P028 (never girls P024)."""
+        from account_app import sales_intelligence
+        from account_app.sales_runtime import facts as runtime_facts
+
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        sales_intelligence.init(db)
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P012', 'product_name': 'تراك ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '14000', 'colors': 'اسود، جوزي',
+             'sizes': 'من 1 الى 3 سنوات', 'selection_mode': 'age', 'product_type': 'tracksuits', 'audience': 'boys',
+             'image_url': 'https://cdn.test/p012.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'أسود',
+             'sizes': 'من 13 الى 17 سنة', 'selection_mode': 'age', 'product_type': 'tops', 'audience': 'boys',
+             'image_url': 'https://cdn.test/p027.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P016', 'product_name': 'تراك ولادي تطعيم',
+             'stock': 'متوفر', 'status': 'active', 'price': '15000', 'colors': 'كحلي، رصاصي',
+             'sizes': 'من 2 الى 7 سنة', 'selection_mode': 'age', 'product_type': 'sets', 'audience': 'boys',
+             'image_url': 'https://cdn.test/p016.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P028', 'product_name': 'تراك ولادي بناتي',
+             'stock': 'متوفر', 'status': 'active', 'price': '14000', 'colors': 'رصاصي، فستقي',
+             'sizes': 'من 5 الى 13 سنة', 'selection_mode': 'age', 'product_type': 'sets', 'audience': 'boys',
+             'image_url': 'https://cdn.test/p028.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000', 'colors': 'وردي، بنفسجي',
+             'sizes': 'من 2 الى 8 سنوات', 'selection_mode': 'age', 'product_type': 'tracksuits', 'audience': 'girls',
+             'image_url': 'https://cdn.test/p024.jpg'},
+        ]
+        cat = Catalog('baraah-kids', products)
+
+        for focus_id in ('P012', 'P027'):
+            market = sales_intelligence.relevant(
+                db, cat, {'cart': []}, focus_id, 'عدكم موديل ثاني لعمر 7 سنوات؟', requested=True,
+            )
+            ids = [m['product_id'] for m in market['matches']]
+            self.assertIn('P016', ids, f'focus={focus_id} got {ids}')
+            self.assertIn('P028', ids, f'focus={focus_id} got {ids}')
+            self.assertNotIn('P024', ids, f'focus={focus_id} leaked girls item {ids}')
+
+            choice_alts = runtime_facts.choice_alternatives(
+                cat, {'product_id': focus_id, 'field': 'size', 'requested': 'عمر 7 سنوات'},
+            )
+            c_ids = [m['product_id'] for m in choice_alts['matches']]
+            self.assertIn('P016', c_ids, f'choice_alternatives focus={focus_id} got {c_ids}')
+            self.assertIn('P028', c_ids, f'choice_alternatives focus={focus_id} got {c_ids}')
+            self.assertNotIn('P024', c_ids, f'choice_alternatives focus={focus_id} leaked girls item {c_ids}')
+
+        # Also verify typed size_system='age' (age_months=84)
+        typed_products = [
+            dict(p, size_system='age',
+                 age_min_months={'P012': 12, 'P027': 156, 'P016': 24, 'P028': 60, 'P024': 24}[p['product_id']],
+                 age_max_months={'P012': 36, 'P027': 204, 'P016': 84, 'P028': 156, 'P024': 96}[p['product_id']])
+            for p in products
+        ]
+        typed_cat = Catalog('baraah-kids', typed_products)
+        typed_alts = runtime_facts.choice_alternatives(
+            typed_cat, {'product_id': 'P012', 'field': 'age_months', 'requested': 84},
+        )
+        t_ids = [m['product_id'] for m in typed_alts['matches']]
+        self.assertIn('P016', t_ids)
+        self.assertIn('P028', t_ids)
+        self.assertNotIn('P024', t_ids)
+
+    def test_dec07_male_profile_name_gender_addressing_never_persists(self):
+        """Reproduces HAIDAR ALHAGRE / علي الفريجي / Ahmed Hussen: passes customer_gender='male' without mutating DB."""
+        import json
+        from unittest.mock import Mock
+        from account_app import owner_sales
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        for male_name in ('HAIDAR ALHAGRE', 'علي الفريجي', 'Ahmed Hussen Alhsnawy',
+                          'Khalid Amin', 'Rasoul Alewi', 'زيدعلي الكناني', 'ابو حسن الياسري'):
+            self.assertEqual('male', owner_sales.address_gender(male_name, store_id='baraah-kids'), male_name)
+            self.assertEqual('male', owner_sales.address_gender(male_name, store_id='default'), male_name)
+
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        db.execute("CREATE TABLE IF NOT EXISTS customers (sender_id TEXT PRIMARY KEY, name TEXT, gender TEXT)")
+        db.execute("INSERT INTO customers (sender_id, name, gender) VALUES ('baraah-kids::zn-haidar', 'HAIDAR ALHAGRE', '')")
+        db.commit()
+
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'أسود',
+             'sizes': '13 إلى 17 سنة', 'selection_mode': 'age', 'image_url': 'https://cdn.test/coat.jpg'},
+        ]
+        captured_writer_ctx = []
+
+        def spy_writer(ctx):
+            captured_writer_ctx.append(ctx)
+            return [{'type': 'text', 'text': 'تدلل أخي، سعر الكوت 27 ألف 🌷 شكد عمر الطفل حتى أشوفلك القياس؟'}]
+
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {},
+                               'answer': {'facts': [{'product_id': 'P027', 'field': 'price'}],
+                                          'question_field': None, 'goal': 'answer', 'catalog_photos': None}}),
+            writer=spy_writer,
+            text_reference=lambda cur, txt, cat, preferred=None: {'source': 'text', 'product_id': 'P027'},
+        )
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-haidar', message_id='m1', text='السلام عليكم بشكد هذا الكوت؟')
+        self.assertEqual('continue', res['action'])
+        self.assertEqual(1, len(captured_writer_ctx))
+        self.assertEqual('male', captured_writer_ctx[0].get('customer_gender'))
+        # Addressing hint must NEVER be persisted into customers.gender!
+        row = db.execute("SELECT gender FROM customers WHERE sender_id='baraah-kids::zn-haidar'").fetchone()
+        self.assertEqual('', row[0])
+
+    def test_dec07_pending_photo_dawrili_and_polite_fit_refusal(self):
+        """Reproduces سلومي ('اي حبيبتي دوريلي اشياء تطلع حلوة عليه.') and Bedir Ol ('لا اللون ولا القياس يرهم')."""
+        import json
+        from unittest.mock import Mock
+        from account_app import sales_recovery
+        from account_app.sales_runtime import intent as runtime_intent
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        # 1. سلومي: 'دوريلي' after AI offered alternatives
+        self.assertTrue(sales_recovery.alternative_photo_request('اي حبيبتي دوريلي اشياء تطلع حلوة عليه.', offered=True))
+        self.assertFalse(sales_recovery.alternative_photo_request('اي حبيبتي دوريلي اشياء تطلع حلوة عليه.', offered=False))
+
+        # 2. Bedir Ol: polite fit/color refusal declines purchase without blocking alternative inquiries
+        self.assertTrue(runtime_intent.purchase_declined('شكرا حياتي\nلا اللون ولا القياس يرهم'))
+        self.assertFalse(runtime_intent.purchase_declined('ما يرهم لي، عدكم غير موديل؟'))
+
+        # 3. Runtime integration: under pending_photo after AI offered alternatives, سلومي gets alternatives_requested=True
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P012', 'product_name': 'تراك ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '14000', 'colors': 'اسود',
+             'sizes': 'من 1 الى 3 سنوات', 'selection_mode': 'age', 'audience': 'boys'},
+            {'store_id': 'baraah-kids', 'product_id': 'P028', 'product_name': 'تراك ولادي بناتي',
+             'stock': 'متوفر', 'status': 'active', 'price': '14000', 'colors': 'رصاصي، فستقي',
+             'sizes': 'من 5 الى 13 سنة', 'selection_mode': 'age', 'audience': 'boys',
+             'image_url': 'https://cdn.test/p028.jpg'},
+        ]
+        photos_fn = lambda prod, colors, include_unavailable=False: (
+            [{'type': 'image', 'product_id': prod['product_id'], 'url': prod['image_url']}]
+            if prod.get('image_url') else []
+        )
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}}),
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تدللين'}]),
+            product_photos=photos_fn,
+        )
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-sallomi')
+        store.append(scope, 'm1', kind='message', actor='customer', payload={'text': '', 'media_kind': 'image'})
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P012'
+        st['pending_questions'] = [{'kind': 'photo', 'event_id': 'm1', 'status': 'pending'}]
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.execute(
+            "INSERT INTO sales_v2_outbox (scope, reply_key, part_index, state_version, status, payload) "
+            "VALUES (?, 'r1', 0, 1, 'accepted', ?)",
+            (scope.key, json.dumps({'type': 'text', 'text': 'تحبين أشوفلج موديل ثاني يناسب عمر 10 سنوات؟',
+                                    'question_field': 'alternatives.photos'})),
+        )
+        db.commit()
+
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-sallomi', message_id='m2',
+                            text='اي حبيبتي دوريلي اشياء تطلع حلوة عليه.')
+        self.assertEqual('continue', res['action'])
+        self.assertTrue(res.get('alternatives_requested'))
+        self.assertFalse(res.get('photo_pending'))
+
 
 if __name__ == '__main__':
     unittest.main()

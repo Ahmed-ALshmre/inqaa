@@ -224,7 +224,7 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
     browse = bool(offer_kind or browse_more)
     wants_offers = bool(offer_kind or re.search(r'عروض|تصفي[هة]', clean))
     requested = requested or browse or bool(ALTERNATIVE_REQUEST.search(clean) or (not focus and category and
-        re.search(r'عندكم|عندج|اكو|اشوف|وريني|اريد', clean)))
+        re.search(r'عندكم|عندج|عدكم|عدج|اكو|اشوف|وريني|اريد', clean)))
     proactive = None
     if not requested and focus and not already_suggested and not STOP_SELLING.search(clean):
         price_concern = (SHORT_PRICE_HESITATION.fullmatch(clean.strip(' .،!')) or PRICE_HESITATION.search(clean))
@@ -347,8 +347,9 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
                     break
     elif not (size or age is not None or weight or focus and not browse) or (wants_offers and not category and not focus):
         # Browse the explicitly requested category without claiming a fit.
-        matches = [p for p in pool if (not category or product_links._category(p) == category) and
-                   (not audience or catalog_profile.compatible_audience(product_links._audience(p), audience))][:3]
+        matches = [p for p in pool if (not category or category in {
+            product_links._category(p), catalog_profile.query_type(p.get('product_name', ''))
+        }) and (not audience or catalog_profile.compatible_audience(product_links._audience(p), audience))][:3]
         if not category:
             size, age, weight = '', None, None
     else:
@@ -361,6 +362,24 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
         else:
             matches = product_links.catalog_alternatives(source, pool, size=size, age_years=age / 12 if age is not None else None,
                 color=color, request=search_request, weight=weight, limit=3)
+        if not matches and requested and age is not None and not lower_price:
+            # Cross-family kids fallback (e.g., tracksuits/tops -> sets for the same age & audience)
+            # while strictly preserving audience, shoe/clothing separation, age, size, and color checks.
+            for item in pool:
+                family = product_links._category(item)
+                if not family:
+                    continue
+                if category and category not in {family, catalog_profile.query_type(item.get('product_name', ''))}:
+                    continue
+                if focus and (focus.get('selection_mode') == 'shoe') != (item.get('selection_mode') == 'shoe'):
+                    continue
+                target = dict(source, category=family, product_type=family, product_family=family,
+                              audience=audience or product_links._audience(item), occasions=[])
+                if product_links.catalog_alternatives(target, [item], size=size,
+                        age_years=age / 12, color=color, request=search_request, weight=weight, limit=1):
+                    matches.append(item)
+                    if len(matches) == 3:
+                        break
     for item in matches[:1 if order_confirmed or proactive else 3]:
         item_profile = memory[item['product_id']]
         colors = [row['color'] for row in variant_inventory.choices(item, color=color, size=size)] if size else []

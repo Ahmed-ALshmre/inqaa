@@ -543,7 +543,10 @@ class Runtime:
                 last_out = json.loads(last_out_row[0]) if last_out_row else {}
                 offered_alt_now = bool(
                     last_out.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
-                    or re.search(r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفلج\s+موديل|تحبين\s+اشوف)', checkout.normalized(last_out.get('text', '')))
+                    or re.search(
+                        r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك])',
+                        checkout.normalized(last_out.get('text', '')),
+                    )
                 )
                 if offered_alt_now and alternative_photo_request(text_now, True):
                     return dict(action='continue', state_version=snap['version'], alternatives_requested=True)
@@ -792,7 +795,10 @@ class Runtime:
             offered_alternatives = bool(
                 last_reply.get('photo_offer_product') == focus
                 or last_reply.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
-                or re.search(r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفلج\s+موديل)', checkout.normalized(last_staff))
+                or re.search(
+                    r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك])',
+                    checkout.normalized(last_staff),
+                )
             )
             alt_filter_reply = bool(
                 offered_alternatives and not decline and not captured.get('fields')
@@ -800,7 +806,7 @@ class Runtime:
                     skirt_length_request(text_now)
                     or product_variants.requested(text_now)['colors']
                     or product_variants.requested(text_now)['sizes']
-                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|اشوف)', checkout.normalized(text_now))
+                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|دوريلي|دورلي|دوري|اشوف)', checkout.normalized(text_now))
                 )
             )
             alternatives_requested = bool(text_turn and focus and (
