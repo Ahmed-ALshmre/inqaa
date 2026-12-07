@@ -95,12 +95,18 @@ def missing(question, product):
 
 
 def dashboard_questions(db, rows, products):
-    """Project pending product gaps from the current catalog without rewriting their records."""
+    """Project pending product gaps for available active products without rewriting records."""
+    try:
+        from . import product_albums
+    except ImportError:
+        import product_albums
     pending_products = {(row['store_id'], row['product_id']) for row in rows}
     products_by_store = {}
     for product in products:
         key = (product['store_id'], product['product_id'])
-        if key in pending_products and product.get('status', 'active') == 'active':
+        if (key in pending_products
+                and product.get('status', 'active') == 'active'
+                and product_albums.stock_state(product) != 'out'):
             products_by_store.setdefault(key[0], []).append(product)
     catalog = {}
     for store, scoped_products in products_by_store.items():
@@ -132,6 +138,10 @@ def dashboard_gap(row, product):
 
     topic = row['topic']
     if topic not in DASHBOARD_FACTS and topic != 'details':
+        return None
+    if topic == 'photo_source':
+        return None
+    if product_albums.stock_state(product) == 'out':
         return None
     question = row['question']
     if topic == 'details' and (exact_answer(product, question)
@@ -167,7 +177,9 @@ def dashboard_gap(row, product):
         clean = customer_copy.normalized(clause)
         if (not clause or len(clause) > 220 or checkout.phone_number(clause)
                 or checkout.is_existing_order_followup(clause)
-                or re.search(r'(?<!\w)(?:العنوان|عنواني|عنوان البيت|رقم الهاتف|رقم الموبايل)\b', clean)):
+                or re.search(r'(?<!\w)(?:العنوان|عنواني|عنوان البيت|رقم الهاتف|رقم الموبايل)\b', clean)
+                or re.search(r'وصل\s+الطلب|وصلتني|وصلني|(?:اذا|لو)\s+خفيف\s+ارجع|مقابل\s+الملعب|شارع\s+\S+\s+(?:شارع|فرع)', clean)
+                or (re.search(r'(?:شارع|فرع|محل[ةه]|زقاق|قرب|مقابل)', clean) and checkout.contact_fields(clause, {}).get('address'))):
             continue
         asked_family = catalog_profile.query_type(clean)
         if (product_family not in {'', 'other'} and asked_family and product_family != asked_family
@@ -190,7 +202,7 @@ def dashboard_gap(row, product):
         if topic == 'details' and {'colors', 'sizes'}.intersection(candidates) and 'availability' in candidates:
             candidates.remove('availability')
         coached = {note['topic'] for note in guidance_for(product, clause)} - {'price'}
-        wanted = [field for field in candidates if field in DASHBOARD_FACTS
+        wanted = [field for field in candidates if field in DASHBOARD_FACTS and field != 'photo_source'
                   and (field == topic or topic == 'details' and field != 'price') and field not in coached]
         missing = [field for field in wanted if missing_value(field)]
         if missing:

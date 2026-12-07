@@ -79,7 +79,8 @@ def requested_fields(text):
     mapping={'price':'price','colors':'colors','sizes':'sizes','fabric':'fabric','length':'length','width':'width','stretch':'stretch','lining':'lining',
              'closure':'closure','cut':'cut','care':'care','season':'season','fabric_feel':'fabric_feel',
              'composition':'composition','wholesale':'wholesale','inspection':'inspection_policy','payment':'payment',
-             'delivery_time':'delivery_time','delivery':'delivery_fee','location':'shop_address'}
+             'delivery_time':'delivery_time','delivery':'delivery_fee','location':'shop_address',
+             'photo_source':'inspection_policy'}
     fields=[mapping[t] for t in sales_answers.topics(text) if t in mapping]
     clean=customer_copy.normalized(text)
     if re.search(r'عرض\s*(?:ال)?فخذ|فخذ.{0,12}(?:شكد|كم|عرض)', clean):

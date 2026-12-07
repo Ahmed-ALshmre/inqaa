@@ -104,14 +104,14 @@ def topics(question):
         'fabric_feel': r'(?:قماش|خام[ةهت]|سمك|ملمس).{0,45}(?:ثقيل|ثخين|سميك|خفيف|بارد|ناعم)|'
                        r'(?:ثقيل|ثخين|سميك|خفيف|بارد|ناعم).{0,20}(?:القماش|خامته|باللبس)|(?<!\w)(?:ثقيل|ثخين|سميك|خفيف)(?!\w)',
         'season': r'شتوي|صيفي|بهاري|خريفي|الموسم|يدفي',
-        'care': r'غسل|غسيل|يكش|ينكمش|يذب\s*لون|يثبت\s*لون|كوي|يتعكش|يتجعد|يتكرمش',
+        'care': r'غسل|غسيل|يكش|ينكمش|يذب\s*لون|يثبت\s*لون|(?<!\w)(?:ال)?كوي(?!\w)|ينكوي|مكوى|مكوا[ةه]|يتعكش|يتجعد|يتكرمش',
         'delivery': r'توصيل|شحن|(?<!\w)واصل(?:[هة]|ات|ين)?(?!\w)|(?:كيف|شلون).{0,18}توصل(?:ون|وا)',
         'payment': r'دفع|ادفع',
         'delivery_time': r'(?:شوكت|يمتى|متى|كم يوم|شكد وقت).{0,30}(?:يوصل|توصيل|الطلب)',
         'inspection': r'فحص|افحص|ارجع|يرجع',
         'video': r'فيديو',
         'photo_source': r'(?:صور[ةه]?|فيديو|اعلان).{0,30}(?:ذكاء|مولد|تصوير|حقيقي)|(?:ذكاء|تصوير|حقيقي).{0,30}(?:صور[ةه]?|فيديو|اعلان)',
-        'wholesale': r'(?<!\w)(?:ال)?(?:درزن|دزين[ةه]|سيري[ةه])(?!\w)|البيع\s+بالجمل[ةه]',
+        'wholesale': r'(?<!\w)(?:(?:ب|و|ل)?ال|لل)?(?:درزن|دزين[ةه]|سيري[ةه])(?!\w)|البيع\s+بالجمل[ةه]',
         'weight_fit': r'وزن|كيلو|كغم',
         'width': product_variants.WIDTH_REQUEST_PATTERN,
         'length': r'طول(?:ه|ها|هة)|(?<!\w)الطول(?!\w)|طول (?:ال)?(?:قطعة|قطعه|فستان|قميص|موديل|بنطرون|بنطلون|كيلوت|اكيلوت|تنورة|تنوره|عباءة|عبايه)',
@@ -125,12 +125,27 @@ def topics(question):
         'composition': r'هو\s+قطعتين|قطعتين\s+يعني|(?:هو|هي|الموديل|الفستان)\s+قطعة\s+وحد[ةه]|(?:فستان|تنور[ةه])\s+لو\s+(?:فستان|تنور[ةه]|قطعتين)',
     }
     for key, pattern in patterns.items():
-        evidence = (re.sub(r'(?:شارع|حي|منطقه|قرب)\s+(?:ال)?(?:كص|قص)(?!\w)', '', text)
-                    if key == 'cut' else text)
-        if key == 'closure':
-            # A courier receiving a location on WhatsApp is not a question
-            # about a zipper. Remove the app name, not other garment clauses.
+        evidence = text
+        if key == 'cut':
+            evidence = re.sub(r'(?:شارع|حي|منطق[هة]|قرب|فرع)\s+(?:ال)?(?:كص|قص)(?!\w)', '', evidence)
+        elif key == 'closure':
+            # A courier receiving a location on WhatsApp or photos failing to open
+            # are not questions about a garment zipper/closure.
             evidence = re.sub(r'(?<!\w)(?:بال|ال|ب)?وات\s*س\s*ا?ب(?!\w)', '', evidence)
+            evidence = re.sub(r'(?:صور\w*|فيديو|رابط|ملف).{0,22}ينفتح\w*|(?:ما|مجاي|ما\s*جاي)\s*ينفتح\w*', '', evidence)
+        elif key == 'care':
+            evidence = re.sub(r'(?:شارع|فرع|حي|مقابل|قرب|مجاور)\s+[^.!؟?\n]{0,25}غسل\w*', '', evidence)
+        elif key == 'wholesale':
+            evidence = re.sub(r'(?<!\w)(?:مو|ما|لا|بدون|غير)\s+(?:ال)?(?:درزن|دزين[ةه]|سيري[ةه]|جمل[ةه])(?!\w)', '', evidence)
+        elif key == 'length':
+            # Customer's own body height (140-205 cm) is not a garment-length fact question.
+            evidence = re.sub(
+                r'(?<!\w)(?:(?:امي|بنتي|ابني|اني|انا|اختي|زوجتي)\s+)?(?:طول(?:ي|ها|ه)|الطول)\s*(?:تقريبا|حوالي)?\s*1[4-9]\d(?!\d)',
+                '', evidence,
+            )
+        elif key == 'width':
+            # "اذا ممكن عرضها" = show/display the item, not garment width.
+            evidence = re.sub(r'(?:ممكن|اريد|احب|دزي\w*|ارسلي\w*|اعرض\w*)\s+عرض(?:ها|ه|هن|هم|الصور|الموديل\w*)', '', evidence)
         if re.search(pattern, evidence):
             result.append(key)
     if 'delivery_time' not in result and same_day_delivery(question):

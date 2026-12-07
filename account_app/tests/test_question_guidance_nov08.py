@@ -126,10 +126,10 @@ class QuestionGuidanceTests(unittest.TestCase):
             dict(reply='إي عيوني، بيه ليكرا خفيفة.', create_order=False, order={}))}}]}).encode()
         with patch.object(self.m, 'OPENROUTER_KEY', 'offline-test-only'), patch.object(self.m.ai_transport, 'post', return_value=response) as provider:
             self.m._call_main_ai_once(dict(self.ev, text='بيه ليكرا؟'), 'text', {}, [], [learned], learned, None, '', [])
-        system = provider.call_args.kwargs['json']['messages'][0]['content']
-        self.assertIn(guide, system)
-        self.assertIn('لا تنقلي الشرح حرفياً', system)
-        self.assertIn('أسعار وخصومات', system)
+        prompt_text = '\n'.join(str(msg.get('content') or '') for msg in provider.call_args.kwargs['json']['messages'])
+        self.assertIn(guide, prompt_text)
+        self.assertIn('لا تنقلي الشرح حرفياً', prompt_text)
+        self.assertIn('أسعار وخصومات', prompt_text)
 
     def test_feel_season_care_and_known_fabric_use_guidance_instead_of_old_shortcuts(self):
         cases = [
@@ -317,6 +317,43 @@ class QuestionGuidanceTests(unittest.TestCase):
             self.assertEqual(['البطانة'], [row['gap_label'] for row in client.get(url).json['questions']])
             from account_app.sales_runtime.catalog_answers import enrich
             self.assertEqual('شتوي', enrich(self.db, 'baraah-kids', [product])[0]['season'])
+
+    def test_dashboard_filters_sold_out_general_and_false_positive_questions(self):
+        from account_app import sales_answers
+        from account_app.sales_runtime import facts
+
+        # False-positive general phrases must NOT be classified as missing product specs.
+        self.assertNotIn('care', sales_answers.topics('حله شارع ثمانين فرع غسل الكرار'))
+        self.assertNotIn('care', sales_answers.topics('اكويلبس عمر سنه'))
+        self.assertNotIn('closure', sales_answers.topics('الصور مجاي ينفتحن يمي'))
+        self.assertNotIn('wholesale', sales_answers.topics('ردت قطعة وحدة مو دزينة'))
+        self.assertNotIn('length', sales_answers.topics('الطول ١٧٠ والوزن ٧٠'))
+        self.assertNotIn('length', sales_answers.topics('امي طولها تقريبًا 159'))
+        self.assertNotIn('width', sales_answers.topics('اذا ممكن عرضها'))
+        # Genuine wholesale and garment-length questions still match.
+        self.assertIn('wholesale', sales_answers.topics('شكد عدد القطع بالدرزن؟'))
+        self.assertIn('length', sales_answers.topics('شكد طول الفستان؟'))
+        # General photo-authenticity question resolves via inspection policy instead of missing gap.
+        self.assertIn('inspection_policy', facts.requested_fields('هاي الصور حقيقية لو ذكاء اصطناعي؟'))
+
+        available = dict(self.product, store_id='baraah-kids', stock='متوفر', stretch='', care_instructions='', closure='', length='', width='')
+        sold_out = dict(available, product_id='OUT1', product_name='موديل نافذ', stock='نفذ')
+        real_gap = self.capture('stretch', 'بيه ليكرا؟', product=available)
+        self.capture('stretch', 'بيه ليكرا؟', product=sold_out)
+        self.capture('photo_source', 'هل الصور حقيقية لو ذكاء اصطناعي؟', product=available)
+        self.capture('care', 'حله شارع ثمانين فرع غسل الكرار', product=available)
+        self.capture('care', 'اكويلبس عمر سنه', product=available)
+        self.capture('closure', 'الصور مجاي ينفتحن', product=available)
+        self.capture('wholesale', 'مو دزينة', product=available)
+        self.capture('length', 'امي طولها تقريبًا 159', product=available)
+        self.capture('width', 'اذا ممكن عرضها', product=available)
+        self.capture('fabric_feel', 'وصل الطلب بس القماش خفيف', product=available)
+
+        client, _ = self.owner()
+        with patch.object(self.m, 'load_products_from_file', return_value=[available, sold_out]):
+            data = client.get('/api/product-questions?needs_attention=1&store_id=baraah-kids').json
+        self.assertEqual(data['pending'], 1)
+        self.assertEqual([row['id'] for row in data['questions']], [real_gap])
 
 
 class QuestionGuidancePermissions(unittest.TestCase):
