@@ -533,6 +533,20 @@ class Runtime:
                 fallback_pid = state.get('focus_product_id') or state['cart'][0]['product_id']
                 reference = dict(status='known', source='checkout', product_id=fallback_pid)
             decline = bool(pending and purchase_declined(text_now))
+            # If the AI just offered alternative models/photos and the customer says
+            # "أي شوفيلي" / "دزيلي" / "اشوف", serve alternatives instead of trapping on an old pending photo!
+            if pending and evidence['payload'].get('media_kind') == 'text' and not decline:
+                last_out_row = self.store.db.execute(
+                    "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                    (scope.key,),
+                ).fetchone()
+                last_out = json.loads(last_out_row[0]) if last_out_row else {}
+                offered_alt_now = bool(
+                    last_out.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
+                    or re.search(r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفلج\s+موديل|تحبين\s+اشوف)', checkout.normalized(last_out.get('text', '')))
+                )
+                if offered_alt_now and alternative_photo_request(text_now, True):
+                    return dict(action='continue', state_version=snap['version'], alternatives_requested=True)
             if pending and reference['status'] != 'known' and len(pair) != 2 and not album_ids and not decline:
                 return dict(action='continue', state_version=snap['version'], photo_pending=pending_id,
                             provisional_product=reference.get('product_id') if reference['status']=='provisional' else None,
@@ -751,7 +765,7 @@ class Runtime:
                     skirt_length_request(text_now)
                     or product_variants.requested(text_now)['colors']
                     or product_variants.requested(text_now)['sizes']
-                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|شوفيني|اشوف)', checkout.normalized(text_now))
+                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|اشوف)', checkout.normalized(text_now))
                 )
             )
             alternatives_requested = bool(text_turn and focus and (

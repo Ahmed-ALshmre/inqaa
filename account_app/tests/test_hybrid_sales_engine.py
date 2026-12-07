@@ -1623,6 +1623,46 @@ class HybridSalesEngineTests(unittest.TestCase):
             self.assertNotIn('ترجع', ex)
             self.assertNotIn('استبدال', ex)
 
+    def test_dec07_last_10h_staff_gap_fixes(self):
+        """Regression tests for the exact last-10h stops: 'أي شوفيلي' under pending_photo & Iraqi delay complaints."""
+        import json
+        from unittest.mock import Mock
+        from account_app import checkout, sales_recovery
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        # 1. 'أي شوفيلي' / 'وريني' recognized as alternative photo acceptance
+        self.assertTrue(sales_recovery.alternative_photo_request('أي شوفيلي', offered=True))
+        self.assertTrue(sales_recovery.alternative_photo_request('شوفيلي', offered=True))
+        self.assertTrue(sales_recovery.alternative_photo_request('وريني', offered=True))
+
+        # 2. Delay complaint variants with Iraqi typos (مصيه / ما وصني / صارله 4 ايام)
+        self.assertTrue(checkout.is_existing_order_followup('شو طلب ما وصني واني مصيه من جمعه'))
+        self.assertTrue(checkout.is_existing_order_followup('اي صارله 4 ايام\nيعني مايوصني ليوم'))
+
+        # 3. Even when an older unresolved photo sits in media_observations, replying 'أي شوفيلي'
+        #    to AI's alternative-models offer MUST return alternatives_requested (not product_image_unresolved!)
+        store, catalog, policy = _make_store_and_catalog()
+        db = store.db
+        decide_mock = Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}})
+        entry = Entrypoint(db, lambda s: list(catalog.products.values()), lambda s, p: 5000, decide_mock)
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-shofeeli')
+        store._ensure(scope)
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'p001'
+        st['media_observations'] = {'1': {'status': 'partial', 'product_ids': ['p001', 'p002']}}
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.execute(
+            "INSERT INTO sales_v2_outbox (scope, reply_key, state_version, part_index, payload, status) VALUES (?, 'k1', 1, 0, ?, 'accepted')",
+            (scope.key, json.dumps({'type': 'text', 'text': 'تحبين أشوفلج موديلات ولادي ثانية تناسب أعمارهم؟'})),
+        )
+        db.commit()
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-shofeeli', message_id='m2', text='أي شوفيلي')
+        self.assertEqual('continue', res['action'])
+        self.assertTrue(res.get('alternatives_requested'))
+        self.assertNotIn('photo_pending', res)
+        decide_mock.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
