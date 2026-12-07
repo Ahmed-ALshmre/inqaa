@@ -77,7 +77,7 @@ class DirectVoicePipelineTests(unittest.TestCase):
 
     def provider(self, url, **kwargs):
         request = kwargs['json']
-        if request['model'] == 'openai/gpt-6.1-sol':
+        if request['model'] == 'google/gemini-4-neon':
             from account_app.tests.run_isolated import offline_request
             return offline_request(url=url, **kwargs)
         self.requests.append(request)

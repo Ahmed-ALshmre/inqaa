@@ -12,7 +12,7 @@ import os
 import re
 import time
 
-MODEL = 'openai/gpt-6.1-sol'
+MODEL = 'google/gemini-4-neon'
 _current = ContextVar('reply_consultation', default=None)
 PRODUCT_FIELDS = (
     'product_id', 'product_name', 'product_type', 'category', 'category_name', 'audience',

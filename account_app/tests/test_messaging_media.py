@@ -174,7 +174,7 @@ class MessagingMediaTests(unittest.TestCase):
         # The consultant may inspect the known context, but cannot invent sizes
         # or replace the primary model with its own customer response.
         post.assert_called_once()
-        self.assertEqual(post.call_args.kwargs['json']['model'],'openai/gpt-6.1-sol')
+        self.assertEqual(post.call_args.kwargs['json']['model'],'google/gemini-4-neon')
         self.assertEqual(result['reply'],'')
         self.assertTrue(result['_needs_fact_review'])
         self.assertTrue(result['requires_human'])

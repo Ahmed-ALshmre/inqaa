@@ -621,6 +621,7 @@ FOLLOWUP_REVIEW_OUTPUT_PROMPT = """Return JSON only:
 
 AI_MODEL_OPTIONS = [
     "google/gemini-3.8-flash",
+    "google/gemini-4-neon",
     "google/gemini-3.5-flash-lite",
     "google/gemini-3.1-flash-lite",
     "google/gemini-3-flash-preview",

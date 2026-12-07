@@ -25,7 +25,7 @@ def offline_request(*args, **kwargs):
     """
     url = kwargs.get('url') or next((arg for arg in args if isinstance(arg, str) and arg.startswith('https://')), '')
     payload = kwargs.get('json') or {}
-    if url == 'https://openrouter.ai/api/v1/chat/completions' and payload.get('model') == 'openai/gpt-6.1-sol':
+    if url == 'https://openrouter.ai/api/v1/chat/completions' and payload.get('model') == 'google/gemini-4-neon':
         context = json.loads(payload['messages'][-1]['content'])
         missing = (context.get('unsuccessful_answer') or {}).get('missing_topics')
         advice = dict(decision='needs_human' if missing else 'assist',

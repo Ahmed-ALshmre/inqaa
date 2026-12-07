@@ -43,7 +43,7 @@ class ConsultantClientTests(unittest.TestCase):
             self.assertEqual(state.status, 'advised')
             self.assertTrue(state.attempted)
         request = provider.call_args.kwargs
-        self.assertEqual(request['json']['model'], 'openai/gpt-6.1-sol')
+        self.assertEqual(request['json']['model'], 'google/gemini-4-neon')
         self.assertEqual(request['max_attempts'], 1)
         self.assertEqual(request['budget_seconds'], 40)
         self.assertTrue(request['json']['response_format']['json_schema']['strict'])
@@ -200,9 +200,9 @@ class ConsultantPipelineTests(unittest.TestCase):
              patch.object(self.m.ai_transport, 'post', return_value=response(status=503)) as advisor:
             result = self.ask('شكد التوصيل؟')
         advisor.assert_called_once()
-        self.assertEqual('openai/gpt-6.1-sol', advisor.call_args.kwargs['json']['model'])
+        self.assertEqual('google/gemini-4-neon', advisor.call_args.kwargs['json']['model'])
         self.assertEqual(1, advisor.call_args.kwargs['max_attempts'])
-        self.assertEqual('openai/gpt-6.1-sol', result['_reply_consultation']['model'])
+        self.assertEqual('google/gemini-4-neon', result['_reply_consultation']['model'])
         self.assertTrue(result['requires_human'])
         self.assertEqual('', result['reply'])
 
