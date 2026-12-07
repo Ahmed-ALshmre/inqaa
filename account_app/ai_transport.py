@@ -14,6 +14,10 @@ READ_TIMEOUT = max(30, min(60, float(os.environ.get('AI_READ_TIMEOUT', '60'))))
 _slots = threading.BoundedSemaphore(LIMIT)
 _metrics = ContextVar('ai_transport_metrics', default=None)
 TRANSIENT = {408, 429, 500, 502, 503, 504}
+FALLBACK_MODELS = {
+    'google/gemini-3.8-flash': os.environ.get('AI_FALLBACK_MODEL', 'google/gemini-3.5-flash-lite').strip()
+    or 'google/gemini-3.5-flash-lite',
+}
 observer = None
 
 
@@ -61,6 +65,7 @@ def _post(url, **kwargs):
     # Advisory work and its final rewrite share the transport/semaphore, while
     # imposing a smaller, explicit budget than a normal primary generation.
     attempts = max(1, min(2, int(kwargs.pop('max_attempts', 2))))
+    allow_fallback = bool(kwargs.pop('allow_fallback', True))
     budget = max(5, min(130, float(kwargs.pop('budget_seconds', 130))))
     timeout = kwargs.pop('timeout', 30)
     read_timeout = max(READ_TIMEOUT, min(60, float(timeout if isinstance(timeout, (int, float)) else timeout[-1])))
@@ -73,6 +78,7 @@ def _post(url, **kwargs):
     metrics = {'queue_ms': 0, 'attempts': 0, 'elapsed_ms': 0}
     _metrics.set(metrics)
     last_error = None
+    last_response = None
     for attempt in range(attempts):
         waiting = time.monotonic()
         if not _slots.acquire(timeout=max(0, min(15, deadline - waiting))):
@@ -85,24 +91,64 @@ def _post(url, **kwargs):
             if remaining <= connect_timeout:
                 raise requests.Timeout('AI request deadline exceeded')
             response = requests.post(url, timeout=(connect_timeout, min(read_timeout, remaining - connect_timeout)), **kwargs)
-            if response.status_code not in TRANSIENT or attempt == attempts - 1:
+            last_response = response
+            if response.status_code not in TRANSIENT:
                 return response
+            if attempt == attempts - 1:
+                break
         except (requests.Timeout, requests.ConnectionError) as exc:
             last_error = exc
             if attempt == attempts - 1:
-                raise
+                break
         finally:
             _slots.release()
             metrics['elapsed_ms'] = round((time.monotonic() - started) * 1000)
         delay = retry_delay(response) if response is not None else 1
         if delay + 5 >= deadline - time.monotonic():
-            if response is not None:
-                return response
-            raise last_error
+            break
         if response is not None:
             _ = response.content
             response.close()
         time.sleep(delay)
+
+    # Automatic transient fallback: if the primary model is throwing HTTP 503/502/504/429
+    # or timing out, try ONE call on the healthy fallback model so live chats do not stall.
+    payload = kwargs.get('json')
+    primary_model = payload.get('model') if isinstance(payload, dict) else None
+    fallback_model = FALLBACK_MODELS.get(primary_model) if allow_fallback else None
+    if fallback_model and fallback_model != primary_model:
+        remaining = deadline - time.monotonic()
+        if remaining > connect_timeout + 3:
+            waiting = time.monotonic()
+            if _slots.acquire(timeout=max(0, min(10, remaining - connect_timeout))):
+                metrics['queue_ms'] += round((time.monotonic() - waiting) * 1000)
+                try:
+                    if last_response is not None:
+                        _ = last_response.content
+                        last_response.close()
+                    fb_kwargs = dict(kwargs, json=dict(payload, model=fallback_model))
+                    metrics['attempts'] += 1
+                    metrics['fallback_model'] = fallback_model
+                    fb_remaining = deadline - time.monotonic()
+                    if fb_remaining > connect_timeout:
+                        print(f"[AITransport] Transient failure on {primary_model}; falling back to {fallback_model}", flush=True)
+                        fb_resp = requests.post(
+                            url,
+                            timeout=(connect_timeout, min(read_timeout, fb_remaining - connect_timeout)),
+                            **fb_kwargs,
+                        )
+                        if fb_resp.status_code not in TRANSIENT:
+                            return fb_resp
+                        last_response = fb_resp
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    last_error = exc
+                finally:
+                    _slots.release()
+                    metrics['elapsed_ms'] = round((time.monotonic() - started) * 1000)
+
+    if last_response is not None:
+        return last_response
+    raise last_error
 
 
 def metrics():

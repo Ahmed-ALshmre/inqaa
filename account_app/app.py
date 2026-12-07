@@ -6279,9 +6279,14 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         batches = vision_payload.request_batches(payload, prefix, groups, suffix)
         results = []
         for request_body in batches:
-            resp = ai_transport.post(OPENROUTER_URL,
-                headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
-                json=request_body, timeout=45)
+            post_kwargs = {
+                "headers": {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
+                "json": request_body,
+                "timeout": 45,
+            }
+            if _escalated:
+                post_kwargs["allow_fallback"] = False
+            resp = ai_transport.post(OPENROUTER_URL, **post_kwargs)
             if getattr(resp, 'status_code', None) == 404:
                 fallback_model = get_ai_model(None, "main_model", MAIN_MODEL)
                 if not fallback_model or fallback_model == request_body.get("model"):

@@ -1540,7 +1540,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         resp_hit.raise_for_status.return_value = None
         resp_hit.json.return_value = {'choices': [{'message': {'content': '{"product_id":"P009","observed_color":"وردي"}'}, 'finish_reason': 'stop'}]}
 
-        def fake_cascade_post(url, headers=None, json=None, timeout=None):
+        def fake_cascade_post(url, headers=None, json=None, timeout=None, **kwargs):
             models_called.append(json['model'])
             return resp_none if 'lite' in json['model'] else resp_hit
 
@@ -1662,6 +1662,47 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(res.get('alternatives_requested'))
         self.assertNotIn('photo_pending', res)
         decide_mock.assert_not_called()
+
+    def test_dec07_http_503_auto_fallback_and_pistachio_gray_colors(self):
+        """Verify HTTP 503 on gemini-3.8-flash automatically falls back to flash-lite, and P028 'رصاص فستقي' resolves."""
+        from unittest.mock import patch, Mock
+        from account_app import ai_transport, product_variants
+        from account_app.sales_runtime import facts
+
+        # 1. P028 'رصاص فستقي' MUST parse both colors instead of returning None
+        self.assertEqual(['رصاصي', 'فستقي'], product_variants.colors('رصاص فستقي'))
+        p028 = {'product_id': 'P028', 'product_name': 'تراك ولادي بناتي', 'colors': 'رصاص فستقي', 'stock': 'متوفر'}
+        color_fact = facts.product_fact(p028, 'colors')
+        self.assertIsNotNone(color_fact)
+        self.assertIn('رصاصي', color_fact['value'])
+        self.assertIn('فستقي', color_fact['value'])
+
+        # 2. HTTP 503 on google/gemini-3.8-flash transparently falls back to google/gemini-3.5-flash-lite
+        seen_models = []
+        resp_503 = Mock(status_code=503, headers={'Retry-After': '0'}, content=b'overloaded')
+        resp_ok = Mock(status_code=200, headers={}, content=b'{"choices":[]}')
+
+        def fake_requests_post(url, timeout=None, **kwargs):
+            m = (kwargs.get('json') or {}).get('model')
+            seen_models.append(m)
+            return resp_ok if m == 'google/gemini-3.5-flash-lite' else resp_503
+
+        with patch.object(ai_transport.requests, 'post', side_effect=fake_requests_post), \
+             patch.object(ai_transport.time, 'sleep'):
+            out = ai_transport.post('https://openrouter.ai/api/v1/chat/completions',
+                                    json={'model': 'google/gemini-3.8-flash', 'messages': []})
+        self.assertEqual(200, out.status_code)
+        self.assertEqual(['google/gemini-3.8-flash', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'], seen_models)
+        self.assertEqual('google/gemini-3.5-flash-lite', ai_transport.metrics().get('fallback_model'))
+
+        # 3. Non-transient HTTP 402 MUST NOT fall back or retry
+        seen_402 = []
+        resp_402 = Mock(status_code=402, headers={}, content=b'billing')
+        with patch.object(ai_transport.requests, 'post', side_effect=lambda u, timeout=None, **kw: (seen_402.append(kw['json']['model']) or resp_402)):
+            out_402 = ai_transport.post('https://openrouter.ai/api/v1/chat/completions',
+                                        json={'model': 'google/gemini-3.8-flash', 'messages': []})
+        self.assertEqual(402, out_402.status_code)
+        self.assertEqual(['google/gemini-3.8-flash'], seen_402)
 
 
 if __name__ == '__main__':
