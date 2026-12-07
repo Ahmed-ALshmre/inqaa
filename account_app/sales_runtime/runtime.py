@@ -711,6 +711,41 @@ class Runtime:
             if accepted_alternatives or all_models:
                 return dict(action='continue', state_version=snap['version'], alternatives_requested=True,
                             all_models_requested=True)
+            # Explicit category switch ("اريد تراك مو كوت", "اريد فستان مو تراك"):
+            # drop stale focus on the rejected item and immediately send matching available photos.
+            if text_turn and not state.get('order_id') and focus_product and not ({'phone', 'address'} & set(captured.get('fields') or ())) and not state['cart']:
+                clean_now = checkout.normalized(text_now)
+                switched_cat = catalog_profile.query_type(text_now)
+                focus_cat = catalog_profile.effective_family(focus_product)
+                focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', ''))
+                if (switched_cat and switched_cat not in {focus_cat, focus_name_cat}
+                        and not re.search(r'ثبت|احجز|بشكد|شكد\s*سعر|سعر[هة]|كم\s*سعر', clean_now)
+                        and re.search(r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+|(?:اريد|عدكم|عندكم|اكو|دز|شوف)\w*\s+(?:ال)?(?:تراك|فستان|دشداش|سوت|طقم|قمصل|كوت|جاكيت|تنور|كيلوت|عباي|عباء|بنطرون|قميص)', clean_now)):
+                    age_years = None
+                    for msg in reversed(context['recent_messages'][-8:]):
+                        if msg.get('actor') == 'customer':
+                            age_years = product_variants.child_age(msg.get('text', ''))
+                            if age_years is not None:
+                                break
+                    def _clear_rejected_focus(cur_state):
+                        cur_state['focus_product_id'] = None
+                        cur_state.pop('focus_source', None)
+                        return {'cleared': True}
+                    self.store.apply(scope, f'clear-rejected-focus:{event_id}', snap['version'],
+                                     dict(event_id=event_id, switched_cat=switched_cat), _clear_rejected_focus)
+                    snap = self.store.snapshot(scope)
+                    return dict(
+                        action='continue',
+                        state_version=snap['version'],
+                        browsing_photos=dict(
+                            category=switched_cat,
+                            length=skirt_length_request(text_now) if switched_cat == 'skirts' else None,
+                            occasions=catalog_profile.query_occasions(text_now),
+                            colors=product_variants.colors(text_now),
+                            age_years=age_years,
+                            include_caption=True,
+                        ),
+                    )
             if (text_turn and market['browse'] and not decline
                     and not checkout.is_existing_order_followup(text_now)):
                 # Catalog browsing supplies a reply, never a different cart reference.

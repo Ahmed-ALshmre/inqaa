@@ -1704,6 +1704,59 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(402, out_402.status_code)
         self.assertEqual(['google/gemini-3.8-flash'], seen_402)
 
+    def test_dec07_rasoul_alewi_category_switch_sends_tracksuit_photos(self):
+        """Reproduces Rasoul Alewi: focused on P027 coat, customer says 'اريد تراك مو كوت' after 'عمر ٧سنوات'."""
+        import json
+        from unittest.mock import Mock
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        store, _, policy = _make_store_and_catalog()
+        db = store.db
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'أسود',
+             'sizes': '13 إلى 17 سنة', 'image_url': 'https://cdn.test/coat.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000', 'colors': 'وردي، بنفسجي',
+             'sizes': '2 إلى 8 سنوات', 'image_url': 'https://cdn.test/track1.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P028', 'product_name': 'تراك ولادي بناتي',
+             'stock': 'متوفر', 'status': 'active', 'price': '14000', 'colors': 'رصاصي، فستقي',
+             'sizes': '5 إلى 13 سنوات', 'image_url': 'https://cdn.test/track2.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P020', 'product_name': 'تراك صغير',
+             'stock': 'متوفر', 'status': 'active', 'price': '10000', 'colors': 'وردي',
+             'sizes': '1 إلى 3 سنوات', 'image_url': 'https://cdn.test/track_small.jpg'},
+        ]
+        photos_fn = lambda prod, colors, include_unavailable=False: [
+            {'type': 'image', 'product_id': prod['product_id'], 'url': prod['image_url']}
+        ]
+        decide_mock = Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}})
+        entry = Entrypoint(db, lambda s: products, lambda s, p: 5000, decide_mock,
+                           writer=Mock(return_value=[{'type': 'text', 'text': 'تدللين'}]),
+                           product_photos=photos_fn)
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-rasoul')
+        store.append(scope, 'm1', kind='message', actor='customer', payload={'text': 'عمر ٧سنوات', 'media_kind': 'text'})
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P027'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.commit()
+
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-rasoul', message_id='m2', text='اريد تراك مو كوت')
+        self.assertEqual('continue', res['action'])
+        self.assertIsNone(store.snapshot(scope)['data'].get('focus_product_id'))
+        self.assertEqual('tracksuits', res['browsing_photos']['category'])
+        self.assertEqual(7, res['browsing_photos']['age_years'])
+        queued = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id ASC", (scope.key,)
+        ).fetchall()]
+        sent_urls = [p['url'] for p in queued if p.get('type') == 'image']
+        self.assertIn('https://cdn.test/track1.jpg', sent_urls)
+        self.assertIn('https://cdn.test/track2.jpg', sent_urls)
+        self.assertNotIn('https://cdn.test/coat.jpg', sent_urls)
+        self.assertNotIn('https://cdn.test/track_small.jpg', sent_urls)
+        self.assertTrue(any(p.get('type') == 'text' for p in queued))
+        decide_mock.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

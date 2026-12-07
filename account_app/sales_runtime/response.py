@@ -1123,27 +1123,43 @@ class Responses:
 
     def browsing_photos(self, catalog, request):
         def matches(product):
-            if (catalog_profile.effective_family(product) != request['category']
+            family = catalog_profile.effective_family(product)
+            name_family = catalog_profile.query_type(product.get('product_name', ''))
+            if (request['category'] not in {family, name_family}
                     or product_albums.stock_state(product) != 'available'):
                 return False
-            if request['length'] is None:
+            if request.get('length') is None:
                 return True
             length = sales_strategy.measurement_fact(product, 'length')
             return bool(re.search(rf'(?<!\d){request["length"]}(?![\d.,])', checkout.normalized(length)))
 
         candidates = sorted((product for product in catalog.products.values() if matches(product)),
-                            key=lambda product: not bool(set(request['occasions']) & set(product.get('occasions') or [])))
+                            key=lambda product: not bool(set(request.get('occasions') or ()) & set(product.get('occasions') or [])))
+        age_years = request.get('age_years')
+        if age_years is not None and candidates:
+            age_label = f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
+            age_fit = [p for p in candidates if not product_variants.order_choice_error(p, 'size', age_label)]
+            if age_fit:
+                candidates = age_fit
         photos = []
         seen = set()
+        limit = 4 if request.get('include_caption') else 5
         for product in candidates:
-            for color in request['colors'] or [None]:
+            for color in request.get('colors') or [None]:
                 for part in self.product_photos(product, [color] if color else [])[:1]:
                     if part['url'] not in seen:
                         seen.add(part['url'])
                         photos.append(part)
-                        if len(photos) == 5:
-                            return photos
-        return photos or [self.no_photo(request['colors'], 'بهالمواصفات')]
+                        if len(photos) == limit:
+                            break
+                if len(photos) == limit:
+                    break
+            if len(photos) == limit:
+                break
+        if photos and request.get('include_caption'):
+            photos.append(dict(type='text', text='تدللين من عيوني، هاي الموديلات المتوفرة 🌷 يا موديل عجبج أكثر حتى أكلج تفاصيله؟',
+                               question_field='product', question_key='product'))
+        return photos or [self.no_photo(request.get('colors') or [], 'بهالمواصفات')]
 
     def answer_pending_photo(self, scope, turn_id, outcome, catalog, policy, current, messages, accepted, greeting, contact):
         """Discuss a possible campaign product without applying it to the cart."""
