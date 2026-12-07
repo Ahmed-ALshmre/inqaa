@@ -260,7 +260,7 @@ def fact_recovery_parts(context):
     if context.get('catalog_stock') == 'out' and question == 'alternatives.photos':
         lines.append('حبيبتي هالموديل للأسف مخلص حالياً.')
         covered.update({'sizes', 'colors'})
-    if hybrid_playbook.is_inspection_risk_question(message):
+    if hybrid_playbook.is_inspection_risk_question(message) or hybrid_playbook.is_photo_trust_question(message):
         zero_risk = hybrid_playbook.deterministic_inspection_risk_line(context.get('policies'))
         if zero_risk:
             lines.append(zero_risk)

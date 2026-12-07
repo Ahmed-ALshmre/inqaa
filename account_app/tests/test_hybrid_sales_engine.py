@@ -1557,6 +1557,72 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual('P009', res_c['product_id'])
         self.assertEqual(['google/gemini-3.5-flash-lite', 'google/gemini-3.8-flash'], models_called)
 
+    def test_dec07_business_suite_trained_tactics(self):
+        """Verify all 5 winning Dec 2026 Business Suite staff tactics trigger cleanly and safely."""
+        _, catalog, policy = _make_store_and_catalog()
+        single_color_prod = {
+            'store_id': 'baraah-kids', 'product_id': 'p010', 'product_name': 'قمصلة شتوية فرو',
+            'price': '15000', 'offer': 'القطعة بـ 15 ألف والقطعتين بـ 25 ألف',
+            'colors': 'جوزي', 'sizes': '1 إلى 7 سنوات', 'stock': 'متوفر', 'status': 'active',
+        }
+        multi_color_prod = dict(single_color_prod, product_id='p011', colors='جوزي، أسود')
+
+        # 1. Single-color "لون جوكر" reframe triggers ONLY on 1-color product
+        pb_single = hybrid_playbook.build_playbook(
+            'بيها ألوان؟', store_id='baraah-kids', product=single_color_prod,
+            policy=policy, catalog_stock='available', question='line.size',
+        )
+        self.assertIn('single_color_joker_reframe', pb_single['situations'])
+        self.assertTrue(any('جوكر' in t for t in pb_single['tactics']))
+        pb_multi = hybrid_playbook.build_playbook(
+            'بيها ألوان؟', store_id='baraah-kids', product=multi_color_prod,
+            policy=policy, catalog_stock='available', question='line.color',
+        )
+        self.assertNotIn('single_color_joker_reframe', pb_multi['situations'])
+
+        # 2. Photo-match trust ("نفس الصورة؟" / "حقيقية لو ذكاء؟") -> inspection reassurance, NO studio claim or exchange
+        for phrase in ('يعني تجي نفس الصورة؟', 'هاي الصور حقيقية لو ذكاء اصطناعي؟'):
+            pb_trust = hybrid_playbook.build_playbook(
+                phrase, store_id='baraah-kids', product=single_color_prod,
+                policy=policy, catalog_stock='available',
+            )
+            self.assertIn('photo_match_trust', pb_trust['situations'], phrase)
+            self.assertTrue(hybrid_playbook.is_photo_trust_question(phrase))
+            rec_parts = wording.fact_recovery_parts({
+                'mode': 'continue', 'question_field': None, 'customer_message': phrase, 'policies': policy,
+                'requested_fields': ['inspection_policy'], 'facts': {}, 'amounts': {}, 'progress': {},
+                'next_step': {'field': None, 'options': []}, 'action_results': {}, 'state': {},
+            })
+            joined = ' '.join(p['text'] for p in rec_parts)
+            self.assertIn('المندوب', joined)
+            self.assertNotIn('استبدال', joined)
+            self.assertNotIn('من تصويرنا', joined)
+
+        # 3. Multi-child family bundle ("عندي طفلين عمر سنة وعمر 3 سنوات")
+        pb_family = hybrid_playbook.build_playbook(
+            'عندي طفلين عمر سنة وعمر 3 سنوات متوفر؟', store_id='baraah-kids',
+            product=single_color_prod, policy=policy, catalog_stock='available',
+        )
+        self.assertIn('multi_child_family_bundle', pb_family['situations'])
+        self.assertTrue(any('الله يحفظهم' in t for t in pb_family['tactics']))
+
+        # 4. Bulk / 3+ pieces inquiry ("اريد 8 قطع يعني جملة خليها كلها ب 90")
+        pb_bulk = hybrid_playbook.build_playbook(
+            'صارت 8 قطع يعني جملة خليها كلها ب 90', store_id='baraah-kids',
+            product=single_color_prod, policy=policy, catalog_stock='available',
+        )
+        self.assertIn('bulk_quantity_inquiry', pb_bulk['situations'])
+
+        # 5. Expanded chubby/fit hesitation & courier-inspection phrases — zero exchange/return wording
+        self.assertTrue(hybrid_playbook.is_size_hesitation_question('الولد جسمه متروس اريده راهي ما اريده ضيق'))
+        self.assertTrue(hybrid_playbook.is_size_hesitation_question('خاف يطلع كصير عليها'))
+        self.assertTrue(hybrid_playbook.is_inspection_risk_question('بس اكدر كدام المندوب عادي'))
+        self.assertTrue(hybrid_playbook.is_inspection_risk_question('اذا ما صارو ندفع التوصيل'))
+        for sit in ('size_fit_reassurance', 'objection_inspection_risk', 'photo_match_trust'):
+            ex = hybrid_playbook.SITUATION_PLAYBOOK[sit]['example']
+            self.assertNotIn('ترجع', ex)
+            self.assertNotIn('استبدال', ex)
+
 
 if __name__ == '__main__':
     unittest.main()
