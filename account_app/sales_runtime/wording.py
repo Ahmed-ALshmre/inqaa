@@ -109,10 +109,11 @@ def validate_next_step(parts, step):
     if not texts or marks > 1 or marks and not re.search(r'[؟?]+[^\w؟?]*$', texts[-1]):
         raise ValueError('reply.next_step: end with one request about the planned field')
     last = checkout.normalized(re.split(r'[؟?]', texts[-1])[0]).strip().rstrip('.!')
+    last_bubble = checkout.normalized(texts[-1])
     last = re.split(r'[.!\n]', last)[-1]
     if not marks and not re.search(
             r'دز|ارسل|نط|عط|قولي|[گك]ولي|خبر|باقي|اختار|تختار|حدد|تحدد|شنو|شكد|وين|'
-            r'يا\s*لون|اي\s*(?:لون|قياس|محافظ)|تحب|تريد|يناسب|نمشي|نكمل|موافق', last):
+            r'يا\s*لون|اي\s*(?:لون|قياس|محافظ)|تحب|تريد|يناسب|نمشي|نكمل|موافق|نعتمد|تعتمد', last):
         raise ValueError('reply.next_step: make the next request clear')
     required = {
         'contact.phone': (r'رقم|موبايل|تلفون|هاتف',),
@@ -122,24 +123,25 @@ def validate_next_step(parts, step):
         'quote.province': (r'محافظ|مدين',),
         'price.accept': (r'سعر|حساب|مجموع|عرض|يناسب|موافق|نكم[لّ]|نمشي|اوك[ي]?',),
         'offer.quantity': (r'عرض|بكج|باكج|قطعت|ثنين|اثنين|تنوع|قطع',),
-        'purchase_intent': (r'ثبت|حجز|نسجل|اكمل|نكمل|طلب|رتب',),
-        'alternatives.photos': (r'صور|اشوف|تشوف|ادز|ارسل', r'بديل|بدائل|موديل|خيارات|سوتات|اطقم'),
+        'purchase_intent': (r'ثبت|حجز|نسجل|اكمل|نكمل|طلب|رتب|نعتمد|تعتمد|ناخذ|تاخذ|تحب|تريد',),
+        'alternatives.photos': (r'صور|اشوف|تشوف|ادز|ارسل', r'بديل|بدائل|موديل|خيارات|سوتات|اطقم|ثاني|غير|الباقي'),
         'catalog.show_option': (r'صور|اشوف|تشوف|ادز|ارسل',),
-        'product': (r'صور|سكرين|لقط|موديل|قطع[هة]|شنو\s+تدور',),
+        'product': (r'صور|سكرين|لقط|موديل|قطع[هة]|شنو\s+تدور|لبس|غرض|تشكيل|فستان|تراك|قماصل|قمصل|تنور|كيلوت|سوت|طقم|بناتي|ولادي',),
         'photo.reference': (r'صور|سكرين|لقط|قطع[هة]|موديل|لون|تقصد',),
         'inventory.alternative': (r'بديل|(?:لون|قياس|موديل)\s+(?:ثاني|اخر|غير)|تحب|تريد|يناسب',),
     }
     field = question.rsplit('.', 1)[-1]
     if field == 'color' and question not in required:
-        if not re.search(r'لون', last) and not set(step['options']).intersection(product_variants.colors(last)):
+        if not re.search(r'لون', last_bubble) and not set(step['options']).intersection(product_variants.colors(last_bubble)):
             raise ValueError('reply.next_step: ask about the color or its verified options')
-    if field == 'size' and not re.search(r'قياس|مقاس|سايز|عمر', last):
-        if not any(re.search(r'(?<!\w)' + re.escape(checkout.normalized(option)) + r'(?!\w)', last)
+    if field == 'size' and not re.search(r'قياس|مقاس|سايز|عمر', last_bubble):
+        if not any(re.search(r'(?<!\w)' + re.escape(checkout.normalized(option)) + r'(?!\w)', last_bubble)
                    for option in step['options']):
             raise ValueError('reply.next_step: ask about the size or its verified options')
-    if field == 'weight_kg' and not re.search(r'وزن|كيلو|كغم', last):
+    if field == 'weight_kg' and not re.search(r'وزن|كيلو|كغم', last_bubble):
         raise ValueError('reply.next_step: ask about the weight for this model')
-    if not all(re.search(pattern, last) for pattern in required.get(question, ())):
+    check_text = last_bubble if question == 'contact.details' else last
+    if not all(re.search(pattern, check_text) for pattern in required.get(question, ())):
         raise ValueError('reply.next_step: ask for ' + question + ' in the final question')
 
 
@@ -266,7 +268,7 @@ def fact_recovery_parts(context):
     elif hybrid_playbook.is_size_hesitation_question(message):
         lines.append(hybrid_playbook.deterministic_size_hesitation_line(context.get('policies')))
     if (context.get('price_request') or re.search(
-            r'ما\s*بي\s*مجال|مابي\s*مجال|تخفيض|تحفيض|تحفييض|سوي\s+مجال|نزل\w*\s+السعر|غالي\s+هواي',
+            r'ما\s*بي\s*مجال|مابي\s*مجال|تخفيض|تحفيض|تحفييض|سوي\s+مجال|نزل\w*\s+السعر|مو\s*غالي|غالي\s*(?:هواي|كلش)?|توصيل\s*مجاني',
             checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln or 'تخفيض' in ln for ln in lines):
         lines.append('حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض والكمية كلش محدودة، استغلي العرض قبل لا يخلص 🌷')
     elif re.search(r'(?:انتظر|متاني[هة]?|متانين)\s+(?:ال)?راتب|بعد\s+(?:يومين|[23]\s*ايام)', checkout.normalized(message)) and not lines:
@@ -355,6 +357,9 @@ def fact_recovery_parts(context):
             lines.append('تدللين عيوني، تكدرين تطلبين أكثر من قياس أو موديل بنفس الطلب ونفس التوصيل 🌷')
             covered.update({'sizes', 'delivery_fee'})
             unanswered.discard('sizes')
+        if re.search(r'هل\s+يمكنني\s+(?:اجراء|عمل)\s+عملي[ةه]\s+شراء|هل\s+يمكنك\s+التحقق\s+من\s+سعر', clean_msg) and not lines:
+            lines.append('أهلاً وسهلاً عيوني نورتينا، تدللين بكل وقت 🌷')
+            unanswered.discard('price')
         if progress.get('product_unresolved'):
             if 'shop_address' in requested and 'shop_address' not in covered:
                 addr = (context.get('policies') or {}).get('shop_address') or (
@@ -373,20 +378,29 @@ def fact_recovery_parts(context):
         unanswered.intersection_update({'inspection_policy', 'delivery_time', 'delivery_fee', 'payment', 'shop_address'})
         if question is None and progress.get('product_unresolved') and requested and not lines and not unanswered:
             lines.append('حبيبتي بس دزّيلي صورة الموديل اللي تقصدينه حتى أكلج تفاصيله وتوفره بالضبط 🌷')
+    if re.search(r'عبالي\s+(?:ولادي|بناتي)|فكرت[هة]?\s+(?:ولادي|بناتي)', clean_msg) and not lines:
+        want_aud = 'ولادي' if 'ولادي' in clean_msg else 'بناتي'
+        lines.append(f'ولا يهمج عيوني، متوفرة عدنا موديلات {want_aud} كلش حلوة ومرتبة 🌷')
     quantity_reply = bool(re.search(
         r'(?<!\w)(?:قطع[ةه]\s*وا?حد[ةه]|قطعتين(?:\s+سو[ىيةه])?|وحد[ةه]\s*بس'
         r'|ا?ثنينه[نم]|ثنتينه[نم]|كله[نم]|اريده[نما]?|ثبت(?:ي|يلي)?|احجز(?:ي|يلي)?)(?!\w)',
         clean_msg,
     ))
+    simple_confirm = bool(re.fullmatch(
+        r'(?:اي|ايه|نعم|تمام|ماشي|اوكي?|اكيد|موافق[هة]?|صار)(?:\s+(?:حبيبي|حبيبتي|حبي|عيوني|عيني|عمري|حياتي|عفيه|فدو[هة]))*',
+        clean_msg.strip(' .!؟?،🌷🌹❤🌸'),
+    ))
+    has_contact_snippet = bool(checkout.contact_fields(message, {}))
     if question == 'product' and not lines and not unanswered and not re.search(r'[A-Za-z0-9\u0600-\u06FF]', message):
         lines.append('أهلاً بيج عيوني، نورتينا 🌷')
-    if progress.get('contact_turn') and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
+    if (progress.get('contact_turn') or has_contact_snippet) and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
         lines.append('وصلتني تفاصيلك أخي الغالي 🌷' if is_male_correction else 'من عيوني 🌷')
-    if quantity_reply and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
+    if (quantity_reply or simple_confirm) and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
         lines.append('من عيوني وتدللين 🌷')
     if unanswered or question and not ask or not (lines or ask and (
             requested or context.get('verified_photo_product_id') or progress.get('contact_turn')
-            or product_variants.weight_answer(message) or quantity_reply or is_male_correction
+            or has_contact_snippet or product_variants.weight_answer(message) or quantity_reply
+            or simple_confirm or is_male_correction
             or (question and question.startswith('contact.')))):
         return None
     if ask:

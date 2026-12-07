@@ -1432,6 +1432,131 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertIsNotNone(unres_fabric)
         self.assertIn('صورة الموديل', ' '.join(p['text'] for p in unres_fabric))
 
+    def test_21_trivial_live_stops_and_vision_cascade(self):
+        """Regression tests for all Dec 7 overnight trivial stops:
+        1. 'أي حبيبي', 'يعني ٣٢ مو غالي ؟؟؟', 'عبالي ولادي', 'هل يمكنني إجراء عملية شراء؟',
+           'رمادي تميم قرب مول اليان' all recover cleanly without pausing customer.
+        2. 'اشوف' after inventory.alternative routes directly to alternatives_requested (no backup_model_failed).
+        3. soft_repair_parts fixes cosmetic '?'/next_step on safe drafts while STILL blocking exchange/booking violations.
+        4. Vision 2-tier cascade escalates ONCE from flash-lite NONE to main_model (3.8-flash)."""
+        import json
+        from unittest.mock import Mock, patch
+        import account_app.app as app_mod
+        from account_app.sales_runtime import wording as rt_wording
+        from account_app.sales_runtime.cart import Catalog
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.response import Responses
+        from account_app.sales_runtime.store import Scope, Store
+
+        # 1. All 5 overnight trivial messages recover deterministically in fact_recovery_parts
+        cases = [
+            ('أي حبيبي', 'contact.details', {}, 'العنوان'),
+            ('يعني ٣٢ مو غالي ؟؟؟', 'purchase_intent', {}, 'الأسعار ثابتة'),
+            ('عبالي ولادي', 'alternatives.photos', {}, 'ولادي'),
+            ('السلام عليكم\nهل يمكنني إجراء عملية شراء؟\nعزيزي', 'product', {'product_unresolved': True}, 'أهلاً'),
+            ('رمادي تميم قرب مول اليان', 'contact.phone', {}, 'رقم الموبايل'),
+        ]
+        for msg, qf, prog, expected in cases:
+            parts = rt_wording.fact_recovery_parts({
+                'mode': 'continue', 'customer_message': msg, 'question_field': qf,
+                'requested_fields': [], 'facts': [], 'policies': {}, 'progress': prog, 'amounts': {},
+            })
+            self.assertIsNotNone(parts, f'Expected recovery for {msg!r}')
+            self.assertIn(expected, ' '.join(p['text'] for p in parts))
+
+        # 2. 'اشوف' after inventory.alternative triggers alternatives_requested without calling DecisionGateway
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE human_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                        message_text TEXT, reason TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                 customer_name TEXT, phone TEXT, province TEXT, address TEXT,
+                                 product_id TEXT, product_name TEXT, color TEXT, size TEXT,
+                                 notes TEXT, status TEXT, order_items TEXT, created_at TEXT,
+                                 product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER);
+        """)
+        sk_prods = [
+            {'store_id': 'khuyoot', 'product_id': 'P007', 'product_name': 'تنورة تركي', 'price': '16000',
+             'colors': 'جوزي', 'sizes': '38 42', 'status': 'active', 'stock': 'متوفر', 'product_type': 'skirt'},
+            {'store_id': 'khuyoot', 'product_id': 'P008', 'product_name': 'تنورة كلوش', 'price': '17000',
+             'colors': 'اسود', 'sizes': '44 46', 'status': 'active', 'stock': 'متوفر', 'product_type': 'skirt',
+             'image_url': 'https://example.test/p008.jpg'},
+        ]
+        decide_mock = Mock(side_effect=AssertionError('DecisionGateway should not be called on اشوف'))
+        entry = Entrypoint(
+            db, lambda s: sk_prods, lambda s, p: 5000, decide_mock,
+            writer=lambda ctx: [dict(type='text', text='تدللين')],
+            product_photos=lambda p, cols: [dict(type='image', url=p['image_url'], product_id=p['product_id'])] if p.get('image_url') else [],
+        )
+        entry.migrate()
+        scope = Scope('khuyoot', 'chatwoot', '1', 'khuyoot::u22244')
+        store = Store(db)
+        store._ensure(scope)
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P007'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.execute(
+            "INSERT INTO sales_v2_outbox (scope, reply_key, state_version, part_index, payload, status) VALUES (?, 'k1', 1, 0, ?, 'accepted')",
+            (scope.key, json.dumps({'type': 'text', 'text': 'باقي 38 و42، أو إذا تحبين أشوفلج موديل ثاني متوفر بقياس 46؟',
+                                    'question_field': 'inventory.alternative'})),
+        )
+        db.commit()
+        res_ashoof = entry.receive(store_id='khuyoot', channel='chatwoot', account_id='1',
+                                   sender_id='khuyoot::u22244', message_id='m2', text='اشوف')
+        self.assertEqual('continue', res_ashoof['action'])
+        self.assertTrue(res_ashoof.get('alternatives_requested'))
+        decide_mock.assert_not_called()
+
+        # 3. soft_repair_parts repairs cosmetic stray '?' on safe draft, but STILL blocks exchange promises!
+        cat = Catalog('baraah-kids', [{'store_id': 'baraah-kids', 'product_id': 'P009', 'product_name': 'فستان',
+                                       'price': '10000', 'colors': 'وردي', 'sizes': '1-3 سنوات', 'status': 'active'}])
+        responses = Responses(store, lambda s: cat, lambda ctx: [])
+        base_ctx = {
+            'mode': 'continue', 'question_field': None, 'next_step': {'field': None, 'options': []},
+            'customer_message': 'عبالي ولادي', 'requested_fields': [], 'facts': [], 'policies': {},
+            'amounts': {}, 'greeting': {'omit_return_salam': True, 'omit_welcome': True},
+            'action_results': {'order_saved': False}, 'progress': {}, 'state': {'contact': {}},
+        }
+        safe_repaired = responses.soft_repair_parts(
+            [dict(type='text', text='حبيبتي هالموديل بناتي، تحبين تشوفين غيره؟')],
+            base_ctx, cat, True,
+        )
+        self.assertIsNotNone(safe_repaired)
+        self.assertNotIn('؟', safe_repaired[0]['text'])
+        # Unsafe exchange promise MUST remain blocked even in soft_repair_parts!
+        unsafe = responses.soft_repair_parts(
+            [dict(type='text', text='لا تشيلين هم حبيبتي نبدله الج إذا ما رهم؟')],
+            base_ctx, cat, True,
+        )
+        self.assertIsNone(unsafe)
+
+        # 4. Vision 2-tier cascade: flash-lite returns NONE -> escalates once to main_model (3.8-flash)
+        models_called = []
+        resp_none = Mock(status_code=200)
+        resp_none.raise_for_status.return_value = None
+        resp_none.json.return_value = {'choices': [{'message': {'content': '{"product_id":"NONE","observed_color":""}'}, 'finish_reason': 'stop'}]}
+        resp_hit = Mock(status_code=200)
+        resp_hit.raise_for_status.return_value = None
+        resp_hit.json.return_value = {'choices': [{'message': {'content': '{"product_id":"P009","observed_color":"وردي"}'}, 'finish_reason': 'stop'}]}
+
+        def fake_cascade_post(url, headers=None, json=None, timeout=None):
+            models_called.append(json['model'])
+            return resp_none if 'lite' in json['model'] else resp_hit
+
+        cands = [{'product_id': 'P009', 'product_name': 'فستان', 'image_urls': ['https://example.test/p9.jpg']}]
+        with patch.object(app_mod, 'OPENROUTER_KEY', 'test-key'), \
+             patch.object(app_mod, 'is_store_feature_enabled', return_value=True), \
+             patch.object(app_mod, 'get_ai_model', return_value='google/gemini-3.8-flash'), \
+             patch.object(app_mod, '_image_ref_for_openrouter', side_effect=lambda u: u), \
+             patch.object(app_mod, 'record_response_usage'), \
+             patch.object(app_mod.ai_transport, 'post', side_effect=fake_cascade_post):
+            res_c = app_mod.confirm_with_vision('https://example.test/hard.jpg', cands,
+                                                catalog_model='google/gemini-3.5-flash-lite')
+        self.assertTrue(res_c['product_found'])
+        self.assertEqual('P009', res_c['product_id'])
+        self.assertEqual(['google/gemini-3.5-flash-lite', 'google/gemini-3.8-flash'], models_called)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6201,7 +6201,7 @@ def _vision_catalog_fingerprint(candidates):
 
 
 def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_model=None,
-                        related_customer_images=(), _tiebreaker=False) -> dict:
+                        related_customer_images=(), _tiebreaker=False, _escalated=False) -> dict:
     """إرجاع product_id فقط من Vision بعد مقارنة صورة الزبون بصور المنتجات."""
     if catalog_model is None and not is_store_feature_enabled("vision_enabled", VISION_ENABLED):
         return {
@@ -6316,6 +6316,22 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     catalog_model=catalog_model,
                     related_customer_images=related_customer_images,
                     _tiebreaker=True,
+                    _escalated=_escalated,
+                )
+        # 2-tier smart vision cascade: if a cheap flash-lite model returns NONE/unmatched
+        # on a hard screenshot or angle, escalate ONCE to main_model before pausing for review.
+        if (not _escalated and not final.get('product_found') and not final.get('service_error')
+                and 'lite' in str(payload.get('model') or '').lower()):
+            strong_model = get_ai_model(None, "main_model", MAIN_MODEL)
+            if strong_model and 'lite' not in str(strong_model).lower() and strong_model != payload.get('model'):
+                print(f"[VisionCascade] {payload.get('model')} returned NONE; escalating once to {strong_model}", flush=True)
+                return confirm_with_vision(
+                    customer_image_url,
+                    ordered_candidates,
+                    catalog_model=strong_model,
+                    related_customer_images=related_customer_images,
+                    _tiebreaker=False,
+                    _escalated=True,
                 )
         return final
     except Exception as exc:

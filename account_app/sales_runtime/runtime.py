@@ -740,14 +740,18 @@ class Runtime:
                 return dict(action='continue', state_version=snap['version'], clearance_unavailable=True)
             if offered_option and text_turn and alternative_photo_request(text_now, True):
                 return dict(action='continue', state_version=snap['version'], catalog_option_photo=offered_option)
-            offered_alternatives = bool(last_reply.get('photo_offer_product') == focus)
+            offered_alternatives = bool(
+                last_reply.get('photo_offer_product') == focus
+                or last_reply.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
+                or re.search(r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفلج\s+موديل)', checkout.normalized(last_staff))
+            )
             alt_filter_reply = bool(
                 offered_alternatives and not decline and not captured.get('fields')
                 and (
                     skirt_length_request(text_now)
                     or product_variants.requested(text_now)['colors']
                     or product_variants.requested(text_now)['sizes']
-                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|متوفر|طول\s*\d{2,3})', checkout.normalized(text_now))
+                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|شوفيني|اشوف)', checkout.normalized(text_now))
                 )
             )
             alternatives_requested = bool(text_turn and focus and (

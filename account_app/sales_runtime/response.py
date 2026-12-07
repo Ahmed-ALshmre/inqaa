@@ -1404,9 +1404,11 @@ class Responses:
         question = context['question_field']
         strict = getattr(type(self.writer), 'structured_sales', False)
         parts = None
+        last_raw_parts = None
         for attempt in range(2):
             try:
                 parts = self.writer.repair(context, parts, error) if attempt else self.writer(context)
+                last_raw_parts = parts
                 return self.validate_parts(parts, context, catalog, strict)
             except (ValueError, DecisionUnavailable) as exc:
                 failure = exc
@@ -1427,15 +1429,17 @@ class Responses:
             if advice is not None:
                 try:
                     guided = dict(context, consultant_guidance=advice)
-                    return self.validate_parts(self.writer(guided), guided, catalog, strict)
+                    guided_parts = self.writer(guided)
+                    last_raw_parts = guided_parts
+                    return self.validate_parts(guided_parts, guided, catalog, strict)
                 except (ValueError, DecisionUnavailable) as exc:
                     raise BackupFailed('primary_reply_failed_after_consultation') from exc
         except BackupFailed:
-            recovered = self.recover_wording(context, catalog, strict)
+            recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
             if recovered:
                 return recovered
             raise
-        recovered = self.recover_wording(context, catalog, strict)
+        recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
         if recovered:
             return recovered
         if isinstance(failure, DecisionUnavailable):
@@ -1444,7 +1448,7 @@ class Responses:
             raise DecisionUnavailable('product_reply_retryable') from failure
         raise DecisionRejected('writer_invalid_after_validation') from failure
 
-    def recover_wording(self, context, catalog, strict):
+    def recover_wording(self, context, catalog, strict, *, raw_parts=None):
         parts = self.same_day_recovery(context)
         if parts:
             return parts
@@ -1454,7 +1458,88 @@ class Responses:
                 return self.validate_parts(parts, context, catalog, strict)
             except ValueError:
                 pass
-        return self.greeting_recovery(context) or self.courtesy_recovery(context)
+        quick = self.greeting_recovery(context) or self.courtesy_recovery(context)
+        if quick:
+            return quick
+        if raw_parts:
+            repaired = self.soft_repair_parts(raw_parts, context, catalog, strict)
+            if repaired:
+                return repaired
+        return None
+
+    def soft_repair_parts(self, raw_parts, context, catalog, strict):
+        """Deterministically fix cosmetic/next_step issues on a safe model draft, then re-validate fully."""
+        if not isinstance(raw_parts, list) or not raw_parts:
+            return None
+        if any(not isinstance(p, dict) or p.get('type') != 'text' or not str(p.get('text') or '').strip() for p in raw_parts):
+            return None
+        question = context.get('question_field')
+        cleaned = [dict(type='text', text=p['text'].strip()) for p in raw_parts]
+        # 1. Strip contact echo lines if the model echoed phone/address
+        contact = context.get('state', {}).get('contact', {})
+        for p in cleaned:
+            if contact.get('phone') and checkout.phone_number(p['text']) == contact['phone']:
+                p['text'] = re.sub(r'(?<!\d)(?:\+?964|00964|0)?[\s-]*7(?:[\s-]*\d){9}(?!\d)', '', p['text']).strip()
+            p['text'] = re.sub(
+                r'(?:وصلن\w*|استلم\w*|سجلت\s+يمي|حفظت\s+يمي)\s+(?:ال)?(?:رقم|عنوان|بيانات)[^.!؟?\n]*[.!،]?\s*',
+                '', p['text'],
+            ).strip()
+        cleaned = [p for p in cleaned if p['text']]
+        if not cleaned:
+            return None
+        # 2. If question_field is None, convert stray '?'/'؟' to '.' so safe prose passes copy_guard
+        if question is None:
+            for p in cleaned:
+                p['text'] = re.sub(r'[؟?]+', '.', p['text']).strip()
+        else:
+            # Ensure at most ONE question mark at the very end; if missing the planned ask, append deterministic ask
+            asks = {
+                'product': 'دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره؟',
+                'quote.province': 'لأي محافظة التوصيل عيوني؟',
+                'price.accept': 'يناسبج هالحساب حتى نكمّل الحجز؟',
+                'offer.quantity': 'تاخذين قطعة وحدة لو تستفادين من عرض القطعتين بنفس التوصيل؟',
+                'purchase_intent': 'تحبين نثبتلج الحجز هسه؟',
+                'alternatives.photos': 'تحبين أدزلج صور موديلات بديلة متوفرة تعجبج؟',
+                'catalog.show_option': 'تحبين أدزلج صورته تشوفين شكله وتفاصيله؟',
+                'inventory.alternative': 'تحبين أشوفلج لون أو قياس ثاني متوفر يناسبج؟',
+                'alternative.color': 'شنو اللون اللي ببالج حتى أشوفلج خيار قريب؟',
+            }
+            by_leaf = {
+                'color': 'يا لون عجبج أكثر حتى نعتمدلج إياه؟',
+                'size': 'شنو القياس اللي يناسبج عيوني؟',
+                'weight_kg': 'شكد الوزن تقريباً حتى أختارلج القياس المضبوط؟',
+                'age_months': 'فدوة شكد عمر الطفل حتى أشوفلج القياس المضبوط؟',
+            }
+            if question.startswith('contact.'):
+                fallback_ask = checkout_question(question, 'female', final_detail=question != 'contact.details')
+            else:
+                leaf = question.rsplit('.', 1)[-1]
+                if leaf == 'size' and (context.get('current_product') or {}).get('size_system') == 'age':
+                    fallback_ask = by_leaf['age_months']
+                else:
+                    fallback_ask = asks.get(question) or by_leaf.get(leaf)
+            # First try with stray interior '?' normalized to '.'
+            for p in cleaned[:-1]:
+                p['text'] = re.sub(r'[؟?]+', '.', p['text']).strip()
+            if len(re.findall(r'[؟?]+', cleaned[-1]['text'])) > 1:
+                segs = re.split(r'[؟?]+', cleaned[-1]['text'])
+                cleaned[-1]['text'] = '. '.join(s.strip() for s in segs[:-2] if s.strip())
+                tail_q = (segs[-2] if len(segs) >= 2 else '').strip()
+                cleaned[-1]['text'] = (cleaned[-1]['text'] + '. ' + tail_q + '؟').lstrip('. ').strip()
+            try:
+                return self.validate_parts(cleaned, context, catalog, strict)
+            except ValueError as exc:
+                err_txt = str(exc)
+                if fallback_ask and err_txt.startswith(('reply.next_step', 'reply.question')):
+                    for p in cleaned:
+                        p['text'] = re.sub(r'[؟?]+', '.', p['text']).strip()
+                    if len(cleaned) >= 5:
+                        cleaned = cleaned[:4]
+                    cleaned.append(dict(type='text', text=fallback_ask))
+        try:
+            return self.validate_parts(cleaned, context, catalog, strict)
+        except ValueError:
+            return None
 
     @staticmethod
     def courtesy_recovery(context):
@@ -1617,12 +1702,12 @@ class Responses:
             sales_turn = context.get('mode') == 'continue' and not context['action_results'].get('order_saved')
             layout = reply_layout.plan_sales_bubbles(
                 {'_human_sales_voice': True, '_short_sales_bubbles': sales_turn}, text)
-            bubble_limit = 165 if sales_turn and not layout['exception'] else 270
-            if layout['needs_rewrite'] or any(len(reply_layout.compact(part)) > bubble_limit for part in layout['reply_parts']):
-                raise ValueError('reply.layout: remove repetition or break long prose into complete short ideas')
             raw_parts = list(layout['reply_parts'])
             if sales_turn and not layout['exception']:
-                raw_parts = self.split_short_bubbles(raw_parts, max_len=105, max_parts=4)
+                raw_parts = self.split_short_bubbles(raw_parts, max_len=115, max_parts=4)
+            bubble_limit = 235 if sales_turn and not layout['exception'] else 290
+            if layout['needs_rewrite'] or any(len(reply_layout.compact(part)) > bubble_limit for part in raw_parts):
+                raise ValueError('reply.layout: remove repetition or break long prose into complete short ideas')
             parts = [dict(type='text', text=part) for part in raw_parts]
             if len(parts) > 1:
                 for part in parts:
