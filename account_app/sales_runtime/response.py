@@ -339,15 +339,42 @@ class Responses:
             colors = product_variants.requested(photo_text or current)['colors']
             photos = self.product_photos(product, colors)
             color_key = f'product.{focus}.color'
+            size_key = f'product.{focus}.size'
             if not photos:
                 photos = [self.no_photo(colors)]
-            elif not colors and product.get('colors') and not any(line.get('color') for line in lines) and not any(
-                    part.get('question_key') == color_key for part in accepted):
+            else:
+                if product.get('variant_stock'):
+                    avail_colors = list(dict.fromkeys(
+                        r['color'] for r in variant_inventory.choices(product) if r.get('color')
+                    ))
+                else:
+                    avail_colors = product_variants.colors(product.get('colors'))
                 history = [dict(role='user', text=m.get('text')) for m in messages if m['actor'] == 'customer']
                 gender = owner_sales.address_gender('', text=current, history=history, store_id=scope.store)
-                prompt = 'أي لون عجبج؟' if gender == 'female' else 'يا لون نختار؟'
-                photos = photos[:4] + [dict(type='text', text=prompt, question_field=color_key,
-                                             question_key=color_key, question_stage='photos')]
+                if (len(avail_colors) >= 2 and not colors and not any(line.get('color') for line in lines)
+                        and not any(part.get('question_key') == color_key for part in accepted)):
+                    prompt = 'أي لون عجبج؟' if gender == 'female' else 'يا لون نختار؟'
+                    photos = photos[:4] + [dict(type='text', text=prompt, question_field=color_key,
+                                                 question_key=color_key, question_stage='photos')]
+                elif (len(avail_colors) == 1
+                        and not any(line.get('size') or line.get('age_months') or line.get('weight_kg') for line in lines)
+                        and not any(part.get('question_key') == size_key for part in accepted)):
+                    single_name = avail_colors[0]
+                    if product.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
+                        prompt = (f'متوفر باللون {single_name} فقط 🌷 شكد عمر الطفل حياتي حتى أشوفلج القياس المضبوط؟'
+                                  if gender == 'female'
+                                  else f'متوفر باللون {single_name} فقط 🌷 شكد عمر الطفل عيوني حتى أشوفلك القياس المضبوط؟')
+                        q_field = size_key
+                    elif product.get('size_system') != 'none':
+                        prompt = (f'متوفر باللون {single_name} فقط 🌷 شنو القياس اللي تحتاجينه؟'
+                                  if gender == 'female'
+                                  else f'متوفر باللون {single_name} فقط 🌷 شنو القياس المطلوب؟')
+                        q_field = size_key
+                    else:
+                        prompt = 'متوفر بهاللون فقط 🌷 تحبين نثبته الج؟' if gender == 'female' else 'متوفر بهاللون فقط 🌷 تحب نثبتلك إياه؟'
+                        q_field = 'purchase_intent'
+                    photos = photos[:4] + [dict(type='text', text=prompt, question_field=q_field,
+                                                 question_key=size_key, question_stage='photos')]
             return self.save(scope, key, reply_key, turn_id, snap['version'], photos[:5])
         requested=requested_fields(current)
         if (matched_photo_only and not requested and accepted

@@ -1757,6 +1757,47 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(any(p.get('type') == 'text' for p in queued))
         decide_mock.assert_not_called()
 
+    def test_dec07_single_color_photo_request_never_asks_which_color(self):
+        """Reproduces زيدعلي الكناني: requesting extra photo on 1-color P027 asks age/size, never 'يا لون نختار؟'."""
+        import json
+        from unittest.mock import Mock
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'أسود',
+             'sizes': '13 إلى 17 سنة', 'selection_mode': 'age', 'image_url': 'https://cdn.test/coat.jpg'},
+        ]
+        photos_fn = lambda prod, colors, include_unavailable=False: [
+            {'type': 'image', 'product_id': prod['product_id'], 'url': prod['image_url']}
+        ]
+        entry = Entrypoint(db, lambda s: products, lambda s, p: 5000,
+                           Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {},
+                                              'answer': {'catalog_photos': 'هل يمكنني الحصول على صورة إضافية؟'}}),
+                           writer=Mock(return_value=[{'type': 'text', 'text': 'تدلل'}]),
+                           product_photos=photos_fn)
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-zaid')
+        store.append(scope, 'm0', kind='message', actor='customer', payload={'text': 'سلام عليكم', 'media_kind': 'text'})
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P027'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.commit()
+
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-zaid', message_id='m1', text='هل يمكنني الحصول على صورة إضافية؟')
+        self.assertEqual('continue', res['action'])
+        queued = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id ASC", (scope.key,)
+        ).fetchall()]
+        texts = [p['text'] for p in queued if p.get('type') == 'text']
+        self.assertTrue(any(p.get('type') == 'image' for p in queued))
+        self.assertTrue(texts)
+        self.assertNotIn('يا لون نختار', texts[-1])
+        self.assertNotIn('أي لون عجبج', texts[-1])
+        self.assertIn('عمر الطفل', texts[-1])
+
 
 if __name__ == '__main__':
     unittest.main()
