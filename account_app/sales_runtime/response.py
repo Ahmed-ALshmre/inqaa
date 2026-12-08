@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from .. import catalog_profile, checkout, customer_copy, owner_sales, pricing, product_albums, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
+from .. import catalog_profile, checkout, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from . import hybrid_playbook
 from .backup import BackupFailed, consult
 from .cart import CartService
@@ -67,7 +67,7 @@ class Responses:
                 if window:
                     booking_eta = (sales_answers.same_day_reply(window) if sales_answers.same_day_delivery(message)
                                    else f'التوصيل عادةً {window}.')
-        if not booking_eta and mode not in {'continue', 'withdrawn', 'cancelled', 'media_unresolved', 'order_status'}:
+        if not booking_eta and mode not in {'continue', 'withdrawn', 'cancelled', 'media_unresolved', 'order_status', 'order_eta'}:
             # Order confirmations use durable order tasks, never model rewriting.
             return dict(action=outcome['action'])
         reply_key = {
@@ -76,6 +76,7 @@ class Responses:
             'cancelled': f'cancellation:{turn_id}',
             'media_unresolved': f'clarify-image:{turn_id}',
             'order_status': f'order-status:{turn_id}',
+            'order_eta': f'order-eta:{turn_id}',
             'booked': f'booking-eta:{turn_id}',
         }[mode]
         key = reply_key if mode == 'media_unresolved' else f'writer-v3:{turn_id}'
@@ -101,6 +102,13 @@ class Responses:
             status = (outcome['status'] or '').lower()
             text = ('الحجز المسجل عدنا ملغي.' if status in {'cancelled', 'canceled', 'ملغي'}
                     else 'الطلب اللي حجزتيه مسجل عدنا.')
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
+        if mode == 'order_eta':
+            window = (self.policy_loader(scope.store) or {}).get('delivery_time') or ''
+            ev_payload = self.store.evidence(scope, turn_id)['payload']
+            eta_gender = self._customer_gender(scope, ev_payload.get('text', ''))
+            salutation = 'أخي' if eta_gender == 'male' else 'عيوني'
+            text = f'التوصيل عادةً {window} {salutation} 🌷' if window else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷'
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
         # Zero-risk post-booking pure courtesy/thanks fast-path (0 tokens, authentic Iraqi warmth)
         state_snap = snap['data']
@@ -796,7 +804,56 @@ class Responses:
         if seeking_other_colors or same_palette_confirmation:
             omit_color_list = True
         amounts = {}
-        if quote_turn:
+        booked_order_amounts = None
+        if (state.get('order_id')
+                and str(state.get('order_status') or 'new').lower() not in {'cancelled', 'canceled', 'ملغي'}
+                and ('price' in requested or 'delivery_fee' in requested
+                     or hybrid_playbook.is_total_with_delivery_question(current))):
+            ordered_ids = {line.get('product_id') for line in lines if line.get('product_id')}
+            ordered_cats = {product_links._category(catalog.products[pid]) for pid in ordered_ids if pid in catalog.products}
+            asked_cat = catalog_profile.query_type(current)
+            separate_post_booking_photo = bool(
+                state.get('focus_source') in {'image', 'staff'} and focus and ordered_ids and focus not in ordered_ids
+            )
+            asking_other_product = bool(
+                market['matches'] or separate_post_booking_photo
+                or (asked_cat and ordered_cats and asked_cat not in ordered_cats)
+            )
+            if not asking_other_product:
+                ord_sub = ord_fee = ord_tot = None
+                try:
+                    ord_row = self.store.db.execute(
+                        'SELECT product_total, delivery_fee, total_amount FROM orders WHERE id=? AND store_id=?',
+                        (state['order_id'], scope.store),
+                    ).fetchone()
+                    if ord_row:
+                        ord_sub, ord_fee, ord_tot = ord_row[0], ord_row[1], ord_row[2]
+                except Exception:
+                    pass
+                if ord_tot is None and lines:
+                    try:
+                        q_lines = [dict(product_id=l['product_id'], quantity=l['quantity']) for l in lines]
+                        q_prods = [catalog.get(pid) for pid in ordered_ids if pid in catalog.products]
+                        fees_map = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+                        prov = state.get('contact', {}).get('province') or destination(current)
+                        fee_val = fees_map.get(prov)
+                        if fee_val is None and fees_map and len(set(fees_map.values())) == 1:
+                            fee_val = next(iter(fees_map.values()))
+                        q_res = pricing.quote(q_lines, q_prods, fee_val)
+                        ord_sub, ord_fee, ord_tot = q_res.get('product_total'), q_res.get('delivery_fee'), q_res.get('total')
+                    except Exception:
+                        pass
+                if type(ord_tot) is int:
+                    booked_order_amounts = {}
+                    if type(ord_sub) is int:
+                        booked_order_amounts['subtotal'] = ord_sub
+                    if type(ord_fee) is int:
+                        booked_order_amounts['delivery_fee'] = ord_fee
+                    booked_order_amounts['total'] = ord_tot
+                    amounts = dict(booked_order_amounts)
+                    # Authoritative booked order totals override single-item focus prices.
+                    allowed_facts = [fact for fact in allowed_facts if fact.get('field') != 'price']
+        if quote_turn and not booked_order_amounts:
             shown = any(part.get('quote_key') == offer_key for part in accepted)
             if not shown or price_question or question == 'price.accept':
                 amounts = quote_amounts(quote, compact=shown and not price_question)
@@ -816,7 +873,7 @@ class Responses:
                     fee = next(iter(fees.values()))
             if type(fee) is int:
                 amounts['delivery_fee'] = fee
-        if product and 'price' in requested and not quote_turn:
+        if product and 'price' in requested and not quote_turn and not booked_order_amounts:
             try:
                 price_units, price, _ = pricing.terms(product)
                 if quantity and quantity != price_units:
@@ -827,7 +884,7 @@ class Responses:
                     amounts['unit_price'] = price
             except ValueError:
                 pass
-        if (product and not quote_turn and not promotion
+        if (product and not quote_turn and not promotion and not booked_order_amounts
                 and hybrid_playbook.is_total_with_delivery_question(current)
                 and 'total' not in amounts):
             base_amount = amounts.get('unit_price') or amounts.get('subtotal')
@@ -917,6 +974,7 @@ class Responses:
         context = dict(
             mode=mode, state=state, facts=allowed_facts, product_facts=product_facts,
             **({'customer_gender': customer_gender} if customer_gender == 'male' else {}),
+            **({'booked_order': dict(order_id=state['order_id'], **booked_order_amounts)} if booked_order_amounts else {}),
             **({'current_product': dict(
                 name=customer_copy.fact(product.get('product_name') or ''),
                 category=customer_copy.reply_category(product) or '',

@@ -195,6 +195,39 @@ class Entrypoint:
                 WHERE store_id=? AND sender_id=? AND julianday(created_at)>=julianday('now','-30 days')
                   AND LOWER(COALESCE(status,'new')) NOT IN ('cancelled','canceled','ملغي','delivered','returned')
                 LIMIT 1""", (store_id, sender_id)).fetchone() is not None
+        # Immediate post-booking pure delivery-ETA question (e.g., "شوكت يوصل الطلب" right after booking):
+        # answer with the store's delivery_time window instead of falsely escalating to order_tracking.
+        if (state.get('order_id') and media_kind == 'text'
+                and str(state.get('order_status') or 'new').lower() not in {'cancelled', 'canceled', 'ملغي'}
+                and not prior_order and not carrier_request and not explicit_cancellation(text)
+                and not sales_answers.same_day_delivery(text)
+                and re.fullmatch(
+                    r'(?:(?:السلام\s+عليكم|سلام\s+عليكم|عيني|حبيبتي|حياتي|بلا\s+زحم[ةه]|لو\s+سمحت(?:ي)?|بس|طيب|زين|اوكي?)\s*)*'
+                    r'(?:شوكت|اشوكت|يمت[ىه]|متى|كم\s+يوم|شكد\s+ياخذ|بعد\s+شكد)\s+'
+                    r'(?:راح\s+)?(?:يجي|يوصل(?:ني|نا)?|يصل|توصل(?:ني)?|تصل|ويوصل)'
+                    r'(?:\s+(?:ال)?(?:طلب|طلبي|طلبي[ةه]|الطلبي[ةه]|حجز|حجزي|توصيل))?'
+                    r'(?:\s*(?:عيني|حبيبتي|حياتي|بلا\s+زحم[ةه]|لطفا|شكرا|شكراً|🌸|🌹|🙏))*[؟?!.\s]*',
+                    clean,
+                )):
+            fresh_order = False
+            try:
+                ord_row = self.store.db.execute(
+                    'SELECT created_at FROM orders WHERE id=? AND store_id=?',
+                    (state['order_id'], store_id),
+                ).fetchone()
+                if ord_row and ord_row[0]:
+                    from datetime import datetime, timezone
+                    raw_ts = str(ord_row[0]).strip().replace('Z', '+00:00')
+                    dt = datetime.fromisoformat(raw_ts)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    age_sec = abs((datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds())
+                    fresh_order = age_sec <= 1800
+            except Exception:
+                fresh_order = False
+            if fresh_order and self.responses and (self.responses.policy_loader(store_id) or {}).get('delivery_time'):
+                outcome = dict(action='order_eta', state_version=self.store.snapshot(scope)['version'])
+                return dict(action='order_eta', reply=self.responses.prepare(scope, event['id'], outcome))
         if prior_order or ((tracking or delay_complaint or carrier_request) and looking_for_order and not sending_checkout
                            and not explicit_cancellation(text)):
             return self.handoff_service(scope,event['id'],'order_tracking')

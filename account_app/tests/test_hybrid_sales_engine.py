@@ -1968,6 +1968,138 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(res.get('alternatives_requested'))
         self.assertFalse(res.get('photo_pending'))
 
+    def test_dec08_post_booking_total_quotes_booked_order_not_focus_item(self):
+        """Reproduces ونعمة بالله (#1832): post-booking 'الحساب مع التوصيل ٢٥' must quote booked 25,000, not focus 15,000+5,000."""
+        import json
+        from unittest.mock import Mock
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS orders ("
+            "id INTEGER PRIMARY KEY, store_id TEXT, sender_id TEXT, status TEXT, "
+            "product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER, created_at TEXT)"
+        )
+        db.execute(
+            "INSERT INTO orders (id, store_id, sender_id, status, product_total, delivery_fee, total_amount, created_at) "
+            "VALUES (1832, 'baraah-kids', 'baraah-kids::zn-wanemah', 'new', 20000, 5000, 25000, datetime('now'))"
+        )
+        db.commit()
+
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P017', 'product_name': 'تراك اولي',
+             'stock': 'متوفر', 'status': 'active', 'price': '15000', 'colors': 'وردي', 'sizes': '1 إلى 6 سنوات'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000', 'offer': 'قطعتين 20000',
+             'colors': 'وردي، بنفسجي، ماروني', 'sizes': '2 إلى 8 سنوات'},
+        ]
+        writer_ctxs = []
+
+        def spy_writer(ctx):
+            writer_ctxs.append(ctx)
+            return [{'type': 'text', 'text': 'أي حياتي، مجموع القطعتين {{subtotal}} والتوصيل {{delivery_fee}}، المجموع الكلي {{total}} مع التوصيل 🌷'}]
+
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {},
+                               'answer': {'facts': [{'product_id': 'P017', 'field': 'price'}],
+                                          'question_field': None, 'goal': 'answer', 'catalog_photos': None}}),
+            writer=spy_writer,
+            policy_loader=lambda s: {'delivery_fee': {'ديالى': 5000}, 'delivery_time': '24 إلى 48 ساعة'},
+        )
+        entry.migrate()
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-wanemah')
+        store.append(scope, 'm0', kind='message', actor='customer', payload={'text': 'سلام', 'media_kind': 'text'})
+        st = store.snapshot(scope)['data']
+        st['focus_product_id'] = 'P017'
+        st['order_id'] = 1832
+        st['order_status'] = 'new'
+        st['cart'] = [
+            {'line_id': 'L1', 'product_id': 'P024', 'color': 'بنفسجي', 'size': '8 سنوات', 'size_system': 'legacy', 'quantity': 1},
+            {'line_id': 'L2', 'product_id': 'P024', 'color': 'ماروني', 'size': '8 سنوات', 'size_system': 'legacy', 'quantity': 1},
+        ]
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), scope.key))
+        db.commit()
+
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-wanemah', message_id='m1', text='الحساب مع التوصيل ٢٥')
+        self.assertEqual('continue', res['action'])
+        self.assertEqual(1, len(writer_ctxs))
+        self.assertEqual({'subtotal': 20000, 'delivery_fee': 5000, 'total': 25000}, writer_ctxs[0]['amounts'])
+        self.assertEqual(25000, writer_ctxs[0]['booked_order']['total'])
+        self.assertFalse(any(f.get('field') == 'price' for f in writer_ctxs[0]['facts']))
+
+    def test_dec08_immediate_post_booking_eta_answers_without_order_tracking_pause(self):
+        """Reproduces Maryam Omer (#1833): 'شوكت يوصل الطلب' right after booking answers ETA instead of pausing."""
+        import json
+        from unittest.mock import Mock
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS orders ("
+            "id INTEGER PRIMARY KEY, store_id TEXT, sender_id TEXT, status TEXT, created_at TEXT)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS human_reviews ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT, "
+            "message_text TEXT, reason TEXT, status TEXT, created_at TEXT)"
+        )
+        db.execute(
+            "INSERT INTO orders (id, store_id, sender_id, status, created_at) "
+            "VALUES (1833, 'default', 'default::cw-maryam', 'new', datetime('now'))"
+        )
+        db.execute(
+            "INSERT INTO orders (id, store_id, sender_id, status, created_at) "
+            "VALUES (1700, 'default', 'default::cw-old', 'new', datetime('now', '-2 days'))"
+        )
+        db.commit()
+
+        products = [
+            {'store_id': 'default', 'product_id': 'P1', 'product_name': 'روب نسائي فرو',
+             'stock': 'متوفر', 'status': 'active', 'price': '18000', 'colors': 'اسود', 'sizes': '44، 46، 48'},
+        ]
+        decide_mock = Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}})
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000, decide_mock,
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تدللين'}]),
+            policy_loader=lambda s: {'delivery_time': '24 إلى 48 ساعة'},
+        )
+
+        # 1. Freshly booked (<30 min): "شوكت يوصل الطلب" answers ETA directly & stays active
+        sc_fresh = Scope('default', 'chatwoot', 'acc1', 'default::cw-maryam')
+        store.append(sc_fresh, 'm0', kind='message', actor='customer', payload={'text': 'تمام', 'media_kind': 'text'})
+        st = store.snapshot(sc_fresh)['data']
+        st['order_id'] = 1833
+        st['order_status'] = 'new'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), sc_fresh.key))
+        db.commit()
+
+        res = entry.receive(store_id='default', channel='chatwoot', account_id='acc1',
+                            sender_id='default::cw-maryam', message_id='m1', text='شوكت يوصل الطلب')
+        self.assertEqual('order_eta', res['action'])
+        self.assertEqual('active', store.snapshot(sc_fresh)['data']['control_mode'])
+        outbox = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=?", (sc_fresh.key,)
+        ).fetchall()]
+        self.assertTrue(outbox and '24 إلى 48 ساعة' in outbox[-1]['text'], outbox)
+        decide_mock.assert_not_called()
+
+        # 2. Old order (2 days ago): "شوكت يوصل الطلب" MUST still escalate to order_tracking!
+        sc_old = Scope('default', 'chatwoot', 'acc1', 'default::cw-old')
+        store.append(sc_old, 'm0', kind='message', actor='customer', payload={'text': 'تمام', 'media_kind': 'text'})
+        st_old = store.snapshot(sc_old)['data']
+        st_old['order_id'] = 1700
+        st_old['order_status'] = 'new'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st_old), sc_old.key))
+        db.commit()
+
+        res_old = entry.receive(store_id='default', channel='chatwoot', account_id='acc1',
+                                sender_id='default::cw-old', message_id='m1', text='شوكت يوصل الطلب')
+        self.assertEqual('order_tracking', res_old.get('reason'))
+
 
 if __name__ == '__main__':
     unittest.main()
