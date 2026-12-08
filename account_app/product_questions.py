@@ -390,14 +390,35 @@ def save_answer(db, store, identity, answer, author, now, *, expected_revision=N
 
 def seed_owner_facts(db, products, now):
     confirmed = [
-        ('default', 'P009', 'دشداشة قديفة', 'fabric_feel', 'القماش قديفة ثقيل'),
-        ('baraah-kids', 'P016', 'تراك ولادي تطعيم', 'fabric_feel', 'قماش ثخين شتوي'),
-        ('baraah-kids', 'P016', 'تراك ولادي تطعيم', 'stretch', 'بيه ليكرا'),
+        ('default', 'P009', 'دشداشة قديفة', 'fabric_feel', 'القماش قديفة ثقيل', 'المالك — توجيهات 1 نوفمبر'),
+        ('baraah-kids', 'P016', 'تراك ولادي تطعيم', 'fabric_feel', 'قماش ثخين شتوي', 'المالك — توجيهات 1 نوفمبر'),
+        ('baraah-kids', 'P016', 'تراك ولادي تطعيم', 'stretch', 'بيه ليكرا', 'المالك — توجيهات 1 نوفمبر'),
+        # Verified by owner (Dec 7) & live Business Suite staff conversations (Dec 8, 306 chats / 51 orders)
+        ('baraah-kids', 'P027', 'كوت ولادي', 'fabric_feel', 'قماش جوخ تركي ثخين ودافي', 'المالك — 7 ديسمبر'),
+        ('baraah-kids', 'P027', 'كوت ولادي', 'stretch', 'غير مطاط', 'المالك — 7 ديسمبر'),
+        ('baraah-kids', 'P027', 'كوت ولادي', 'season', 'شتوي', 'المالك — 7 ديسمبر'),
+        ('baraah-kids', 'P014', 'طقم ولادي', 'composition', 'يتكون من قطعتين: البلوز والبنطرون', 'المالك — 7 ديسمبر'),
+        ('baraah-kids', 'P028', 'تراك ولادي بناتي', 'lining', 'مبطن قطن من الداخل', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P028', 'تراك ولادي بناتي', 'season', 'شتوي', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P028', 'تراك ولادي بناتي', 'fabric_feel', 'قطن شتائي تركي دافي وناعم ومريح جداً للطفل وما يسبب تحسس', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P028', 'تراك ولادي بناتي', 'cut', 'قالب راهي ومريح وعملي، والظهر سادة', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P024', 'تراك بناتي سحاب', 'season', 'شتوي', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P024', 'تراك بناتي سحاب', 'fabric_feel', 'قطن تركي شتائي دافي وناعم ومريح جداً للطفلة وما يسبب تحسس', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P024', 'تراك بناتي سحاب', 'cut', 'قالب راهي ومريح، والظهر سادة', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P030', 'تراك بناتي طباقات', 'lining', 'مبطن قطن', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P030', 'تراك بناتي طباقات', 'season', 'شتوي', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P030', 'تراك بناتي طباقات', 'fabric_feel', 'قطن تركي شتائي دافي وناعم ومريح للطفلة وما يسبب تحسس', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P030', 'تراك بناتي طباقات', 'cut', 'قالب راهي ومريح', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P029', 'قمصلة محير', 'season', 'شتوي ومطري (ووتر بروف)', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P029', 'قمصلة محير', 'fabric_feel', 'خامة خارجية ووتر بروف (مطرية) تركي درجة أولى، دافية ومبطنة فرو من الداخل وتحمي الطفل من البرد', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P029', 'قمصلة محير', 'cut', 'قالب عملي ومريح للحركة', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P025', 'تراك ولادي فرو', 'season', 'شتوي', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P025', 'تراك ولادي فرو', 'fabric_feel', 'قماش تركي دافي ومبطن فرو من الداخل ومريح للطفل', 'الموظف — أدوات الأعمال 8 ديسمبر'),
     ]
-    for store, pid, name, topic, answer in confirmed:
+    for store, pid, name, topic, answer, author in confirmed:
         if not any(p.get('store_id')==store and p.get('product_id')==pid and p.get('product_name')==name for p in products):
             continue
         question = 'معلومة أكدها المالك: ' + LABELS[topic]
         db.execute('''INSERT OR IGNORE INTO product_questions(store_id,product_id,product_name,topic,question,question_key,
                       answer,status,created_at,updated_at,answered_by) VALUES(?,?,?,?,?,?,?,'answered',?,?,?)''',
-                   (store,pid,name,topic,question,question_key(question),answer,now,now,'المالك — توجيهات 1 نوفمبر'))
+                   (store,pid,name,topic,question,question_key(question),answer,now,now,author))

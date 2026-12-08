@@ -60,6 +60,11 @@ def product_fact(product,field):
         if not value:
             match=re.search(r'(?:صناع[ةه]|منش[اأ]|بلد\s*الصنع)\s*[:：]?\s*[^.،\n]{2,55}',str(product.get('notes') or '')+'\n'+str(product.get('description') or ''))
             value=match[0] if match else None
+        if not value:
+            fab = customer_copy.fact(product.get('fabric'))
+            origin_m = re.search(r'(?:تركي[ةه]?|كوري[ةه]?|صيني[ةه]?|ايطالي[ةه]?|إيطالي[ةه]?|مصري[ةه]?|هندي[ةه]?)(?:\s+درج[ةه]\s+اول[ىي])?', fab)
+            if origin_m:
+                value = origin_m[0]
     else:value=sales_answers.field_fact(product,field)
     if not value and field in {'fabric_feel','season'}:
         recorded='\n'.join(customer_copy.fact(product.get(k)) for k in ('fabric','fit_notes','notes','description'))
@@ -162,16 +167,22 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5):
     category = _category(source) if source else query_type(text)
     wanted='صيف' if 'صيف' in clean else 'شتو' if 'شتو' in clean else None
     length=product_fact(source,'length') if 'الطول' in clean else None
-    matches=[]
-    for product in catalog.products.values():
-        if product['product_id']==focus or product.get('status','active')!='active' or stock_state(product)!='available':continue
-        if category and _category(product) != category:continue
-        if source.get('audience') and product.get('audience') not in (None, '', source['audience'], 'all', 'unisex'):continue
-        season=product_fact(product,'season')
-        if wanted and (not season or wanted not in season['value']):continue
-        candidate_length=product_fact(product,'length')
-        if length and (not candidate_length or candidate_length['value']!=length['value']):continue
-        matches.append({k:product.get(k) for k in ('product_id','reply_category','product_type_label','colors','sizes','price','offer')})
+    def _scan(strict_cat):
+        found = []
+        for product in catalog.products.values():
+            if product['product_id']==focus or product.get('status','active')!='active' or stock_state(product)!='available':continue
+            if strict_cat and category and _category(product) != category:continue
+            if not strict_cat and source.get('selection_mode') and product.get('selection_mode') != source.get('selection_mode'):continue
+            if source.get('audience') and product.get('audience') not in (None, '', source['audience'], 'all', 'unisex'):continue
+            season=product_fact(product,'season')
+            if wanted and (not season or wanted not in season['value']):continue
+            candidate_length=product_fact(product,'length')
+            if length and (not candidate_length or candidate_length['value']!=length['value']):continue
+            found.append({k:product.get(k) for k in ('product_id','reply_category','product_type_label','colors','sizes','price','offer')})
+        return found
+    matches = _scan(strict_cat=True)
+    if not matches and source.get('selection_mode') == 'age':
+        matches = _scan(strict_cat=False)
     return dict(matches=matches if limit is None else matches[:limit],searched=True,requested_season=wanted,same_length=bool(length))
 
 

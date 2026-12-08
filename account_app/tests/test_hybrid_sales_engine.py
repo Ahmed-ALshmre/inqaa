@@ -2100,6 +2100,73 @@ class HybridSalesEngineTests(unittest.TestCase):
                                 sender_id='default::cw-old', message_id='m1', text='شوكت يوصل الطلب')
         self.assertEqual('order_tracking', res_old.get('reason'))
 
+    def test_dec08_staff_learning_product_facts_origin_oos_and_playbook(self):
+        """Verify all Dec-8 Business Suite staff learnings (51 orders): seeded specs, origin, OOS kids pivot, and playbook."""
+        from account_app import product_questions, sales_answers
+        from account_app.sales_runtime import facts as runtime_facts
+
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        product_questions.init(db)
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P028', 'product_name': 'تراك ولادي بناتي',
+             'stock': 'متوفر', 'status': 'active', 'price': '10000', 'colors': 'رصاصي، فستقي',
+             'sizes': 'من 5 الى 13 سنة', 'fabric': 'القماش تركي', 'audience': 'boys', 'product_type': 'sets'},
+            {'store_id': 'baraah-kids', 'product_id': 'P029', 'product_name': 'قمصلة محير',
+             'stock': 'متوفر', 'status': 'active', 'price': '18000', 'colors': 'بيجي، وردي',
+             'sizes': 'من 5 الى 13 سنة', 'fabric': 'القماش تركي', 'lining': 'مبطن فرو',
+             'audience': 'girls', 'product_type': 'outerwear'},
+            {'store_id': 'baraah-kids', 'product_id': 'P030', 'product_name': 'تراك بناتي طباقات',
+             'stock': 'متوفر', 'status': 'active', 'price': '15000 او قطعتين ب 25000', 'colors': 'وردي، كريمي، أحمر',
+             'sizes': 'من 1 الى 6 سنة', 'fabric': 'تركي', 'lining': 'مبطن', 'audience': 'girls', 'product_type': 'sets'},
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'اسود',
+             'sizes': 'من 13 الى 17 سنة', 'fabric': 'جوخ تركي', 'lining': 'مبطن', 'audience': 'boys', 'product_type': 'tops'},
+            {'store_id': 'baraah-kids', 'product_id': 'P014', 'product_name': 'طقم ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '15000', 'colors': 'اسود، اخضر',
+             'sizes': 'من 1 الى 3 سنوات', 'fabric': 'القماش تركي (شتوي)', 'audience': 'boys', 'product_type': 'sets'},
+            {'store_id': 'baraah-kids', 'product_id': 'P022', 'product_name': 'تراك ولادي قياس خاص',
+             'stock': 'نفذ', 'status': 'active', 'price': '12000', 'colors': 'اسود',
+             'sizes': 'من 4 الى 12 سنوات', 'fabric': 'القماش تركي', 'audience': 'boys', 'product_type': 'tracksuits'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000 او قطعتين ب 20000', 'colors': 'وردي، بنفسجي، ماروني',
+             'sizes': 'من 2 الى 8 سنوات', 'fabric': 'القماش تركي', 'lining': 'مبطن فرو', 'audience': 'girls', 'product_type': 'tracksuits'},
+        ]
+        product_questions.seed_owner_facts(db, products, '2026-12-08T17:00:00+03:00')
+        enriched = product_questions.apply(db, 'baraah-kids', products)
+        cat = Catalog('baraah-kids', enriched)
+
+        # 1. All previously missing facts now resolve cleanly (zero false missing_fact pauses!)
+        self.assertIn('ووتر بروف', runtime_facts.resolve(cat, 'P029', 'fabric_feel', {})['value'])
+        self.assertIn('مطر', runtime_facts.resolve(cat, 'P029', 'season', {})['value'])
+        self.assertIn('مبطن قطن', runtime_facts.resolve(cat, 'P028', 'lining', {})['value'])
+        self.assertIn('سادة', runtime_facts.resolve(cat, 'P028', 'cut', {})['value'])
+        self.assertEqual('تركي', runtime_facts.resolve(cat, 'P030', 'origin', {})['value'])
+        self.assertEqual('غير مطاط', runtime_facts.resolve(cat, 'P027', 'stretch', {})['value'])
+        self.assertIn('البلوز', runtime_facts.resolve(cat, 'P014', 'composition', {})['value'])
+
+        # 2. New topic detection: waterproof, back design, winter 'شتائي'
+        self.assertIn('fabric_feel', sales_answers.topics('مطری هم ؟؟؟'))
+        self.assertIn('season', sales_answers.topics('شتائي'))
+        self.assertIn('cut', sales_answers.topics('اكو شي بالظهر'))
+
+        # 3. OOS kids item (P022 tracksuits, boys) pivots across family to boys sets (P028/P014), NEVER girls (P024)!
+        alts = runtime_facts.alternatives(cat, 'P022', 'متوفر؟', requested=True)
+        alt_ids = [m['product_id'] for m in alts['matches']]
+        self.assertIn('P028', alt_ids)
+        self.assertNotIn('P024', alt_ids)
+
+        # 4. Playbook detects today's winning staff situations
+        p028 = cat.get('P028')
+        pb_deliv = hybrid_playbook.build_playbook('عدكم هو وتوصيله 15؟', store_id='baraah-kids', product=p028, catalog_stock='available')
+        self.assertIn('objection_delivery_fee', pb_deliv['situations'])
+        pb_fit = hybrid_playbook.build_playbook('هو ضعيف بس طويل آخذ نفس العمر لو أكبر؟', store_id='baraah-kids', product=p028, catalog_stock='available')
+        self.assertIn('size_fit_reassurance', pb_fit['situations'])
+        pb_fab = hybrid_playbook.build_playbook('تراك خفيف لو مبطن وهل يسبب تحسس؟', store_id='baraah-kids', product=p028, catalog_stock='available')
+        self.assertIn('kids_fabric_safety_bridge', pb_fab['situations'])
+        pb_barg = hybrid_playbook.build_playbook('ايصير 22؟', store_id='baraah-kids', product=p028, catalog_stock='available')
+        self.assertIn('objection_bargaining', pb_barg['situations'])
+
 
 if __name__ == '__main__':
     unittest.main()
