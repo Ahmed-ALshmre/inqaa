@@ -57,8 +57,12 @@ def init_db(db):
         last_updated_at TEXT NOT NULL DEFAULT '',
         last_synced_at TEXT NOT NULL DEFAULT '',
         last_error TEXT NOT NULL DEFAULT '',
+        color_map_json TEXT NOT NULL DEFAULT '{}',
         PRIMARY KEY(store_id, product_id)
     )""")
+    cols = {row[1] for row in db.execute('PRAGMA table_info(warehouse_product_links)')}
+    if 'color_map_json' not in cols:
+        db.execute("ALTER TABLE warehouse_product_links ADD COLUMN color_map_json TEXT NOT NULL DEFAULT '{}'")
 
 
 def clear_cache():
@@ -382,6 +386,7 @@ def _link_dict(row):
             'last_synced_at': '',
             'last_synced_at_baghdad': '',
             'last_error': '',
+            'color_map': {},
         }
     raw_variants = []
     try:
@@ -390,6 +395,14 @@ def _link_dict(row):
             raw_variants = parsed
     except (TypeError, ValueError):
         raw_variants = []
+    color_map = {}
+    try:
+        raw_cmap = row['color_map_json'] if 'color_map_json' in row.keys() else '{}'
+        parsed_map = json.loads(raw_cmap or '{}')
+        if isinstance(parsed_map, dict):
+            color_map = {str(k).strip(): str(v).strip() for k, v in parsed_map.items() if str(k).strip() and str(v).strip()}
+    except (TypeError, ValueError):
+        color_map = {}
     return {
         'enabled': bool(row['enabled']),
         'warehouse_item_id': row['warehouse_item_id'] or '',
@@ -408,6 +421,7 @@ def _link_dict(row):
         'last_synced_at': row['last_synced_at'] or '',
         'last_synced_at_baghdad': _format_baghdad(row['last_synced_at']),
         'last_error': row['last_error'] or '',
+        'color_map': color_map,
     }
 
 
@@ -560,17 +574,30 @@ def save_link(db, store, product_id, data, *, sync_now=True):
         raise WarehouseSyncError('اختر صنفاً من المخزن أولاً قبل تفعيل الربط.')
 
     item_changed = item_id != existing['warehouse_item_id']
+    if 'color_map' in data:
+        raw_cm = data.get('color_map')
+        if not isinstance(raw_cm, dict):
+            raise WarehouseSyncError('تنسيق مطابقة الألوان غير صحيح.')
+        clean_cm = {
+            str(k).strip()[:80]: str(v).strip()[:80]
+            for k, v in raw_cm.items()
+            if str(k).strip() and str(v).strip()
+        }
+    else:
+        clean_cm = {} if item_changed else dict(existing.get('color_map') or {})
+    color_map_json = json.dumps(clean_cm, ensure_ascii=False)
     db.execute(
         """INSERT INTO warehouse_product_links (
                store_id, product_id, enabled, warehouse_item_id,
-               warehouse_item_name, warehouse_sku, remote_product_id
-           ) VALUES(?,?,?,?,?,?,?)
+               warehouse_item_name, warehouse_sku, remote_product_id, color_map_json
+           ) VALUES(?,?,?,?,?,?,?,?)
            ON CONFLICT(store_id, product_id) DO UPDATE SET
                enabled=excluded.enabled,
                warehouse_item_id=excluded.warehouse_item_id,
                warehouse_item_name=excluded.warehouse_item_name,
                warehouse_sku=excluded.warehouse_sku,
                remote_product_id=excluded.remote_product_id,
+               color_map_json=excluded.color_map_json,
                last_quantity=CASE WHEN ? THEN NULL ELSE last_quantity END,
                last_variants_json=CASE WHEN ? THEN '[]' ELSE last_variants_json END,
                last_is_low=CASE WHEN ? THEN 0 ELSE last_is_low END,
@@ -579,7 +606,7 @@ def save_link(db, store, product_id, data, *, sync_now=True):
                last_error=CASE WHEN ? THEN '' ELSE last_error END""",
         (
             store, product_id, 1 if enabled else 0, item_id,
-            item_name, sku, remote_product_id,
+            item_name, sku, remote_product_id, color_map_json,
             1 if item_changed else 0,
             1 if item_changed else 0,
             1 if item_changed else 0,
@@ -595,6 +622,130 @@ def save_link(db, store, product_id, data, *, sync_now=True):
         if config(db, public=True)['configured']:
             sync_result = sync_store(db, store, product_ids={product_id}, force=True)
     return get_link(db, store, product_id), sync_result
+
+
+_CLOSE_SHADE_PAIRS = {
+    frozenset(('أبيض', 'كريمي')),
+    frozenset(('أبيض', 'بيج')),
+    frozenset(('كريمي', 'بيج')),
+    frozenset(('خمري', 'ماروني')),
+    frozenset(('أحمر', 'ماروني')),
+    frozenset(('أحمر', 'خمري')),
+    frozenset(('أزرق', 'سماوي')),
+    frozenset(('أزرق', 'نيلي')),
+    frozenset(('أخضر', 'زيتي')),
+    frozenset(('أخضر', 'فستقي')),
+}
+
+
+def _product_card_colors(product):
+    """Extract ordered unique canonical colors declared on the local product card."""
+    if not product:
+        return []
+    try:
+        from . import product_variants as pv
+    except ImportError:
+        import product_variants as pv
+    found = []
+    for c in pv.colors(product.get('colors') or ''):
+        if c and c not in found:
+            found.append(c)
+    img_colors = product.get('image_colors') or {}
+    if isinstance(img_colors, dict):
+        for raw in img_colors.values():
+            c = variant_inventory.color_key(raw)
+            if c and c not in found:
+                found.append(c)
+    return found
+
+
+def resolve_warehouse_color_map(product, raw_variants, explicit_map=None):
+    """Map warehouse variant color names to local product card colors safely.
+
+    Returns (mapping_dict, sources_dict) where sources_dict[raw_color] is
+    'manual', 'exact', 'auto', or 'unmatched'.
+    """
+    try:
+        from . import product_variants as pv
+    except ImportError:
+        import product_variants as pv
+
+    explicit = {str(k).strip(): str(v).strip() for k, v in (explicit_map or {}).items() if str(k).strip() and str(v).strip()}
+    card_colors = _product_card_colors(product)
+    wh_colors = list(dict.fromkeys(
+        str(v.get('color') or '').strip()
+        for v in (raw_variants or [])
+        if isinstance(v, dict) and str(v.get('color') or '').strip()
+    ))
+
+    resolved = {}
+    sources = {}
+    used_card_colors = set()
+
+    # 1. Explicit owner overrides always win.
+    for raw in wh_colors:
+        if raw in explicit:
+            target = variant_inventory.color_key(explicit[raw]) or explicit[raw]
+            resolved[raw] = target
+            sources[raw] = 'manual'
+            if target in card_colors:
+                used_card_colors.add(target)
+
+    # 2. Exact canonical match against product card colors.
+    for raw in wh_colors:
+        if raw in resolved:
+            continue
+        ck = variant_inventory.color_key(raw)
+        if ck in card_colors:
+            resolved[raw] = ck
+            sources[raw] = 'exact'
+            used_card_colors.add(ck)
+
+    # 3. Safe deterministic reconciliation for remaining compound/synonym warehouse colors.
+    unmatched_wh = [raw for raw in wh_colors if raw not in resolved]
+    unmatched_card = [c for c in card_colors if c not in used_card_colors]
+
+    if unmatched_wh and unmatched_card:
+        # 3a. Direct token overlap inside compound color (e.g., "كريمي + احمر" -> unmatched "كريمي").
+        for raw in list(unmatched_wh):
+            tokens = [c for c in pv.colors(raw) if c in unmatched_card]
+            if len(tokens) == 1:
+                resolved[raw] = tokens[0]
+                sources[raw] = 'auto'
+                used_card_colors.add(tokens[0])
+                unmatched_wh.remove(raw)
+                unmatched_card.remove(tokens[0])
+
+    if unmatched_wh and unmatched_card:
+        # 3b. Close shade match (e.g., "احمر + ابيض" contains "أبيض" ~ unmatched "كريمي").
+        for raw in list(unmatched_wh):
+            raw_tokens = set(pv.colors(raw))
+            shade_hits = [
+                c for c in unmatched_card
+                if any(frozenset((tok, c)) in _CLOSE_SHADE_PAIRS for tok in raw_tokens)
+            ]
+            if len(shade_hits) == 1:
+                resolved[raw] = shade_hits[0]
+                sources[raw] = 'auto'
+                used_card_colors.add(shade_hits[0])
+                unmatched_wh.remove(raw)
+                unmatched_card.remove(shade_hits[0])
+
+    # 3c. Unambiguous 1-to-1 residual when at least one other color already matched verbatim.
+    if len(unmatched_wh) == 1 and len(unmatched_card) == 1 and len(used_card_colors) >= 1:
+        resolved[unmatched_wh[0]] = unmatched_card[0]
+        sources[unmatched_wh[0]] = 'auto'
+        used_card_colors.add(unmatched_card[0])
+        unmatched_wh.clear()
+        unmatched_card.clear()
+
+    # Fallback for any still-unmatched color: canonical color_key or raw string.
+    for raw in wh_colors:
+        if raw not in resolved:
+            resolved[raw] = variant_inventory.color_key(raw) or raw
+            sources[raw] = 'unmatched' if card_colors else 'exact'
+
+    return resolved, sources
 
 
 def _mapped_size_label(product, raw_size):
@@ -620,36 +771,54 @@ def _mapped_size_label(product, raw_size):
 
 
 def annotate_link_for_product(link, product):
-    """Attach mapped_size display hints to last_variants for the dashboard product card."""
+    """Attach mapped_size, mapped_color, and resolved_color_map hints for the dashboard product card."""
     if not link or not product:
         return link
     enriched = dict(link)
+    raw_variants = link.get('last_variants') or []
+    resolved_colors, color_sources = resolve_warehouse_color_map(
+        product, raw_variants, explicit_map=link.get('color_map'),
+    )
     variants_out = []
-    for v in link.get('last_variants') or []:
+    for v in raw_variants:
         if not isinstance(v, dict):
             continue
         item = dict(v)
-        mapped = _mapped_size_label(product, v.get('size'))
-        if mapped:
-            item['mapped_size'] = mapped
+        mapped_sz = _mapped_size_label(product, v.get('size'))
+        if mapped_sz:
+            item['mapped_size'] = mapped_sz
+        raw_c = str(v.get('color') or '').strip()
+        if raw_c and raw_c in resolved_colors:
+            item['mapped_color'] = resolved_colors[raw_c]
+            item['color_source'] = color_sources.get(raw_c, 'exact')
         variants_out.append(item)
     enriched['last_variants'] = variants_out
+    enriched['resolved_color_map'] = [
+        {
+            'warehouse_color': raw_c,
+            'mapped_color': resolved_colors[raw_c],
+            'source': color_sources.get(raw_c, 'exact'),
+        }
+        for raw_c in resolved_colors
+    ]
+    enriched['card_colors'] = _product_card_colors(product)
     return enriched
 
 
-def normalize_variants_for_product(product, raw_variants):
+def normalize_variants_for_product(product, raw_variants, *, explicit_color_map=None):
     """Map Menger warehouse variants onto variant_inventory (color, size, quantity) rows."""
     if not raw_variants:
         return []
+    resolved_colors, _ = resolve_warehouse_color_map(product, raw_variants, explicit_map=explicit_color_map)
     aggregated = defaultdict(int)
     for v in raw_variants:
         if not isinstance(v, dict):
             continue
         raw_color = str(v.get('color') or '').strip()
         raw_size = str(v.get('size') or '').strip()
-        color = variant_inventory.color_key(raw_color) if raw_color else ''
+        color = resolved_colors.get(raw_color, '') if raw_color else ''
         if raw_color and not color:
-            color = raw_color
+            color = variant_inventory.color_key(raw_color) or raw_color
         size = variant_inventory.size_key(product, raw_size, allow_explicit_clothing=True) if raw_size else ''
         if raw_size and not size:
             size = raw_size
@@ -680,7 +849,11 @@ def overlay_product(product, link):
 
     copy = dict(product)
     total_qty = _clamp_int(link.get('last_quantity'))
-    norm_variants = normalize_variants_for_product(copy, link.get('last_variants') or [])
+    norm_variants = normalize_variants_for_product(
+        copy,
+        link.get('last_variants') or [],
+        explicit_color_map=link.get('color_map'),
+    )
 
     if norm_variants:
         copy['variant_stock'] = norm_variants

@@ -347,6 +347,62 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertEqual(variant_inventory.choices(loaded_lm, size='L'), [])
         self.assertEqual(variant_inventory.sales_view(loaded_lm)['sizes'], 'XL، XXL')
 
+    def test_compound_warehouse_color_auto_reconciles_and_supports_manual_override(self):
+        # Exact live P021 ("بدلة احمر") scenario: warehouse calls cream "احمر + ابيض" while card has "احمر كريمي اسود"
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        p021 = {
+            'product_id': 'P021', 'store_id': 'baraah-kids', 'product_name': 'بدلة احمر',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'احمر كريمي اسود',
+            'sizes': 'من 1 الى 3 سنة', 'size_system': 'legacy',
+            'image_colors': {'https://img/1.jpg': 'كريمي', 'https://img/2.jpg': 'احمر', 'https://img/3.jpg': 'اسود'},
+        }
+        live_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-p021', 'name': 'بدلة ابيض', 'sku': 'PRD-000002', 'quantity': 32,
+                'variants': [
+                    {'id': 'v1', 'color': 'احمر', 'size': '80', 'quantity': 7},
+                    {'id': 'v2', 'color': 'احمر', 'size': '90', 'quantity': 1},
+                    {'id': 'v3', 'color': 'احمر', 'size': '100', 'quantity': 1},
+                    {'id': 'v4', 'color': 'احمر + ابيض', 'size': '80', 'quantity': 4},
+                    {'id': 'v5', 'color': 'احمر + ابيض', 'size': '90', 'quantity': 3},
+                    {'id': 'v6', 'color': 'احمر + ابيض', 'size': '100', 'quantity': 9},
+                    {'id': 'v7', 'color': 'اسود', 'size': '80', 'quantity': 4},
+                    {'id': 'v8', 'color': 'اسود', 'size': '90', 'quantity': 3},
+                    {'id': 'v9', 'color': 'اسود', 'size': '100', 'quantity': 0},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=live_payload):
+            link, _ = warehouse_sync.save_link(self.db, 'baraah-kids', 'P021', {
+                'enabled': True, 'warehouse_item_id': 'wh-p021', 'warehouse_item_name': 'بدلة ابيض',
+            })
+            loaded = variant_inventory.with_stock(self.db, 'baraah-kids', [p021])[0]
+
+        self.assertEqual(variant_inventory.choices(loaded, color='كريمي', size='سنة')[0]['quantity'], 4)
+        self.assertEqual(variant_inventory.choices(loaded, color='كريمي', size='3 سنوات')[0]['quantity'], 9)
+        self.assertEqual(variant_inventory.choices(loaded, color='أسود', size='3 سنوات'), [])
+        self.assertEqual(variant_inventory.sales_view(loaded)['colors'], 'أحمر، أسود، كريمي')
+        self.assertEqual(variant_inventory.sales_view(loaded)['stock_quantity'], 32)
+        annotated = warehouse_sync.annotate_link_for_product(link, p021)
+        by_wh = {r['warehouse_color']: r for r in annotated['resolved_color_map']}
+        self.assertEqual(by_wh['احمر + ابيض']['mapped_color'], 'كريمي')
+        self.assertEqual(by_wh['احمر + ابيض']['source'], 'auto')
+
+        # Manual override via color_map takes precedence over auto mapping
+        updated_link, _ = warehouse_sync.save_link(self.db, 'baraah-kids', 'P021', {
+            'color_map': {'احمر + ابيض': 'أحمر'},
+        }, sync_now=False)
+        overridden = warehouse_sync.overlay_product(p021, updated_link)
+        self.assertEqual(variant_inventory.choices(overridden, color='أحمر', size='سنة')[0]['quantity'], 11)
+        self.assertEqual(variant_inventory.choices(overridden, color='كريمي', size='سنة'), [])
+
 
 class WarehouseDashboardApiTests(unittest.TestCase):
     def setUp(self):

@@ -790,10 +790,14 @@ function renderWarehouseSync(product) {
     stats.push(`<span class="catalog-warehouse-stat ${link.enabled ? '' : 'low'}">${link.enabled ? 'الحالة: مفعّل بالرد الآلي' : 'الحالة: موقوف (يعمل باليدوي)'}</span>`);
     byId('warehouseSelectedStats').innerHTML = stats.join('');
     const variants = Array.isArray(link.last_variants) ? link.last_variants : [];
+    renderWarehouseColorMap(link);
     byId('warehouseSelectedVariants').innerHTML = variants.length
       ? variants.map(v => {
           const sizeText = v.size ? (v.mapped_size ? `${v.size} (${v.mapped_size})` : v.size) : '';
-          const label = [v.color, sizeText].filter(Boolean).join(' / ') || 'عام';
+          const colorText = v.mapped_color && v.mapped_color !== v.color
+            ? `${v.mapped_color} ← ${v.color}`
+            : (v.mapped_color || v.color || '');
+          const label = [colorText, sizeText].filter(Boolean).join(' / ') || 'عام';
           const out = Number(v.quantity || 0) <= 0;
           return `<span class="catalog-warehouse-chip ${out ? 'out' : ''}">${esc(label)}: ${esc(v.quantity ?? 0)}</span>`;
         }).join('')
@@ -815,6 +819,56 @@ function renderWarehouseSync(product) {
     }
   }
   if (warehouseBrowseItems.length) renderWarehouseItemsList();
+}
+
+function renderWarehouseColorMap(link) {
+  const box = byId('warehouseColorMapBox');
+  if (!box) return;
+  const rows = Array.isArray(link?.resolved_color_map) ? link.resolved_color_map : [];
+  const cardColors = Array.isArray(link?.card_colors) ? link.card_colors : [];
+  if (!rows.length || !cardColors.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  const title = document.createElement('div');
+  title.className = 'catalog-warehouse-colormap-title';
+  title.textContent = 'مطابقة ألوان المخزن مع ألوان البطاقة:';
+  box.append(title);
+  const manualMap = link.color_map || {};
+  for (const entry of rows) {
+    const row = document.createElement('div');
+    row.className = 'catalog-warehouse-colormap-row';
+    const wh = document.createElement('strong');
+    wh.textContent = entry.warehouse_color;
+    const arrow = document.createElement('span');
+    arrow.textContent = '←';
+    const select = document.createElement('select');
+    select.className = 'form-select form-select-sm';
+    select.setAttribute('aria-label', `مطابقة لون المخزن ${entry.warehouse_color}`);
+    select.add(new Option(`تلقائي (${entry.mapped_color})`, ''));
+    for (const c of cardColors) {
+      select.add(new Option(c, c));
+    }
+    select.value = manualMap[entry.warehouse_color] || '';
+    select.addEventListener('change', async () => {
+      const nextMap = {...(allProducts.find(p => p.product_id === currentProductId)?.warehouse_link?.color_map || {})};
+      if (select.value) nextMap[entry.warehouse_color] = select.value;
+      else delete nextMap[entry.warehouse_color];
+      await saveProductWarehouseLink(
+        {color_map: nextMap},
+        `تم تحديث مطابقة اللون «${entry.warehouse_color}».`
+      );
+    });
+    const tag = document.createElement('span');
+    const tagLabel = entry.source === 'manual' ? 'يدوي' : entry.source === 'auto' ? 'مطابقة ذكية' : entry.source === 'unmatched' ? 'غير مطابق' : 'مطابق';
+    tag.className = 'catalog-warehouse-colormap-tag' + (entry.source === 'unmatched' ? ' warn' : '');
+    tag.textContent = tagLabel;
+    row.append(wh, arrow, select, tag);
+    box.append(row);
+  }
 }
 
 function renderWarehouseItemsList() {
