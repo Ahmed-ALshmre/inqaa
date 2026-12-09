@@ -148,6 +148,17 @@ class CartService:
                                      and product_variants.SIZE_RE.fullmatch(line['size'])))):
                         line['size']=format(weight,'g')
                         line['size_source_kind']='weight'
+                if not line.get('color') and (line.get('size') or line.get('age_months') is not None
+                                              or line.get('weight_kg') is not None):
+                    if product.get('variant_stock'):
+                        from .. import variant_inventory
+                        avail_c = list(dict.fromkeys(
+                            r['color'] for r in variant_inventory.choices(product, size=line.get('size') or '') if r.get('color')
+                        ))
+                    else:
+                        avail_c = product_variants.colors(product.get('colors'))
+                    if len(avail_c) == 1:
+                        line['color'] = avail_c[0]
                 self.catalog.validate(line)
                 if old:
                     state['cart'][state['cart'].index(old)] = line

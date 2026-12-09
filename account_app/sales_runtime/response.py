@@ -57,6 +57,44 @@ class Responses:
         history = [dict(role='user', text=m.get('text')) for m in messages if m.get('actor') == 'customer']
         return owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
 
+    def _age_matched_photos(self, catalog, text, messages, *, exclude_id=None, limit=3):
+        """Find up to `limit` available catalog items with real photos matching the child's age & gender."""
+        if not self.product_photos:
+            return []
+        joined = '\n'.join([text or ''] + [m.get('text', '') for m in messages[-6:] if m.get('actor') == 'customer'])
+        age_years = product_variants.child_age(text)
+        if age_years is None:
+            for m in reversed(messages[-6:]):
+                if m.get('actor') == 'customer':
+                    age_years = product_variants.child_age(m.get('text', ''))
+                    if age_years is not None:
+                        break
+        if age_years is None:
+            return []
+        audience = catalog_profile.query_audience(text) or catalog_profile.query_audience(joined)
+        age_label = f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
+        picked = []
+        seen_urls = set()
+        for pid, prod in catalog.products.items():
+            if pid == exclude_id or prod.get('status', 'active') != 'active':
+                continue
+            if product_albums.stock_state(prod) != 'available':
+                continue
+            if prod.get('selection_mode') != 'age':
+                continue
+            if audience and not catalog_profile.compatible_audience(product_links._audience(prod), audience):
+                continue
+            if product_variants.order_choice_error(prod, 'size', age_label):
+                continue
+            photos = self.product_photos(prod, [])[:1]
+            if not photos or photos[0].get('url') in seen_urls:
+                continue
+            seen_urls.add(photos[0]['url'])
+            picked.append((prod, photos[0]))
+            if len(picked) >= limit:
+                break
+        return picked
+
     def prepare(self, scope, turn_id, outcome, *, retry_revision=None):
         mode = 'withdrawn' if outcome.get('withdrawn') else outcome['action']
         booking_eta = None
@@ -252,6 +290,22 @@ class Responses:
         focus=state.get('focus_product_id')
         if not focus and len({r['product_id'] for r in lines})==1:focus=lines[0]['product_id']
         product = catalog.get(focus) if focus else None
+        # Contact-image phone rescue (7ade3e57): if address is saved and customer sent an image
+        # during checkout but phone is still missing, ask for phone in text directly instead of
+        # congratulating them without booking!
+        if (messages and messages[-1].get('media_kind') == 'image'
+                and state.get('purchase_event') and not state.get('order_id')
+                and state['contact'].get('address') and not state['contact'].get('phone')):
+            g_phone = self._customer_gender(scope, current, messages)
+            ask_phone = (
+                'بس اكتبلي رقم الموبايل كتابةً أخي لأن ما يظهر واضح بالصورة حتى أثبتلك الطلب مباشرةً 🌷'
+                if g_phone == 'male'
+                else 'بس اكتبيلي رقم الموبايل كتابةً عيوني لأن ما يظهر واضح بالصورة حتى أثبتلج الطلب مباشرةً 🌷'
+            )
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                type='text', text=ask_phone, purpose='checkout_contacts',
+                question_field='contact.phone', question_key='contact.phone', question_stage='contact',
+            )])
         photo_text, other_text = split_color_photo_request(current)
         photo_prefix = []
         if self.product_photos and product and photo_text and other_text:
@@ -403,6 +457,31 @@ class Responses:
         if photo_choice and photo_choice['product_id'] != focus:
             photo_choice = None
         product_unresolved = not focus and not lines
+        # Instant visual selling on Turn-1 no-ad age inquiry (e.g. "شلون السعر عمر خمس سنوات"):
+        # send up to 3 matching in-stock photos + prices directly instead of asking "دز صورة"!
+        if (product_unresolved and scope.store == 'baraah-kids' and self.product_photos
+                and not photo_prefix and not market['matches'] and not state.get('order_id')
+                and product_variants.child_age(current) is not None):
+            age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
+            if age_hits:
+                g_vis = self._customer_gender(scope, current, messages)
+                summary_bits = []
+                for prod_h, _ in age_hits:
+                    nm = customer_copy.fact(prod_h.get('product_name') or '')
+                    try:
+                        _, pr, _ = pricing.terms(prod_h)
+                        summary_bits.append(f'{nm} ({customer_copy.chat_amount(pr)})')
+                    except Exception:
+                        summary_bits.append(nm)
+                lead = 'تدلل أخي، هاي الموديلات المتوفرة لهالعمر:' if g_vis == 'male' else 'تدللين حياتي، هاي الموديلات المتوفرة لهالعمر:'
+                tail = 'يا موديل عجبك منهم حتى نثبته إلك؟' if g_vis == 'male' else 'يا موديل عجبج منهم حتى نثبته إلج؟'
+                caption = f'{lead} ' + '، '.join(summary_bits) + f' 🌷 {tail}'
+                parts_vis = [ph for _, ph in age_hits] + [dict(
+                    type='text', text=caption, question_field='product', question_key='product',
+                    question_stage='visual-age-browse',
+                    offered_match_ids=[p['product_id'] for p, _ in age_hits],
+                )]
+                return self.save(scope, key, reply_key, turn_id, snap['version'], parts_vis[:5])
         asking_other_colors = bool(
             re.search(r'(?:غير|ثان[يى]|اخر|أخر|بعد)\s*(?:ال)?لون|(?:اكو|عندكم|عدكم)\s+غير\s+(?:ال)?لون', checkout.normalized(current))
             and not re.search(r'صور[هة]?|دز[يى]|ارسل[يى]|اشوف|ورين[يى]|شوفين[يى]', checkout.normalized(current))
@@ -751,6 +830,26 @@ class Responses:
                 self.product_photos(catalog.get(match['product_id']), []) for match in recommendations['matches'])
             question = 'alternatives.photos' if can_send else None
             stage = 'stock-alternatives'
+        if (scope.store == 'baraah-kids' and stage in {'fit-alternatives', 'stock-alternatives'}
+                and question == 'alternatives.photos' and self.product_photos and not photo_prefix
+                and recommendations and recommendations.get('matches')):
+            # Instant visual photo-dump on OOS / age-mismatch (beats waiting an extra turn!).
+            alt_imgs = []
+            seen_alt = set()
+            for m_alt in recommendations['matches']:
+                p_alt = catalog.products.get(m_alt.get('product_id'))
+                if not p_alt:
+                    continue
+                for ph in self.product_photos(p_alt, [])[:1]:
+                    if ph.get('url') and ph['url'] not in seen_alt:
+                        seen_alt.add(ph['url'])
+                        alt_imgs.append(ph)
+                        break
+                if len(alt_imgs) >= 3:
+                    break
+            if alt_imgs:
+                photo_prefix = alt_imgs
+                question = 'product'
         if only_same_day_question(current):
             question = None
         if inventory_feedback:
@@ -1350,6 +1449,22 @@ class Responses:
                     None, current, requested=True, history=messages[:-1])
                 if market['matches']:
                     return self.catalog_offer_parts(catalog, self.store.snapshot(scope)['data'], market)
+            # Batch 3 rescue (rev#16542 "عمر سنتين"): when an image is unresolved but customer
+            # states a child's age in baraah-kids, keep the sale alive with matching catalog photos!
+            if scope.store == 'baraah-kids' and product_variants.child_age(current) is not None:
+                age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
+                if age_hits:
+                    g_res = self._customer_gender(scope, current, messages)
+                    caption = (
+                        'وصلت صورتك أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصده أو يعجبك؟'
+                        if g_res == 'male'
+                        else 'وصلت صورتج عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصدينه أو يعجبج؟'
+                    )
+                    return [ph for _, ph in age_hits] + [dict(
+                        type='text', text=caption, question_field='product', question_key='product',
+                        question_stage='photo-age-rescue',
+                        offered_match_ids=[p['product_id'] for p, _ in age_hits],
+                    )]
         if not product_id and 'price' in requested and sales_playbook.requested_quantity(current):
             fees = policy.get('delivery_fee') or {}
             province = destination(current) or contact.get('province')

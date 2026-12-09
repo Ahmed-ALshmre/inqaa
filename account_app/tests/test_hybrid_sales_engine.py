@@ -179,7 +179,9 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(result['action'], 'queued')
         pb = writer.contexts[0]['hybrid_sales_playbook']
         self.assertIn('oos_or_size_pivot', pb['situations'])
-        self.assertEqual(writer.contexts[0]['next_step']['field'], 'alternatives.photos')
+        # Sales Beast 30%: baraah-kids OOS immediately attaches available alternative photos!
+        self.assertTrue(writer.contexts[0]['action_results']['photos_attached'])
+        self.assertEqual(writer.contexts[0]['next_step']['field'], 'product')
 
     def test_3_multi_piece_upsell_on_single_price_inquiry(self):
         """Single-piece price inquiry exposes 2-piece bundle offer + upsell_multi_piece playbook."""
@@ -1620,8 +1622,10 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(hybrid_playbook.is_inspection_risk_question('اذا ما صارو ندفع التوصيل'))
         for sit in ('size_fit_reassurance', 'objection_inspection_risk', 'photo_match_trust'):
             ex = hybrid_playbook.SITUATION_PLAYBOOK[sit]['example']
-            self.assertNotIn('ترجع', ex)
+            self.assertIn('الفحص المباشر', ex)
             self.assertNotIn('استبدال', ex)
+            self.assertNotIn('تبديل', ex)
+            self.assertNotIn('استرجاع', ex)
 
     def test_dec07_last_10h_staff_gap_fixes(self):
         """Regression tests for the exact last-10h stops: 'أي شوفيلي' under pending_photo & Iraqi delay complaints."""
@@ -2278,6 +2282,139 @@ class HybridSalesEngineTests(unittest.TestCase):
             self.assertEqual(402, r2.status_code)
             self.assertEqual(1, mocked_post.call_count)  # 2nd call short-circuited cleanly!
         ai_transport.reset_billing_cooldown()
+
+    def test_dec09_sales_beast_30pct_engine_all_pillars(self):
+        """Verify all Sales Beast 30% upgrades: outerwear mapping, Option A inspection, single-color auto-select,
+        Turn-1 visual age selling, contact-image phone rescue, unresolved-photo age rescue, and 15m baraah followups.
+        """
+        import json
+        from datetime import datetime, timedelta
+        from unittest.mock import Mock
+        from account_app import catalog_profile, conversion_growth
+        from account_app.sales_runtime import copy_guard
+        from account_app.sales_runtime.cart import CartService
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        # 1. 'قمصلة' / 'قماصل' maps to 'outerwear' so P029 is always found!
+        self.assertEqual('outerwear', catalog_profile.query_type('سعر قمصله'))
+        self.assertEqual('outerwear', catalog_profile.query_type('اريد قمصله متوفره حالياً'))
+
+        # 2. Option A: official pre-payment door-inspection sentence PASSES; post-delivery exchange STILL BLOCKED!
+        copy_guard.validate_copy(
+            [{'type': 'text', 'text': 'حبيبتي تفحصين القطعة بحضور المندوب قبل الدفع، وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع 🌸'}],
+            None, {'order_saved': False},
+        )
+        with self.assertRaisesRegex(ValueError, 'reply.exchange_return'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'حبيبتي أكو استبدال خلال يومين إذا ما رهمت.'}],
+                None, {'order_saved': False},
+            )
+
+        # 3. Single-color auto-selection skips wasted color turn!
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P027', 'product_name': 'كوت ولادي',
+             'stock': 'متوفر', 'status': 'active', 'price': '27000', 'colors': 'أسود',
+             'sizes': 'من 13 الى 17 سنة', 'audience': 'boys', 'product_type': 'tops',
+             'image_url': 'https://cdn.test/p027.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000', 'colors': 'وردي، ماروني',
+             'sizes': 'من 2 الى 8 سنوات', 'audience': 'girls', 'product_type': 'tracksuits',
+             'image_url': 'https://cdn.test/p024.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P029', 'product_name': 'قمصلة محير',
+             'stock': 'متوفر', 'status': 'active', 'price': '18000', 'colors': 'بيجي، وردي',
+             'sizes': 'من 5 الى 13 سنة', 'audience': 'girls', 'product_type': 'outerwear',
+             'image_url': 'https://cdn.test/p029.jpg'},
+        ]
+        cat = Catalog('baraah-kids', products)
+        sc_color = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-single-color')
+        ev = store.append(sc_color, 'm1', kind='message', actor='customer', payload={'text': 'عمر 15 سنة', 'media_kind': 'text'})
+        cart_svc = CartService(store, cat)
+        cart_svc.change(sc_color, 'c1', store.snapshot(sc_color)['version'], ev['id'],
+                        line_id='L1', values={'product_id': 'P027', 'size': '15 سنة'})
+        saved_line = store.snapshot(sc_color)['data']['cart'][0]
+        self.assertEqual('أسود', saved_line['color'])
+
+        # 4. Turn-1 no-ad age inquiry ("شلون السعر عمر خمس سنوات") immediately sends matching photos + prices!
+        photos_fn = lambda prod, cols, include_unavailable=False: (
+            [{'type': 'image', 'product_id': prod['product_id'], 'url': prod['image_url']}]
+            if prod.get('image_url') else []
+        )
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}}),
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تدللين'}]),
+            product_photos=photos_fn,
+        )
+        sc_vis = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-t1-age5')
+        res_vis = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                                sender_id='baraah-kids::zn-t1-age5', message_id='m1',
+                                text='السلام عليكم شلون السعر عمر 5 سنوات')
+        self.assertEqual('continue', res_vis['action'])
+        sent_vis = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id ASC", (sc_vis.key,)
+        ).fetchall()]
+        vis_urls = [p['url'] for p in sent_vis if p.get('type') == 'image']
+        self.assertIn('https://cdn.test/p024.jpg', vis_urls)
+        self.assertIn('https://cdn.test/p029.jpg', vis_urls)
+
+        # 5. Contact-image phone rescue (7ade3e57): asks for phone in text when image lacks readable digits
+        sc_ph = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-phone-img')
+        store.append(sc_ph, 'm1', kind='message', actor='customer', payload={'text': 'العنوان اليوسفية', 'media_kind': 'text'})
+        st_ph = store.snapshot(sc_ph)['data']
+        st_ph['focus_product_id'] = 'P024'
+        st_ph['purchase_event'] = 1
+        st_ph['contact'] = {'address': 'بغداد اليوسفية', 'province': 'بغداد'}
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st_ph), sc_ph.key))
+        db.commit()
+        entry_img = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}}),
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تم'}]),
+            media=lambda sc, kind, ref, prods: {'status': 'contact_image'},
+            product_photos=photos_fn,
+        )
+        entry_img.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                          sender_id='baraah-kids::zn-phone-img', message_id='m2',
+                          text='', media_kind='image', media_ref='img-phone-1')
+        sent_ph = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id ASC", (sc_ph.key,)
+        ).fetchall()]
+        self.assertTrue(sent_ph and 'رقم الموبايل كتابة' in sent_ph[-1]['text'], sent_ph)
+
+        # 6. Batch 3 unresolved-photo age rescue (rev#16542 "عمر سنتين") sends matching age-2 photos!
+        sc_res = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-photo-age2')
+        store.append(sc_res, 'm1', kind='message', actor='customer', payload={'text': '', 'media_kind': 'image'})
+        st_res = store.snapshot(sc_res)['data']
+        st_res['pending_questions'] = [{'kind': 'photo', 'event_id': 'm1', 'status': 'pending'}]
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st_res), sc_res.key))
+        db.commit()
+        entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                      sender_id='baraah-kids::zn-photo-age2', message_id='m2', text='عمر سنتين')
+        sent_res = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id ASC", (sc_res.key,)
+        ).fetchall()]
+        self.assertIn('https://cdn.test/p024.jpg', [p['url'] for p in sent_res if p.get('type') == 'image'])
+
+        # 7. Batch 2 baraah-kids fast follow-up timing (15m checkout / 30m selection / 45m general + peak night hours)
+        fdb = sqlite3.connect(':memory:')
+        fdb.row_factory = sqlite3.Row
+        fdb.executescript('''
+            CREATE TABLE customers (sender_id TEXT PRIMARY KEY, phone TEXT, address TEXT, lead_stage TEXT);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, direction TEXT,
+                                   message_type TEXT, text TEXT, image_url TEXT, created_at TEXT);
+        ''')
+        now_night = datetime.fromisoformat('2026-12-09T23:00:00+03:00')
+        sid_b = 'baraah-kids::zn-fast-fup'
+        fdb.execute("INSERT INTO customers VALUES (?, NULL, NULL, 'warm')", (sid_b,))
+        fdb.execute("INSERT INTO messages (sender_id,direction,message_type,text,image_url,created_at) VALUES (?,'incoming','text','ثبتي عمر 5',NULL,?)",
+                    (sid_b, (now_night - timedelta(minutes=2)).isoformat()))
+        fdb.execute("INSERT INTO messages (sender_id,direction,message_type,text,image_url,created_at) VALUES (?,'outgoing','text','رقم وعنوان؟',NULL,?)",
+                    (sid_b, (now_night - timedelta(minutes=1)).isoformat()))
+        plan_b = conversion_growth.followup_plan(fdb, sid_b, now_night.isoformat(), {'adaptive_timing': True})
+        self.assertEqual(15, plan_b['delay_minutes'])
+        self.assertEqual(23, datetime.fromisoformat(plan_b['scheduled_at']).hour)  # active during peak night!
 
 
 if __name__ == '__main__':

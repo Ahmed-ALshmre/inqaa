@@ -64,14 +64,23 @@ def followup_plan(db, sender_id, now, settings, delay_minutes=None):
         reason, delay = 'custom_delay', max(1, int(delay_minutes))
     elif settings.get('adaptive_timing', True):
         customer = db.execute('SELECT phone,address,lead_stage FROM customers WHERE sender_id=?', (sender_id,)).fetchone()
+        is_baraah = str(sender_id or '').startswith('baraah-kids::')
         if re.search(r'ثبت|احجز|أحجز|اطلب|أطلب', text) or (customer and customer['phone'] and customer['address']):
-            reason, delay = 'checkout', settings.get('checkout_delay_minutes', 60)
+            default_checkout = 15 if is_baraah else 60
+            reason, delay = 'checkout', min(default_checkout, settings.get('checkout_delay_minutes', default_checkout)) if is_baraah else settings.get('checkout_delay_minutes', 60)
         elif re.search(r'قياس|مقاس|لون|عمر|وزن', text) or any(row['message_type'] == 'image' or row['image_url'] for row in turn):
-            reason, delay = 'selection', settings.get('selection_delay_minutes', 120)
+            default_sel = 30 if is_baraah else 120
+            reason, delay = 'selection', min(default_sel, settings.get('selection_delay_minutes', default_sel)) if is_baraah else settings.get('selection_delay_minutes', 120)
         else:
-            delay = settings.get('general_delay_minutes', 240)
+            default_gen = 45 if is_baraah else 240
+            delay = min(default_gen, settings.get('general_delay_minutes', default_gen)) if is_baraah else settings.get('general_delay_minutes', 240)
     due = max(current, base + timedelta(minutes=max(1, delay)))
-    due = during_contact_hours(due, settings.get('contact_start_hour', 9), settings.get('contact_end_hour', 21))
+    start_h = settings.get('contact_start_hour', 9)
+    end_h = settings.get('contact_end_hour', 21)
+    if str(sender_id or '').startswith('baraah-kids::') and start_h == 9 and end_h == 21:
+        # Peak Iraqi family shopping runs late into the night (08:00 -> 01:00 Baghdad).
+        start_h, end_h = 8, 1
+    due = during_contact_hours(due, start_h, end_h)
     deadline = received + timedelta(hours=23)
     if due >= deadline:
         return None

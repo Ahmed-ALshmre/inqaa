@@ -150,4 +150,19 @@ def validate_copy(parts,question,action_results=None):
             r'|(?:موضوع|بخصوص)\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع)'
             r'|(?:يرجع|ترجع|ترد|يرد)\s+(?:مع|ويا|وياه|لل?مندوب|بدون\s*(?:ما\s*)?دفع|مجان)',
             text) and not re.search(r'(?:ماكو|ما\s*عدنا|لا\s*يوجد|بدون|ممنوع)\s+(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)', text):
-        raise ValueError('reply.exchange_return: never promise exchange or return; route to human review')
+        # Owner-approved Option A (Dec 9): allow the official pre-payment door-inspection sentence
+        # ONLY when tied explicitly to inspecting before payment with the courier and with ZERO
+        # post-delivery exchange/return promise.
+        has_forbidden_exchange = bool(re.search(
+            r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
+            r'|(?<!\w)(?:نبدل(?:لج|لچ|لك|ه|ها|هن)?|نستبدل(?:لج|لچ|لك|ه|ها|هن)?|نرجع(?:لج|لچ|لك|ه|ها|هن)?)(?!\w)',
+            text,
+        ))
+        official_door_inspection = bool(
+            not has_forbidden_exchange
+            and re.search(r'فحص|تفحص|افحص', text)
+            and re.search(r'قبل\s*(?:ال)?دفع|قبل\s*(?:ما|لا)\s*تدفع|بحضور\s*(?:ال)?مندوب|كدام\s*(?:ال)?مندوب|قدام\s*(?:ال)?مندوب', text)
+            and re.search(r'(?:لم\s*يطابق|لم\s*تطابق|ما\s*(?:طابق|يطابق|تطابق|رهم|ناسب))\s*.{0,24}(?:يرجع|ترجع)\s+(?:مع|ويا)\s+(?:ال)?مندوب\s+بدون\s*دفع', text)
+        )
+        if not official_door_inspection:
+            raise ValueError('reply.exchange_return: never promise exchange or return; route to human review')
