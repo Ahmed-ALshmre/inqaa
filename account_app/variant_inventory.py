@@ -18,6 +18,26 @@ FREE_SIZE = 'فري سايز'
 WEIGHT_STOCK = 'حسب الوزن'
 STOPPED = re.compile(r'نفذ|نافذ|نافد|خلص|غير متوفر|مو متوفر|not available|\bout\b', re.I)
 
+# Standard Chinese kids height codes (cm) used in Menger warehouse -> canonical age months.
+CHINESE_KIDS_SIZE_MONTHS = {
+    66: 6,
+    70: 6,
+    73: 9,
+    80: 12,
+    90: 24,
+    100: 36,
+    110: 48,
+    120: 60,
+    130: 72,
+    140: 84,
+    150: 96,
+    160: 108,
+    170: 120,
+}
+_SIZE_PREFIX_RE = re.compile(r'^(?:(?:ال)?(?:قياس|مقاس|سايز)|size|eu)\s*[:\-]?\s*', re.I)
+_KIDS_CM_RE = re.compile(r'^(\d{2,3})\s*(?:سم|سانتي|سنتيمتر|cm)?$', re.I)
+_EXPLICIT_EU_SIZE_RE = re.compile(r'^(3[2-9]|[45]\d|6[0-4])$')
+
 
 class StockError(ValueError):
     def __init__(self, product_id, rows, key=None, quantity=0):
@@ -124,23 +144,67 @@ def color_key(value):
     return variants.single_color(value) or variants.normalized(value).strip()
 
 
-def size_key(product, value='', age_months=None):
+def _clean_size_token(value):
+    text = str(value or '').strip()
+    text = _SIZE_PREFIX_RE.sub('', text)
+    text = variants.normalize_size_words(text)
+    text = re.sub(r'(?<!\w)(?:ال)?(?:سمول|small)(?!\w)', 'S', text, flags=re.I)
+    text = re.sub(r'(?<!\w)(?:ال)?(?:ميديوم|ميديم|medium)(?!\w)', 'M', text, flags=re.I)
+    return variants.normalized(text).strip()
+
+
+def chinese_kids_months(value):
+    clean = _clean_size_token(value)
+    match = _KIDS_CM_RE.fullmatch(clean)
+    if not match:
+        return None
+    return CHINESE_KIDS_SIZE_MONTHS.get(int(match[1]))
+
+
+def explicit_clothing_size(value):
+    clean = _clean_size_token(value)
+    if not clean:
+        return ''
+    if variants.FREE_SIZE_RE.fullmatch(clean):
+        return FREE_SIZE
+    upper = clean.upper()
+    if variants.SIZE_RE.fullmatch(upper) or _EXPLICIT_EU_SIZE_RE.fullmatch(upper):
+        return upper
+    return ''
+
+
+def _has_explicit_clothing_stock(product):
+    return any(
+        row.get('size') and row['size'] not in (WEIGHT_STOCK, '') and not str(row['size']).endswith(' شهر')
+        for row in (product.get('variant_stock') or [])
+    )
+
+
+def size_key(product, value='', age_months=None, *, allow_explicit_clothing=False):
     mode = product.get('size_system')
     if mode == 'none':
         return ''
     data = variants.size_data(product.get('sizes'))
+    is_age_product = bool(mode == 'age' or (data['years'] and not data['known']))
+    clean = _clean_size_token(value)
+    if variants.FREE_SIZE_RE.fullmatch(clean):
+        return FREE_SIZE
+    if not is_age_product:
+        explicit = explicit_clothing_size(clean)
+        if explicit and (allow_explicit_clothing or _has_explicit_clothing_stock(product)):
+            return explicit
     if variants.is_free_size_product(product) and not data['known']:
         return FREE_SIZE
     if mode == 'weight' or (mode in (None, '', 'legacy') and variants.weight_only_ranges(product)):
         return WEIGHT_STOCK
-    clean = variants.normalized(variants.normalize_size_words(value)).strip()
-    if variants.FREE_SIZE_RE.fullmatch(clean):
-        return FREE_SIZE
-    if mode == 'age' or data['years'] and not data['known']:
+    if is_age_product:
         if age_months is None:
             months = re.fullmatch(r'(\d{1,3})\s*(?:اشهر|شهر|شهور)', clean)
             if months:
                 return f'{int(months[1])} شهر'
+            cm_months = chinese_kids_months(clean)
+            if cm_months is not None:
+                return f'{cm_months} شهر'
             age = variants.child_age(clean)
             if age is None:
                 age = variants.year_size(clean)
@@ -348,7 +412,9 @@ def sales_view(product):
         result['stock'] = 'متوفر'
     if not available:
         result['stock'] = 'نفذ'
-    if sizes and WEIGHT_STOCK not in sizes and not (
-            FREE_SIZE in sizes and variants.is_free_size_product(product)) and product.get('size_system') != 'age':
+    if (sizes and WEIGHT_STOCK not in sizes
+            and not (FREE_SIZE in sizes and variants.is_free_size_product(product))
+            and product.get('size_system') != 'age'
+            and not all(str(s).endswith(' شهر') for s in sizes)):
         result['sizes'] = '، '.join(sizes)
     return result

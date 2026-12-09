@@ -597,6 +597,46 @@ def save_link(db, store, product_id, data, *, sync_now=True):
     return get_link(db, store, product_id), sync_result
 
 
+def _mapped_size_label(product, raw_size):
+    """Human-friendly Arabic label shown on the product card for Chinese kids codes (e.g. 80 -> سنة)."""
+    raw = str(raw_size or '').strip()
+    if not raw or not product:
+        return ''
+    size = variant_inventory.size_key(product, raw, allow_explicit_clothing=True)
+    if size.endswith(' شهر'):
+        try:
+            months = int(size.split()[0])
+        except ValueError:
+            return ''
+        try:
+            from . import product_variants as pv
+        except ImportError:
+            import product_variants as pv
+        label = pv.age_text(months / 12)
+        return label if label and label != raw else ''
+    if size and size != raw and size != raw.upper():
+        return size
+    return ''
+
+
+def annotate_link_for_product(link, product):
+    """Attach mapped_size display hints to last_variants for the dashboard product card."""
+    if not link or not product:
+        return link
+    enriched = dict(link)
+    variants_out = []
+    for v in link.get('last_variants') or []:
+        if not isinstance(v, dict):
+            continue
+        item = dict(v)
+        mapped = _mapped_size_label(product, v.get('size'))
+        if mapped:
+            item['mapped_size'] = mapped
+        variants_out.append(item)
+    enriched['last_variants'] = variants_out
+    return enriched
+
+
 def normalize_variants_for_product(product, raw_variants):
     """Map Menger warehouse variants onto variant_inventory (color, size, quantity) rows."""
     if not raw_variants:
@@ -610,7 +650,7 @@ def normalize_variants_for_product(product, raw_variants):
         color = variant_inventory.color_key(raw_color) if raw_color else ''
         if raw_color and not color:
             color = raw_color
-        size = variant_inventory.size_key(product, raw_size) if raw_size else ''
+        size = variant_inventory.size_key(product, raw_size, allow_explicit_clothing=True) if raw_size else ''
         if raw_size and not size:
             size = raw_size
         qty = _clamp_int(v.get('quantity'))

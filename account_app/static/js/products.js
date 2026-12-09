@@ -792,7 +792,8 @@ function renderWarehouseSync(product) {
     const variants = Array.isArray(link.last_variants) ? link.last_variants : [];
     byId('warehouseSelectedVariants').innerHTML = variants.length
       ? variants.map(v => {
-          const label = [v.color, v.size].filter(Boolean).join(' / ') || 'عام';
+          const sizeText = v.size ? (v.mapped_size ? `${v.size} (${v.mapped_size})` : v.size) : '';
+          const label = [v.color, sizeText].filter(Boolean).join(' / ') || 'عام';
           const out = Number(v.quantity || 0) <= 0;
           return `<span class="catalog-warehouse-chip ${out ? 'out' : ''}">${esc(label)}: ${esc(v.quantity ?? 0)}</span>`;
         }).join('')

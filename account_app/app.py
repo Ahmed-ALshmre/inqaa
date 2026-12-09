@@ -17088,7 +17088,7 @@ def api_manage_products():
             variant_stock=rows,
             variant_stock_mode=mode,
             variant_stock_revision=variant_inventory.revision(rows, mode),
-            warehouse_link=wlink,
+            warehouse_link=warehouse_sync.annotate_link_for_product(wlink, product),
         )
         effective_for_state = dict(payload, variant_stock=rows if mode == variant_inventory.DETAILED else [])
         if wlink.get('enabled') and wlink.get('warehouse_item_id'):
@@ -17130,7 +17130,7 @@ def api_product_warehouse(product_id):
         return jsonify(error=str(exc), code=exc.code), (exc.status_code or 400)
     return jsonify(
         ok=True,
-        warehouse_link=link,
+        warehouse_link=warehouse_sync.annotate_link_for_product(link, product),
         sync=sync_result,
         stock_state=_product_stock_state_with_warehouse(db, store, product, link),
     )
@@ -17153,7 +17153,7 @@ def api_product_warehouse_sync(product_id):
     return jsonify(
         ok=not bool(sync_result.get('error')),
         error=sync_result.get('error') or '',
-        warehouse_link=fresh,
+        warehouse_link=warehouse_sync.annotate_link_for_product(fresh, product),
         sync=sync_result,
         stock_state=_product_stock_state_with_warehouse(db, store, product, fresh),
     )

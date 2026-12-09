@@ -248,6 +248,105 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertEqual(loaded['stock_quantity'], '0')
         self.assertNotIn('variant_stock', loaded)
 
+    def test_store_specific_size_systems_kids_chinese_khuyoot_eu_and_lamsa_xl(self):
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        # 1) Baraah Kids: Chinese cm codes (80=1y, 90=2y, 100=3y, 140=7y) on legacy age product
+        kids_product = {
+            'product_id': 'K01', 'store_id': 'baraah-kids', 'product_name': 'تراك ولادي',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'أزرق',
+            'sizes': 'من 1 الى 7 سنوات', 'size_system': 'legacy',
+        }
+        kids_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-kids', 'name': 'تراك ولادي', 'quantity': 5,
+                'variants': [
+                    {'id': 'v1', 'color': 'أزرق', 'size': '80', 'quantity': 2},
+                    {'id': 'v2', 'color': 'أزرق', 'size': '90', 'quantity': 0},
+                    {'id': 'v3', 'color': 'أزرق', 'size': '100سم', 'quantity': 3},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=kids_payload):
+            link, _ = warehouse_sync.save_link(self.db, 'baraah-kids', 'K01', {
+                'enabled': True, 'warehouse_item_id': 'wh-kids', 'warehouse_item_name': 'تراك ولادي',
+            })
+            loaded_kids = variant_inventory.with_stock(self.db, 'baraah-kids', [kids_product])[0]
+        self.assertEqual(len(variant_inventory.choices(loaded_kids, size='سنة')), 1)
+        self.assertEqual(variant_inventory.choices(loaded_kids, size='سنة')[0]['quantity'], 2)
+        self.assertEqual(variant_inventory.choices(loaded_kids, size='80')[0]['quantity'], 2)
+        self.assertEqual(variant_inventory.choices(loaded_kids, size='سنتين'), [])
+        self.assertEqual(variant_inventory.choices(loaded_kids, size='3 سنوات')[0]['quantity'], 3)
+        self.assertEqual(variant_inventory.sales_view(loaded_kids)['sizes'], 'من 1 الى 7 سنوات')
+        annotated = warehouse_sync.annotate_link_for_product(link, kids_product)
+        self.assertEqual([v.get('mapped_size') for v in annotated['last_variants']], ['سنة', 'سنتين', '3 سنوات'])
+
+        # 2) Khuyoot: EU numeric sizes (38, 40, قياس 42, ٤٤)
+        warehouse_sync.clear_cache()
+        khuyoot_product = {
+            'product_id': 'KH01', 'store_id': 'khuyoot', 'product_name': 'كيلوت',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'أسود',
+            'sizes': 'من 38 الى 52', 'size_system': 'legacy',
+        }
+        khuyoot_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-kh', 'name': 'كيلوت', 'quantity': 4,
+                'variants': [
+                    {'id': 'v1', 'color': 'أسود', 'size': '38', 'quantity': 1},
+                    {'id': 'v2', 'color': 'أسود', 'size': 'قياس 40', 'quantity': 3},
+                    {'id': 'v3', 'color': 'أسود', 'size': '٤٢', 'quantity': 0},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=khuyoot_payload):
+            warehouse_sync.save_link(self.db, 'khuyoot', 'KH01', {
+                'enabled': True, 'warehouse_item_id': 'wh-kh', 'warehouse_item_name': 'كيلوت',
+            })
+            loaded_kh = variant_inventory.with_stock(self.db, 'khuyoot', [khuyoot_product])[0]
+        self.assertEqual(variant_inventory.choices(loaded_kh, size='40')[0]['quantity'], 3)
+        self.assertEqual(variant_inventory.choices(loaded_kh, size='42'), [])
+        self.assertEqual(variant_inventory.sales_view(loaded_kh)['sizes'], '38، 40')
+
+        # 3) Lamsa: Letter sizes (S, M, L, XL, 2XL/XXL) even when product card lists weight range!
+        warehouse_sync.clear_cache()
+        lamsa_product = {
+            'product_id': 'LM01', 'store_id': 'default', 'product_name': 'سوت',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'بيج',
+            'sizes': 'من 55 الى 90 كيلو', 'size_system': 'legacy',
+        }
+        lamsa_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-lm', 'name': 'سوت', 'quantity': 6,
+                'variants': [
+                    {'id': 'v1', 'color': 'بيج', 'size': 'xl', 'quantity': 4},
+                    {'id': 'v2', 'color': 'بيج', 'size': '2XL', 'quantity': 2},
+                    {'id': 'v3', 'color': 'بيج', 'size': 'L', 'quantity': 0},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=lamsa_payload):
+            warehouse_sync.save_link(self.db, 'default', 'LM01', {
+                'enabled': True, 'warehouse_item_id': 'wh-lm', 'warehouse_item_name': 'سوت',
+            })
+            loaded_lm = variant_inventory.with_stock(self.db, 'default', [lamsa_product])[0]
+        self.assertEqual(variant_inventory.choices(loaded_lm, size='XL')[0]['quantity'], 4)
+        self.assertEqual(variant_inventory.choices(loaded_lm, size='اكس لارج')[0]['quantity'], 4)
+        self.assertEqual(variant_inventory.choices(loaded_lm, size='دبل اكس')[0]['quantity'], 2)
+        self.assertEqual(variant_inventory.choices(loaded_lm, size='L'), [])
+        self.assertEqual(variant_inventory.sales_view(loaded_lm)['sizes'], 'XL، XXL')
+
 
 class WarehouseDashboardApiTests(unittest.TestCase):
     def setUp(self):
