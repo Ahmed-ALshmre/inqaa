@@ -1227,7 +1227,15 @@ class Responses:
             context['plus_size_available'] = has_plus
         if tracked:
             matching = variant_inventory.choices(product, color=chosen_color, size=chosen_size) if stock_rows else []
-            context['variant_stock'] = dict(available=stock_rows, color=chosen_color, size=chosen_size,
+            resolved_sz = variant_inventory.resolve_age_stock_size(stock_rows, chosen_size) if chosen_size else ''
+            fit_hint = variant_inventory.age_fit_band_text(resolved_sz) if resolved_sz else ''
+            enriched_rows = [
+                (dict(row, fit_range=band) if (band := variant_inventory.age_fit_band_text(row.get('size'))) else row)
+                for row in stock_rows
+            ]
+            context['variant_stock'] = dict(available=enriched_rows, color=chosen_color, size=chosen_size,
+                resolved_size=resolved_sz if resolved_sz and resolved_sz != chosen_size else '',
+                fit_guidance=fit_hint,
                 selected_quantity=sum(row['quantity'] for row in matching),
                 requested_quantity=(inventory_feedback or {}).get('requested', {}).get('quantity')
                                    or sales_playbook.requested_quantity(current))

@@ -272,10 +272,78 @@ def line_key(product, item):
     return color, size
 
 
+_MONTHS_SIZE_RE = re.compile(r'^(\d{1,3})\s*شهر$')
+
+
+def _months_of_size(size_str):
+    match = _MONTHS_SIZE_RE.fullmatch(str(size_str or '').strip())
+    return int(match[1]) if match else None
+
+
+def resolve_age_stock_size(rows, requested_size):
+    """Map an intermediate/boundary child age (e.g. '9 شهر', '15 شهر', '18 شهر')
+    to the matching discrete kids warehouse size step without bypassing exact OOS rows.
+
+    Tolerance per Chinese kids step (e.g. 80 = 12 شهر, 90 = 24 شهر, 100 = 36 شهر):
+      - Bottom step (e.g. 12 شهر / 80): [m - 3, m + 4] -> 9..16 months (9 months to 1y 4m).
+      - Higher step when (m - 12) also exists: [m - 7, m + 4] -> e.g. 17..28 months for 24 شهر (90),
+        29..40 months for 36 شهر (100), keeping continuous gap-free bands for half-year ages.
+      - Higher step when it is the product's minimum size: [m - 3, m + 4].
+    """
+    req = str(requested_size or '').strip()
+    req_m = _months_of_size(req)
+    if req_m is None or not rows:
+        return req
+    row_months = sorted({m for r in rows if (m := _months_of_size(r.get('size'))) is not None})
+    if not row_months:
+        return req
+    # Never override an exact row (even if its quantity is 0 for a requested color).
+    if req_m in row_months:
+        return req
+    row_set = set(row_months)
+    candidates = []
+    for m in row_months:
+        if m < 12:
+            lo, hi = max(1, m - 2), m + 2
+        else:
+            lo = (m - 7) if (m >= 24 and (m - 12) in row_set) else (m - 3)
+            hi = m + 4
+        if lo <= req_m <= hi:
+            # Prefer smallest absolute gap; slight upward preference for kids growing room on exact ties.
+            candidates.append((abs(m - req_m), 0 if m >= req_m else 1, m))
+    if not candidates:
+        return req
+    candidates.sort()
+    return f'{candidates[0][2]} شهر'
+
+
+def age_fit_band_text(size_str):
+    """Return a concise Arabic fit-range description for a kids age-step size (e.g. 12 شهر)."""
+    m = _months_of_size(size_str)
+    if m is None or m < 12:
+        return ''
+    lo = m - 3 if m == 12 else m - 6
+    hi = m + 4
+    def _fmt(months):
+        y, rem = divmod(months, 12)
+        if y == 0:
+            return f'{rem} أشهر'
+        y_txt = 'سنة' if y == 1 else ('سنتين' if y == 2 else f'{y} سنوات')
+        if rem == 0:
+            return y_txt
+        if rem == 6:
+            return f'{y_txt} ونص'
+        return f'{y_txt} و{rem} أشهر' if rem >= 3 else (f'{y_txt} وشهرين' if rem == 2 else f'{y_txt} وشهر')
+    return f'يلبّس تقريباً من {_fmt(lo)} إلى {_fmt(hi)}'
+
+
 def choices(product, *, color='', size=''):
     color = color_key(color)
     size = size_key(product, size) if size else ''
-    return [row for row in product.get('variant_stock', []) if row['quantity'] > 0
+    rows = product.get('variant_stock', [])
+    if size:
+        size = resolve_age_stock_size(rows, size)
+    return [row for row in rows if row['quantity'] > 0
             and (not color or row['color'] == color) and (not size or row['size'] == size)]
 
 
@@ -299,13 +367,15 @@ def availability_error(text, context):
             continue
         named = variants.requested(clause)
         colors = named['colors'] or ([context['color']] if context['color'] else [])
-        sizes = named['sizes'] or ([context['size']] if context['size'] else [])
+        raw_sizes = named['sizes'] or ([context['size']] if context['size'] else [])
+        sizes = [resolve_age_stock_size(available, s) for s in raw_sizes]
         # A color by itself can be confirmed while a size is still open.
         explicit = bool(named['colors'] or named['sizes'])
         quantity = context.get('requested_quantity') or 1
         matching = [row for row in available if (not colors or row['color'] in colors)
                     and (not sizes or row['size'] in sizes)]
-        same_choice = (not explicit or (colors == [context['color']] and sizes == [context['size']]))
+        ctx_size = resolve_age_stock_size(available, context['size']) if context.get('size') else ''
+        same_choice = (not explicit or (colors == [context['color']] and sizes == [ctx_size]))
         if not matching or (same_choice and colors and sizes and sum(row['quantity'] for row in matching) < quantity):
             return True
     return False
@@ -353,16 +423,17 @@ def reservation_changes(db, order_id, store, items, products):
         wanted[(pid, *key)] += count
     for (pid, color, size), units in warehouse_wanted.items():
         live_rows = catalog[pid].get('variant_stock') or []
+        effective_size = resolve_age_stock_size(live_rows, size) if size else size
         matching = [
             row['quantity'] for row in live_rows
-            if (not row['color'] or row['color'] == color) and (not row['size'] or row['size'] == size)
+            if (not row['color'] or row['color'] == color) and (not row['size'] or row['size'] == effective_size)
         ]
-        exact = [row['quantity'] for row in live_rows if (row['color'], row['size']) == (color, size)]
+        exact = [row['quantity'] for row in live_rows if (row['color'], row['size']) == (color, effective_size)]
         count = sum(exact) if exact else sum(matching)
         stopped = (catalog[pid].get('status', 'active') != 'active'
                    or STOPPED.search(str(catalog[pid].get('stock') or '')))
         if stopped or count < units:
-            raise StockError(pid, [] if stopped else live_rows, (color, size), units)
+            raise StockError(pid, [] if stopped else live_rows, (color, effective_size), units)
     # During general mode, existing detailed bookings still own the pieces
     # they took. Cancelled/changed lines release them; new sales take none.
     for key in list(wanted):

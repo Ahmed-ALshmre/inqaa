@@ -403,6 +403,66 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertEqual(variant_inventory.choices(overridden, color='أحمر', size='سنة')[0]['quantity'], 11)
         self.assertEqual(variant_inventory.choices(overridden, color='كريمي', size='سنة'), [])
 
+    def test_flexible_kids_age_bands_allow_natural_tolerance_and_block_oos_and_out_of_range(self):
+        from account_app.sales_runtime.cart import Catalog
+        p021 = {
+            'product_id': 'P021', 'store_id': 'baraah-kids', 'product_name': 'بدلة احمر',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'احمر كريمي اسود',
+            'sizes': 'من 1 الى 3 سنة', 'size_system': 'legacy',
+        }
+        link = {
+            'enabled': True, 'warehouse_item_id': 'wh-p021', 'warehouse_item_name': 'بدلة ابيض',
+            'warehouse_sku': 'PRD-000002', 'last_quantity': 32, 'last_is_low': False,
+            'color_map': {},
+            'last_variants': [
+                {'id': 'v1', 'color': 'احمر', 'size': '80', 'quantity': 7},
+                {'id': 'v2', 'color': 'احمر', 'size': '90', 'quantity': 1},
+                {'id': 'v3', 'color': 'احمر', 'size': '100', 'quantity': 1},
+                {'id': 'v4', 'color': 'احمر + ابيض', 'size': '80', 'quantity': 4},
+                {'id': 'v5', 'color': 'احمر + ابيض', 'size': '90', 'quantity': 3},
+                {'id': 'v6', 'color': 'احمر + ابيض', 'size': '100', 'quantity': 9},
+                {'id': 'v7', 'color': 'اسود', 'size': '80', 'quantity': 4},
+                {'id': 'v8', 'color': 'اسود', 'size': '90', 'quantity': 3},
+                {'id': 'v9', 'color': 'اسود', 'size': '100', 'quantity': 0},
+            ],
+        }
+        overlaid = warehouse_sync.overlay_product(p021, link)
+        cat = Catalog('baraah-kids', [overlaid])
+
+        # Flexible valid matches across 80 (9..16m), 90 (17..28m), 100 (29..40m)
+        for color, age_txt, expected_qty in [
+            ('أحمر', '9 أشهر', 7),
+            ('كريمي', 'سنة و3 أشهر', 4),
+            ('كريمي', 'سنة و4 أشهر', 4),
+            ('أحمر', 'سنة ونص', 1),
+            ('أسود', 'سنتين و3 أشهر', 3),
+            ('كريمي', '3 سنوات و4 أشهر', 9),
+        ]:
+            with self.subTest(color=color, age=age_txt):
+                rows = variant_inventory.choices(overlaid, color=color, size=age_txt)
+                self.assertEqual(sum(r['quantity'] for r in rows), expected_qty)
+                cat.validate({'product_id': 'P021', 'color': color, 'size': age_txt, 'size_system': 'legacy', 'quantity': 1})
+                variant_inventory.allocate(self.db, 101, 'baraah-kids', [
+                    {'product_id': 'P021', 'color': color, 'size': age_txt, 'quantity': 1},
+                ], [overlaid])
+
+        # Exceeding qty on flexible age raises StockError
+        with self.assertRaises(variant_inventory.StockError):
+            variant_inventory.allocate(self.db, 102, 'baraah-kids', [
+                {'product_id': 'P021', 'color': 'أحمر', 'size': 'سنة ونص', 'quantity': 2},
+            ], [overlaid])
+
+        # OOS black at 100 (36m) still blocks 2.5 years (30m -> 36m)
+        self.assertEqual(variant_inventory.choices(overlaid, color='أسود', size='سنتين ونص'), [])
+        with self.assertRaises(variant_inventory.StockError):
+            variant_inventory.allocate(self.db, 103, 'baraah-kids', [
+                {'product_id': 'P021', 'color': 'أسود', 'size': 'سنتين ونص', 'quantity': 1},
+            ], [overlaid])
+
+        # Too small (6 months) or too big (4 years) remain rejected
+        self.assertEqual(variant_inventory.choices(overlaid, color='أحمر', size='6 أشهر'), [])
+        self.assertEqual(variant_inventory.choices(overlaid, color='كريمي', size='4 سنوات'), [])
+
 
 class WarehouseDashboardApiTests(unittest.TestCase):
     def setUp(self):

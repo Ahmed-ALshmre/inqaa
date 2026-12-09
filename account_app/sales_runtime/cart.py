@@ -3,7 +3,7 @@ from copy import deepcopy
 import math
 import re
 
-from .. import checkout, pricing, product_variants
+from .. import checkout, pricing, product_variants, variant_inventory
 from .store import Conflict, digest, encode
 from .contracts import BusinessChoice,ServiceRequired
 
@@ -69,6 +69,10 @@ class Catalog:
                     allowed = product_variants.FREE_SIZE_RE.fullmatch(label) or (label == 'l' and system in {'legacy', 'clothing'})
                     error = '' if allowed else 'الموديل فري سايز وما مسجّل إله هالقياس'
                 else:error = product_variants.order_choice_error(product, field, value)
+                if error and field == 'size' and product.get('variant_stock'):
+                    # Live warehouse stock can flexibly fit boundary kids ages (e.g. 9m -> 80/12m) or explicit XL sizes.
+                    if variant_inventory.choices(product, color=line.get('color') or '', size=value):
+                        error = ''
                 if error:
                     raise BusinessChoice(error,product_id=product['product_id'],field=field,
                                          available=product.get('colors' if field=='color' else 'sizes',''),requested=value)
@@ -89,8 +93,13 @@ class Catalog:
             if product.get(low) is None or product.get(high) is None:
                 raise Conflict('measurement_bounds_missing')
             if not float(product[low]) <= value <= float(product[high]):
-                raise BusinessChoice('measurement_out_of_range',product_id=product['product_id'],field=field,
-                                     available=dict(min=product[low],max=product[high]),requested=value)
+                flexible_ok = (
+                    mode == 'age' and product.get('variant_stock')
+                    and bool(variant_inventory.choices(product, color=line.get('color') or '', size=f'{int(value)} شهر'))
+                )
+                if not flexible_ok:
+                    raise BusinessChoice('measurement_out_of_range',product_id=product['product_id'],field=field,
+                                         available=dict(min=product[low],max=product[high]),requested=value)
         return product
 
 
