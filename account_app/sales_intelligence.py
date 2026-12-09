@@ -125,15 +125,20 @@ def profile(product):
     general_quantity = str(product.get('stock_quantity') or '')
     remaining = sum(row['quantity'] for row in rows) if rows else (
         int(general_quantity) if general_quantity.isdecimal() else None)
+    is_warehouse = bool((product.get('_warehouse_live') or {}).get('enabled'))
+    is_clearance = bool(product.get('clearance') is True or is_warehouse)
+    addon_disc = pricing.clearance_addon_discount(product)
     return dict(product_id=product['product_id'], category=product_links._category(product),
                 audience=product_links._audience(product), sizes=product.get('sizes'),
                 label=customer_copy.reply_category(product) or catalog_profile.TYPES.get(product_links._category(product)),
                 occasions=sorted(catalog_profile.product_occasions(product)),
                 size_system=product.get('selection_mode') or product.get('size_system'),
                 unit_pieces=unit, price_iqd=price, list_price_iqd=list_price,
+                addon_discount_iqd=addon_disc,
+                addon_price_iqd=max(0, price - addon_disc),
                 quantity_offers=[dict(pieces=count, total_iqd=amount) for count, amount in offers],
                 free_delivery_at_pieces=free_at, delivery_fee_iqd=fee,
-                clearance=product.get('clearance') is True, remaining=remaining,
+                clearance=is_clearance, warehouse_clearance=is_warehouse, remaining=remaining,
                 remaining_variants=rows[:30])
 
 
@@ -284,7 +289,7 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
     if not focus and not wants_offers and not browse_more and not (
             category and (audience or size or age is not None or weight)):
         return result
-    if proactive == 'clearance_addon' and not size:
+    if proactive == 'clearance_addon' and not (size or age is not None):
         return result
     if order_confirmed and not (size or age is not None or weight or focus.get('selection_mode') == 'none'):
         return result
@@ -318,7 +323,9 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
         pool.append(product)
     want_clearance = requested or order_confirmed or proactive == 'clearance_addon'
     pool.sort(key=lambda p: (want_clearance and memory[p['product_id']]['clearance'],
-                            bool(memory[p['product_id']]['quantity_offers'] or p.get('discount_iqd')),
+                            want_clearance and bool(memory[p['product_id']].get('warehouse_clearance')),
+                            bool(memory[p['product_id']]['quantity_offers'] or p.get('discount_iqd')
+                                 or memory[p['product_id']].get('addon_discount_iqd')),
                             -memory[p['product_id']]['price_iqd'] if lower_price else 0,
                             p.get('recommendation_priority') or 3), reverse=True)
     source = focus or dict(store_id=catalog.store, category=category, product_type=category, audience=audience)
@@ -362,8 +369,8 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
         else:
             matches = product_links.catalog_alternatives(source, pool, size=size, age_years=age / 12 if age is not None else None,
                 color=color, request=search_request, weight=weight, limit=3)
-        if not matches and requested and age is not None and not lower_price:
-            # Cross-family kids fallback (e.g., tracksuits/tops -> sets for the same age & audience)
+        if not matches and (requested or proactive == 'clearance_addon') and (age is not None or size) and not lower_price:
+            # Cross-family fallback (e.g., kids dress -> kids tracksuit for the same age & audience)
             # while strictly preserving audience, shoe/clothing separation, age, size, and color checks.
             for item in pool:
                 family = product_links._category(item)
@@ -376,13 +383,14 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
                 target = dict(source, category=family, product_type=family, product_family=family,
                               audience=audience or product_links._audience(item), occasions=[])
                 if product_links.catalog_alternatives(target, [item], size=size,
-                        age_years=age / 12, color=color, request=search_request, weight=weight, limit=1):
+                        age_years=age / 12 if age is not None else None, color=color, request=search_request, weight=weight, limit=1):
                     matches.append(item)
                     if len(matches) == 3:
                         break
     for item in matches[:1 if order_confirmed or proactive else 3]:
         item_profile = memory[item['product_id']]
-        colors = [row['color'] for row in variant_inventory.choices(item, color=color, size=size)] if size else []
+        lookup_size = size or (variant_inventory.size_key(item, age_months=age) if age is not None else '')
+        colors = [row['color'] for row in variant_inventory.choices(item, color=color, size=lookup_size)] if lookup_size else []
         result['matches'].append(dict(item_profile,
                                       colors=list(dict.fromkeys(colors)) if colors else None,
                                       matched_size=size or None, matched_age_months=age if not age_span or age_span[0] == age_span[1] else None,
@@ -411,8 +419,13 @@ def clearance_addon_values(catalog, state, offer):
     if state.get('order_id') or state.get('conditions') or len(lines) != 1:
         return None
     line = lines[0]
-    size = offer['size']
-    if line['line_id'] != offer['line_id'] or line.get('size') != size or line['quantity'] != 1:
+    size = offer.get('size') or ''
+    age_months = offer.get('age_months')
+    if line['line_id'] != offer['line_id'] or line['quantity'] != 1:
+        return None
+    if size and line.get('size') != size:
+        return None
+    if not size and (age_months is None or line.get('age_months') != age_months):
         return None
     original = catalog.products.get(line['product_id'], {})
     product = catalog.products.get(offer['product_id'], {})
@@ -422,14 +435,22 @@ def clearance_addon_values(catalog, state, offer):
     if details and offer.get('category') == details['category'] and details['category']:
         category = details['category']
         source = dict(original, category=category, product_type=category, product_family=category, occasions=[])
+    inv_size = size or (variant_inventory.size_key(product, age_months=age_months) if age_months is not None else '')
     if (not original or not details or not details['clearance'] or details['unit_pieces'] != 1
             or details['price_iqd'] != offer['price_iqd']
             or product.get('selection_mode') != original.get('selection_mode')
-            or not product_links.catalog_alternatives(source, [product], size=size, color=color)
-            or product.get('variant_stock') and not variant_inventory.choices(product, size=size, color=color)):
+            or not product_links.catalog_alternatives(source, [product], size=size,
+                                                      age_years=age_months / 12 if age_months is not None else None,
+                                                      color=color)
+            or product.get('variant_stock') and not variant_inventory.choices(product, size=inv_size, color=color)):
         return None
-    return dict(product_id=offer['product_id'], size=size, color=color, quantity=1,
-                **({'wearer_ref': line['wearer_ref']} if line.get('wearer_ref') else {}))
+    values = dict(product_id=offer['product_id'], color=color, quantity=1,
+                  **({'wearer_ref': line['wearer_ref']} if line.get('wearer_ref') else {}))
+    if size:
+        values['size'] = size
+    elif age_months is not None:
+        values['age_months'] = age_months
+    return values
 
 
 def learned_tactics(db, store, text, has_matches):

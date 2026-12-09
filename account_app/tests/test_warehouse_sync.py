@@ -463,6 +463,116 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertEqual(variant_inventory.choices(overlaid, color='أحمر', size='6 أشهر'), [])
         self.assertEqual(variant_inventory.choices(overlaid, color='كريمي', size='4 سنوات'), [])
 
+    def test_warehouse_clearance_liquidation_upsell_and_1000_to_2000_addon_discount(self):
+        from account_app import pricing, sales_intelligence
+        from account_app.sales_runtime import hybrid_playbook, response as runtime_response
+        from account_app.sales_runtime.cart import Catalog
+
+        regular = {
+            'product_id': 'P006', 'store_id': 'baraah-kids', 'product_name': 'فستان بناتي',
+            'price': '15000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'dresses', 'colors': 'وردي', 'sizes': 'من 1 الى 5 سنوات', 'size_system': 'legacy',
+        }
+        wh_p021 = {
+            'product_id': 'P021', 'store_id': 'baraah-kids', 'product_name': 'بدلة احمر',
+            'price': '10000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'dresses', 'colors': 'أحمر، كريمي، أسود', 'sizes': 'من 1 الى 3 سنة',
+            'size_system': 'legacy',
+            '_warehouse_live': {'enabled': True, 'synced': True, 'item_id': 'wh-p021', 'quantity': 32},
+            'variant_stock': [
+                {'color': 'أحمر', 'size': '12 شهر', 'quantity': 7},
+                {'color': 'أحمر', 'size': '24 شهر', 'quantity': 1},
+                {'color': 'كريمي', 'size': '24 شهر', 'quantity': 3},
+            ],
+        }
+        wh_p030 = {
+            'product_id': 'P030', 'store_id': 'baraah-kids', 'product_name': 'تراك بناتي طباقات',
+            'price': '15000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'tracksuits', 'colors': 'أحمر، كريمي، وردي', 'sizes': 'من 1 الى 5 سنوات',
+            'size_system': 'legacy',
+            '_warehouse_live': {'enabled': True, 'synced': True, 'item_id': 'wh-p030', 'quantity': 10},
+            'variant_stock': [
+                {'color': 'وردي', 'size': '24 شهر', 'quantity': 2},
+                {'color': 'كريمي', 'size': '36 شهر', 'quantity': 0},
+            ],
+        }
+        wh_boys = {
+            'product_id': 'P016', 'store_id': 'baraah-kids', 'product_name': 'تراك ولادي تطعيم',
+            'price': '15000', 'status': 'active', 'stock': 'متوفر', 'audience': 'boys',
+            'product_type': 'tracksuits', 'colors': 'أخضر', 'sizes': 'من 2 الى 8 سنوات',
+            'size_system': 'legacy',
+            '_warehouse_live': {'enabled': True, 'synced': True, 'item_id': 'wh-p016', 'quantity': 5},
+            'variant_stock': [{'color': 'أخضر', 'size': '24 شهر', 'quantity': 2}],
+        }
+        existing_disc_clear = {
+            'product_id': 'P099', 'store_id': 'baraah-kids', 'product_name': 'فستان تصفية',
+            'price': '16000', 'discount_iqd': 2000, 'clearance': True, 'status': 'active', 'stock': 'متوفر',
+            'audience': 'girls', 'product_type': 'dresses', 'colors': 'وردي', 'sizes': 'من 1 الى 5 سنوات', 'size_system': 'legacy',
+        }
+        catalog_list = [regular, wh_p021, wh_p030, wh_boys, existing_disc_clear]
+
+        # 1) Single standalone warehouse item -> NO add-on discount (full 10,000)
+        q_single = pricing.quote([{'product_id': 'P021', 'quantity': 1}], catalog_list, 5000)
+        self.assertEqual(q_single['product_total'], 10000)
+        self.assertEqual(q_single['total_addon_discount_iqd'], 0)
+
+        # 2) Regular (15,000) + added warehouse P021 (10,000) -> 1,000 IQD discount on P021 (total 24,000)
+        q_reg_wh = pricing.quote([
+            {'product_id': 'P006', 'quantity': 1},
+            {'product_id': 'P021', 'quantity': 1},
+        ], catalog_list, 5000)
+        self.assertEqual(q_reg_wh['product_total'], 24000)
+        self.assertEqual(q_reg_wh['total_addon_discount_iqd'], 1000)
+        self.assertEqual(q_reg_wh['items'][1]['unit_price'], 9000)
+        self.assertEqual(q_reg_wh['items'][1]['price_basis'], 'clearance_addon_discount')
+
+        # 3) Warehouse P021 (10,000) + added warehouse P030 (15,000) -> 2,000 IQD discount on added P030 (total 23,000)
+        q_wh_wh = pricing.quote([
+            {'product_id': 'P021', 'quantity': 1},
+            {'product_id': 'P030', 'quantity': 1},
+        ], catalog_list, 5000)
+        self.assertEqual(q_wh_wh['product_total'], 23000)
+        self.assertEqual(q_wh_wh['total_addon_discount_iqd'], 2000)
+        self.assertEqual(q_wh_wh['items'][0]['unit_price'], 10000)
+        self.assertEqual(q_wh_wh['items'][1]['unit_price'], 13000)
+
+        # 4) Pre-discounted clearance item (discount_iqd=2000) is NEVER double-discounted!
+        q_no_double = pricing.quote([
+            {'product_id': 'P006', 'quantity': 1},
+            {'product_id': 'P099', 'quantity': 1},
+        ], catalog_list, 5000)
+        self.assertEqual(q_no_double['product_total'], 29000)  # 15000 + (16000 - 2000)
+        self.assertEqual(q_no_double['total_addon_discount_iqd'], 0)
+
+        # 5) Basket cross-sell pitches warehouse-linked girls P030 (age 2 available!), NEVER boys P016!
+        cat = Catalog('baraah-kids', [regular, wh_p021, wh_p030, wh_boys])
+        alts = hybrid_playbook.find_smart_alternatives(
+            cat, wh_p021, 'احجزلي احمر عمر سنتين',
+            state={'purchase_event': 'e1', 'cart': [{'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1}]},
+        )
+        cross = alts.get('basket_cross_sell') or {}
+        self.assertEqual(cross.get('product_id'), 'P030')
+        self.assertTrue(cross.get('warehouse_clearance'))
+        self.assertEqual(cross.get('addon_discount_iqd'), 2000)
+        self.assertEqual(cross.get('available_colors'), ['وردي'])
+
+        # 6) When age 3 is requested, P030 has 0 at 36m -> NOT pitched!
+        alts_age3 = hybrid_playbook.find_smart_alternatives(
+            cat, wh_p021, 'احجزلي احمر عمر 3 سنوات',
+            state={'purchase_event': 'e1', 'cart': [{'product_id': 'P021', 'color': 'أحمر', 'size': '3 سنوات', 'quantity': 1}]},
+        )
+        self.assertNotEqual((alts_age3.get('basket_cross_sell') or {}).get('product_id'), 'P030')
+
+        # 7) Clearance caption clearly shows exact 2,000 IQD discount and same delivery
+        prof = sales_intelligence.profile(wh_p030)
+        self.assertTrue(prof['clearance'])
+        self.assertTrue(prof['warehouse_clearance'])
+        self.assertEqual(prof['addon_discount_iqd'], 2000)
+        cap = runtime_response.Responses.clearance_caption(dict(prof, matched_size='سنتين'), add_to_order=True)
+        self.assertIn('خصم', cap['text'])
+        self.assertIn('13', cap['text'])
+        self.assertIn('نفس التوصيل', cap['text'])
+
 
 class WarehouseDashboardApiTests(unittest.TestCase):
     def setUp(self):

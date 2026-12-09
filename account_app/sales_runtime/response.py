@@ -345,8 +345,13 @@ class Responses:
                 selected_size = clean.upper()
         single_line = lines[0] if len(lines) == 1 else {}
         selected_color = direct_color(current)
-        selection_completed = ((selected_size and single_line.get('size') == selected_size) or
-            (selected_color and single_line.get('color') == selected_color and single_line.get('size')))
+        has_measurement = bool(single_line.get('size') or single_line.get('age_months') is not None)
+        age_just_provided = bool(product_variants.child_age(current) is not None and has_measurement)
+        selection_completed = (
+            (selected_size and single_line.get('size') == selected_size)
+            or (selected_color and single_line.get('color') == selected_color and has_measurement)
+            or age_just_provided
+        )
         clearance_fit_turn = bool(self.product_photos and selection_completed
             and single_line['product_id'] == focus and single_line['quantity'] == 1
             and state.get('purchase_event') and not state.get('order_id') and not state.get('conditions')
@@ -1332,10 +1337,14 @@ class Responses:
 
     @staticmethod
     def addon_reference(catalog, state, match, photo, *, category=None):
-        if len(state['cart']) != 1 or not state.get('purchase_event') or not match.get('matched_size'):
+        if len(state['cart']) != 1 or not state.get('purchase_event'):
+            return None
+        if not match.get('matched_size') and match.get('matched_age_months') is None:
             return None
         offer = dict(product_id=match['product_id'], line_id=state['cart'][0]['line_id'],
-                     size=match['matched_size'], color=photo.get('color'), price_iqd=match['price_iqd'])
+                     size=match.get('matched_size') or '',
+                     age_months=match.get('matched_age_months'),
+                     color=photo.get('color'), price_iqd=match['price_iqd'])
         if category:
             offer['category'] = category
         return offer if sales_intelligence.clearance_addon_values(catalog, state, offer) else None
@@ -1380,6 +1389,16 @@ class Responses:
         size = f" بقياس {match['matched_size']}" if match.get('matched_size') else ''
         price = customer_copy.chat_amount(match['price_iqd'])
         unit = f" للبكج ({match['unit_pieces']} قطع)" if match['unit_pieces'] > 1 else ''
+        addon_disc = int(match.get('addon_discount_iqd') or 0)
+        if add_to_order and addon_disc > 0 and match.get('unit_pieces', 1) == 1:
+            disc_text = customer_copy.chat_amount(addon_disc)
+            new_price = customer_copy.chat_amount(max(0, match['price_iqd'] - addon_disc))
+            text = (
+                f'هالموديل متوفر{size} ضمن تصفية المخزن؛ إذا تضيفينه ويا الطلب '
+                f'نسويلج عليه خصم {disc_text} (يصير بـ{new_price} بدل {price}) وعلى نفس التوصيل بدون أي تكلفة إضافية. '
+                f'إذا يعجبج أضيفه ويا الأول بنفس الطلب؟'
+            )
+            return dict(type='text', text=text)
         text = f'هالموديل عليه تصفية{size}، سعره {price}{unit}.'
         if add_to_order:
             text += ' إذا يعجبج أضيفه ويا الأول بنفس الطلب.'

@@ -338,11 +338,12 @@ SITUATION_PLAYBOOK = {
     },
     'basket_cross_sell': {
         'tactic': (
-            'فرصة ذهبية لتكبير السلة: الزبونة مقتنعة بالقطعة الأولى؛ ذكّريها بلطف أن التوصيل ثابت للطلب كامل '
-            'واقترحي إضافة الموديل المكمّل/التصفية من basket_cross_sell أو لون ثاني سوية بنفس التوصيل.'
+            'فرصة ذهبية لتكبير السلة وتصفية المخزن: الزبونة جاهزة للحجز — ذكّريها بلطف أن التوصيل ثابت للطلب كامل بدون تكاليف إضافية، '
+            'واقترحي إضافة الموديل المتوفر بمقاسها من basket_cross_sell. إذا كان addon_discount_iqd موجوداً (1000 أو 2000 د.ع) '
+            'فاذكري بوضوح خصم الإضافة (addon_price_text بدل price_text) وعلى نفس التوصيل!'
         ),
         'example': (
-            'ترا التوصيل ثابت لكل الطلب، وتكدرين تضيفين قطعة ثانية أو لون ثاني سوية بنفس التوصيل يطلع عليج أوفر 🌷'
+            'ترا التوصيل ثابت لكل الطلب، وعدنا موديل متوفر بقياسكم من تصفية المخزن إذا تضيفينه ويا الطلب نسويلج عليه خصم ألفين ويطلع عليج أوفر بنفس التوصيل 🌷'
         ),
     },
 }
@@ -371,8 +372,10 @@ def extract_product_promotions(product):
     offer_raw = customer_copy.fact(product.get('offer')).strip()
     if re.search(r'لا يوجد|ماكو|ما اكو|بدون عرض|منتهي|انتهى|ملغي', checkout.normalized(offer_raw)):
         offer_raw = ''
+    is_warehouse = bool((product.get('_warehouse_live') or {}).get('enabled'))
     is_clearance = bool(
         product.get('clearance') is True
+        or is_warehouse
         or re.search(r'تصفي[هة]', checkout.normalized(offer_raw))
     )
     has_discount = False
@@ -637,10 +640,20 @@ def _candidate_fits_constraints(prod, *, req_size='', req_weight=None, req_age_m
             ):
                 return False
     if req_age_months is not None:
-        a_min = prod.get('age_min_months')
-        a_max = prod.get('age_max_months')
-        if (a_min is not None and req_age_months < a_min) or (a_max is not None and req_age_months > a_max):
-            return False
+        if prod.get('variant_stock'):
+            if not variant_inventory.choices(prod, color=req_color or '', size=f'{int(req_age_months)} شهر'):
+                return False
+        else:
+            a_min = prod.get('age_min_months')
+            a_max = prod.get('age_max_months')
+            if (a_min is not None and req_age_months < a_min) or (a_max is not None and req_age_months > a_max):
+                return False
+            if a_min is None and a_max is None:
+                years = product_variants.size_data(prod.get('sizes') or '')['years']
+                if years:
+                    age_y = req_age_months / 12.0
+                    if not any((lo - 0.25) <= age_y <= (hi + 0.35) for lo, hi in years):
+                        return False
     return True
 
 
@@ -776,21 +789,34 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, state
                 for p, pr in matching_color[:2]
             ]
 
-    # 3) Basket-enlargement cross-sell — ONLY when customer actually has an active cart/purchase intent!
+    # 3) Basket-enlargement cross-sell — prioritize warehouse-linked & clearance liquidation items!
     if current_product and available and len(cart_lines) >= 1 and (
         (state or {}).get('purchase_event') or (state or {}).get('checkout_prompt')
     ):
+        from .. import variant_inventory as _vi
         def cross_score(item):
             p, pr = item
-            same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
+            is_wh = 0 if (p.get('_warehouse_live') or {}).get('enabled') else 1
             is_clear = 0 if p.get('clearance') is True else 1
-            return (same_group, is_clear, pr or 999999)
+            same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
+            return (min(is_wh, is_clear), is_wh, same_group, pr or 999999)
         best_p, best_pr = min(available, key=cross_score)
+        addon_disc = pricing.clearance_addon_discount(best_p)
+        addon_pr = max(0, best_pr - addon_disc) if (best_pr and addon_disc) else best_pr
+        size_probe = req_size or (f'{int(req_age_months)} شهر' if req_age_months is not None else '')
+        avail_colors = list(dict.fromkeys(
+            r['color'] for r in _vi.choices(best_p, size=size_probe) if r.get('color')
+        )) if best_p.get('variant_stock') else []
         result['basket_cross_sell'] = {
             'product_id': best_p['product_id'],
             'name': customer_copy.fact(best_p.get('product_name'))[:55],
             'price_text': customer_copy.chat_amount(best_pr) if best_pr else customer_copy.fact(str(best_p.get('price') or ''))[:35],
-            'clearance': bool(best_p.get('clearance')),
+            'clearance': bool(best_p.get('clearance') or (best_p.get('_warehouse_live') or {}).get('enabled')),
+            'warehouse_clearance': bool((best_p.get('_warehouse_live') or {}).get('enabled')),
+            **({'addon_discount_iqd': addon_disc,
+                'addon_discount_text': customer_copy.chat_amount(addon_disc),
+                'addon_price_text': customer_copy.chat_amount(addon_pr)} if addon_disc and best_pr else {}),
+            **({'available_colors': avail_colors[:4]} if avail_colors else {}),
         }
     return result
 

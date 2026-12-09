@@ -214,12 +214,46 @@ def expand_bundles(items, catalog):
     return expanded
 
 
+def is_warehouse_clearance(product):
+    """True when a product is in clearance or actively synced with Menger warehouse liquidation."""
+    if not isinstance(product, dict):
+        return False
+    return bool(product.get('clearance') is True or (product.get('_warehouse_live') or {}).get('enabled'))
+
+
+def clearance_addon_discount(product):
+    """Approved 1,000–2,000 IQD add-on discount when a warehouse/clearance model is added to an order.
+
+    Returns 0 if the product already carries its own discount_iqd or is a multi-piece bundle,
+    preserving exact existing pricing while rewarding multi-item warehouse liquidation.
+    """
+    if not is_warehouse_clearance(product):
+        return 0
+    if product_discount(product.get('discount_iqd')) > 0:
+        return 0
+    try:
+        size, price, _ = terms(product)
+    except (TypeError, ValueError):
+        return 0
+    if size != 1 or price <= 2000:
+        return 0
+    return 2000 if price >= 15000 else 1000
+
+
 def quote(items, catalog, default_delivery):
     products = {str(p["product_id"]): p for p in catalog}
     groups = {}
     for item in items:
         groups.setdefault(str(item["product_id"]), []).append(item)
-    priced, summaries, total, fees = [], [], 0, []
+    group_pids = list(groups.keys())
+    addon_eligible = set()
+    if len(group_pids) >= 2:
+        qualifying = [pid for pid in group_pids if clearance_addon_discount(products[pid]) > 0]
+        if qualifying:
+            # If every model in the basket is warehouse/clearance, discount the added model(s)
+            # beyond the first anchor model; otherwise discount each qualifying liquidation model.
+            addon_eligible = set(qualifying[1:] if len(qualifying) == len(group_pids) else qualifying)
+    priced, summaries, total, total_addon_discount, fees = [], [], 0, 0, []
     for pid, rows in groups.items():
         size, price, _ = terms(products[pid])
         count = sum(int(i.get("quantity") or 1) for i in rows)
@@ -228,14 +262,21 @@ def quote(items, catalog, default_delivery):
                     else fixed_fee if fixed_fee is not None else default_delivery)
         if count % size:
             raise ValueError(f"{products[pid].get('product_name', '')} يباع بكج من {size} قطع؛ اختاري عدد قطع من مضاعفات {size} قبل التثبيت")
+        addon_discount = 0
         if size == 1:
             amount, promotions, regular_count = _best_price(count, price, offer_tiers(products[pid]))
+            if pid in addon_eligible and regular_count > 0:
+                per_unit = clearance_addon_discount(products[pid])
+                addon_discount = per_unit * regular_count
+                amount = max(0, amount - addon_discount)
+                total_addon_discount += addon_discount
         else:
             amount, promotions, regular_count = count // size * price, [], 0
         total += amount
         summaries.append(dict(product_id=pid, bundle_size=size, bundles=count // size,
                               amount=amount, items=rows, promotions=promotions,
-                              regular_count=regular_count, regular_price=price))
+                              regular_count=regular_count, regular_price=price,
+                              addon_discount_iqd=addon_discount))
         base, remainder = divmod(amount, count)
         # Integer dinars must add up exactly, even when 25000 / 3 is recurring.
         for row in rows:
@@ -243,8 +284,11 @@ def quote(items, catalog, default_delivery):
             high = min(quantity, remainder)
             for n, unit in ((high, base + 1), (quantity - high, base)):
                 if n:
-                    basis = "offer_allocation" if promotions else "package_allocation" if size > 1 else "unit"
+                    basis = ("clearance_addon_discount" if addon_discount
+                             else "offer_allocation" if promotions
+                             else "package_allocation" if size > 1 else "unit")
                     priced.append(dict(row, quantity=n, unit_price=unit, price_basis=basis))
             remainder -= high
     delivery = None if None in fees else max((int(fee) for fee in fees), default=int(default_delivery or 0))
-    return dict(items=priced, groups=summaries, product_total=total, delivery_fee=delivery)
+    return dict(items=priced, groups=summaries, product_total=total, delivery_fee=delivery,
+                total_addon_discount_iqd=total_addon_discount)
