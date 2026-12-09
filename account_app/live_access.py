@@ -42,6 +42,7 @@ RESOURCES = {
     'ai_usage': ('ai_usage_events', 'id store_id purpose model prompt_tokens completion_tokens reasoning_tokens cached_tokens finish_reason elapsed_ms created_at cache_write_tokens cache_discount cost'),
     'incidents': ('ai_service_incidents', 'store_id code occurrences updated_at'),
     'voice': ('voice_interpretations', 'message_id store_id model transcripts created_at'),
+    'warehouse_links': ('warehouse_product_links', 'store_id product_id enabled warehouse_item_id warehouse_item_name warehouse_sku remote_product_id last_quantity last_variants_json last_is_low last_minimum_quantity last_unit last_location last_unallocated_quantity last_updated_at last_synced_at last_error'),
 }
 PRODUCT_FIELDS = set(('store_id product_id product_name ref ad_id ad_ids post_id post_ids keywords category description visual_description price offer colors sizes stock delivery image_url image_urls images status notes fabric material length age_range size_chart variants customer_answers '
     'age_max_months age_min_months audience bundle_contents closure faq fit_notes image_colors inspection_policy lining measurements occasions order_name product_type product_type_label product_family real_photo_notes recommendation_enabled recommendation_groups recommendation_notes recommendation_priority related_product_ids reply_category sale_unit sales_cues size_system stock_quantity stretch style transparency video_url weight_max_kg weight_min_kg').split())
