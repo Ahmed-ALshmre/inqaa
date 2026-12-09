@@ -1161,6 +1161,7 @@ class Responses:
                 catalog=catalog,
                 feedback=feedback,
                 inventory_feedback=inventory_feedback,
+                suppress_cross_sell=bool(addon),
             ),
             promotion_quantity=promotion[0] if promotion else None,
             free_delivery_min_quantity=free_quantity if free_quantity and free_quantity > 1 else None,
@@ -1183,7 +1184,7 @@ class Responses:
                                 carrier_contacted=False, delivery_time=policy.get('delivery_time'),
                                 photos_attached=bool(photo_prefix and any(p.get('type') == 'image' for p in photo_prefix)),
                                 omit_color_list=omit_color_list, omit_free_size_explanation=omit_free_size_explanation,
-                                discount_allowed=bool(quote_turn and quote.get('discount')),
+                                discount_allowed=bool(quote_turn and (quote.get('discount') or quote.get('total_addon_discount_iqd'))),
                                 fit_guaranteed=bool(fit and fit['within_catalog_range'] and fit_stock == 'available' and not stock_conflict)),
             recent_messages=messages, recent_replies=accepted, greeting=greeting,
         )
@@ -1396,7 +1397,7 @@ class Responses:
             text = (
                 f'هالموديل متوفر{size} ضمن تصفية المخزن؛ إذا تضيفينه ويا الطلب '
                 f'نسويلج عليه خصم {disc_text} (يصير بـ{new_price} بدل {price}) وعلى نفس التوصيل بدون أي تكلفة إضافية. '
-                f'إذا يعجبج أضيفه ويا الأول بنفس الطلب؟'
+                f'إذا يعجبج أضيفه ويا الأول بنفس الطلب.'
             )
             return dict(type='text', text=text)
         text = f'هالموديل عليه تصفية{size}، سعره {price}{unit}.'

@@ -58,7 +58,9 @@ def adjust(state,quote):
     # Without a destination, the subtotal is the lower bound of the final price.
     # Show the available reduction now, but keep the delivered quote pending.
     wanted=max(0,(quote['product_total'] if base is None else base)-target)
-    discount=min(wanted,2000,quote['product_total']) if count>1 else 0
+    already_discounted = int(quote.get('total_addon_discount_iqd') or 0)
+    remaining_cap = max(0, 2000 - already_discounted)
+    discount = min(wanted, remaining_cap, quote['product_total']) if count > 1 else 0
     quote=dict(quote,base_product_total=quote['product_total'],discount=discount,
                requested_total=target,request_satisfied=base is not None and wanted<=discount)
     if discount:

@@ -572,6 +572,120 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertIn('خصم', cap['text'])
         self.assertIn('13', cap['text'])
         self.assertIn('نفس التوصيل', cap['text'])
+        self.assertFalse(cap['text'].endswith('؟'))
+
+    def test_deep_stress_copy_guard_raw_money_discount_cap_and_menger_invoice(self):
+        from account_app import pricing, sales_intelligence, sales_recovery
+        from account_app.sales_runtime import copy_guard, hybrid_playbook, negotiation, wording
+        from account_app.sales_runtime.cart import Catalog
+
+        regular = {
+            'product_id': 'P006', 'store_id': 'baraah-kids', 'product_name': 'فستان بناتي',
+            'price': '15000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'dresses', 'colors': 'وردي', 'sizes': 'من 1 الى 5 سنوات', 'size_system': 'legacy',
+        }
+        wh_p021 = {
+            'product_id': 'P021', 'store_id': 'baraah-kids', 'product_name': 'بدلة احمر',
+            'price': '10000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'dresses', 'colors': 'أحمر، كريمي', 'sizes': 'من 1 الى 3 سنة', 'size_system': 'legacy',
+            '_warehouse_live': {'enabled': True, 'synced': True, 'item_id': 'wh-p021', 'quantity': 32},
+            'variant_stock': [{'color': 'أحمر', 'size': '24 شهر', 'quantity': 2}],
+        }
+        wh_p030 = {
+            'product_id': 'P030', 'store_id': 'baraah-kids', 'product_name': 'تراك بناتي طباقات',
+            'price': '15000', 'status': 'active', 'stock': 'متوفر', 'audience': 'girls',
+            'product_type': 'tracksuits', 'colors': 'وردي', 'sizes': 'من 1 الى 5 سنوات', 'size_system': 'legacy',
+            'image_url': ['https://img/p030.jpg'],
+            '_warehouse_live': {'enabled': True, 'synced': True, 'item_id': 'wh-p030', 'quantity': 10},
+            'variant_stock': [{'color': 'وردي', 'size': '24 شهر', 'quantity': 2}],
+        }
+        cat = Catalog('baraah-kids', [regular, wh_p021, wh_p030])
+
+        # 1) When amounts tokens are active, build_playbook MUST NOT leak RAW_MONEY words into basket_cross_sell or examples!
+        pb_with_amounts = hybrid_playbook.build_playbook(
+            'احجزلي احمر عمر سنتين',
+            store_id='baraah-kids',
+            state={'purchase_event': 'e1', 'cart': [{'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1}]},
+            product=wh_p021,
+            catalog_stock='available',
+            question='contact.phone',
+            amounts={'subtotal': 10000, 'delivery_fee': 5000, 'total': 15000},
+            catalog=cat,
+        )
+        cross = pb_with_amounts.get('basket_cross_sell') or {}
+        self.assertTrue(cross.get('mention_discount_without_raw_numbers'))
+        self.assertNotIn('addon_discount_text', cross)
+        self.assertNotIn('addon_price_text', cross)
+        for ex in pb_with_amounts.get('winning_examples') or []:
+            self.assertIsNone(wording.RAW_MONEY.search(ex), f'RAW_MONEY leaked into example: {ex}')
+
+        # 2) When addon photo is ALREADY attached (suppress_cross_sell=True), basket_cross_sell is suppressed (no double pitch!)
+        pb_suppressed = hybrid_playbook.build_playbook(
+            'احجزلي احمر عمر سنتين',
+            store_id='baraah-kids',
+            state={'purchase_event': 'e1', 'cart': [{'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1}]},
+            product=wh_p021,
+            catalog_stock='available',
+            question='contact.phone',
+            amounts={'subtotal': 10000, 'delivery_fee': 5000, 'total': 15000},
+            catalog=cat,
+            suppress_cross_sell=True,
+        )
+        self.assertNotIn('basket_cross_sell', pb_suppressed or {})
+
+        # 3) Copy guard + render_amounts PASS cleanly when replying about discounted multi-item cart!
+        q2 = pricing.quote([
+            {'line_id': 'L1', 'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1},
+            {'line_id': 'L2', 'product_id': 'P030', 'color': 'وردي', 'size': 'سنتين', 'quantity': 1},
+        ], [wh_p021, wh_p030], 5000)
+        q2['total'] = q2['product_total'] + q2['delivery_fee']
+        self.assertEqual(q2['total'], 28000)
+        self.assertEqual(q2['total_addon_discount_iqd'], 2000)
+        parts = [{'type': 'text', 'text': 'تدللين عيوني، صار المجموع بعد الخصم {{total}} ويا التوصيل. دزيلي رقمج وعنوانج حتى أثبت الحجز؟'}]
+        copy_guard.validate_copy(parts, 'contact.details', {'discount_allowed': bool(q2.get('total_addon_discount_iqd'))})
+        rendered = wording.render_amounts(parts, {'total': 28000})
+        self.assertIn('28', rendered[0]['text'])
+
+        # 4) Negotiation cap NEVER stacks a second 2,000 IQD discount on top of a 2,000 IQD warehouse add-on discount!
+        adj_2000 = negotiation.adjust({'price_request': {'amount': 2000, 'basis': 'discount'}}, q2)
+        self.assertEqual(adj_2000['discount'], 0)
+        self.assertEqual(adj_2000['product_total'], 23000)
+
+        # And on a 1,000 IQD add-on discount (P006 15k + P021 10k -> 24k), negotiation allows AT MOST 1,000 more (total cap 2,000)!
+        q1 = pricing.quote([
+            {'line_id': 'L1', 'product_id': 'P006', 'color': 'وردي', 'size': 'سنتين', 'quantity': 1},
+            {'line_id': 'L2', 'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1},
+        ], [regular, wh_p021], 5000)
+        q1['total'] = q1['product_total'] + q1['delivery_fee']
+        adj_1000 = negotiation.adjust({'price_request': {'amount': 2000, 'basis': 'discount'}}, q1)
+        self.assertEqual(adj_1000['discount'], 1000)
+        self.assertEqual(adj_1000['product_total'], 23000)
+
+        # 5) Menger Orders API receives the EXACT discounted total (28,000 = 10,000 + 13,000 + 5,000 delivery)!
+        order = {
+            'store_id': 'baraah-kids', 'created_at': '2026-12-09T17:00:00+03:00',
+            'phone': '07701234567', 'province': 'بغداد', 'address': 'الكرادة قرب ساحة كهرمانة',
+            'product_total': q2['product_total'], 'delivery_fee': q2['delivery_fee'], 'total_amount': q2['total'],
+            'items': [
+                {'product_id': 'P021', 'product_name': 'بدلة احمر', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1, 'unit_price': 10000},
+                {'product_id': 'P030', 'product_name': 'تراك بناتي طباقات', 'color': 'وردي', 'size': 'سنتين', 'quantity': 1, 'unit_price': 13000},
+            ],
+        }
+        menger.enqueue(self.db, 777, order, [wh_p021, wh_p030])
+        payload = json.loads(self.db.execute('SELECT payload FROM menger_deliveries WHERE order_id=777').fetchone()[0])
+        self.assertEqual(payload['total_price'], 28000)
+        self.assertEqual(payload['delivery_fee'], 5000)
+        self.assertEqual(sum(i['quantity'] * i['unit_price'] for i in payload['items']), 23000)
+
+        # 6) Customer accept vs decline wording on clearance_addon works cleanly
+        self.assertEqual(sales_recovery.clearance_addon_answer('اي ضيفيه ويا الطلب'), 'add')
+        self.assertEqual(sales_recovery.clearance_addon_answer('لا شكراً بس الأول'), 'keep')
+        offer = {'product_id': 'P030', 'line_id': 'L1', 'size': 'سنتين', 'color': 'وردي', 'price_iqd': 15000, 'category': 'tracksuits'}
+        state_one = {'cart': [{'line_id': 'L1', 'product_id': 'P021', 'color': 'أحمر', 'size': 'سنتين', 'quantity': 1}]}
+        addon_vals = sales_intelligence.clearance_addon_values(cat, state_one, offer)
+        self.assertEqual(addon_vals['product_id'], 'P030')
+        self.assertEqual(addon_vals['color'], 'وردي')
+        self.assertEqual(addon_vals['size'], 'سنتين')
 
 
 class WarehouseDashboardApiTests(unittest.TestCase):

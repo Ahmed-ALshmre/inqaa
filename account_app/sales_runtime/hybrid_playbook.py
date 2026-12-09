@@ -838,6 +838,7 @@ def build_playbook(
     catalog=None,
     feedback=None,
     inventory_feedback=None,
+    suppress_cross_sell=False,
 ):
     """Build the compact situation-aware Hybrid Sales Playbook for writer context."""
     profile = store_profile(store_id)
@@ -867,7 +868,7 @@ def build_playbook(
         len((state or {}).get('cart') or []) >= 1
         and ((state or {}).get('purchase_event') or (state or {}).get('checkout_prompt'))
     )
-    if (smart_alts.get('basket_cross_sell') and not (state or {}).get('order_id')
+    if (not suppress_cross_sell and smart_alts.get('basket_cross_sell') and not (state or {}).get('order_id')
             and not has_objection and catalog_stock == 'available'
             and has_buy_intent
             and 'basket_cross_sell' not in situations):
@@ -889,12 +890,15 @@ def build_playbook(
             examples.append(SITUATION_PLAYBOOK[s]['example'])
 
     # Never inject an example containing a question mark when next_step.field is None,
-    # or an example containing {{...}} tokens not present in amounts.
+    # an example containing {{...}} tokens not present in amounts, or raw money words when amounts are active.
+    from .wording import RAW_MONEY
     safe_examples = []
     valid_tokens = set((amounts or {}).keys())
     for ex in examples:
         tokens = set(re.findall(r'\{\{([a-z_]+)\}\}', ex))
         if tokens - valid_tokens:
+            continue
+        if amounts and RAW_MONEY.search(checkout.normalized(ex)):
             continue
         if question is None and ('؟' in ex or '?' in ex):
             continue
@@ -927,8 +931,15 @@ def build_playbook(
         playbook['budget_gap'] = smart_alts['budget_gap']
     if smart_alts.get('same_color_alternatives'):
         playbook['same_color_alternatives'] = smart_alts['same_color_alternatives']
-    if smart_alts.get('basket_cross_sell') and has_buy_intent and not has_objection and not (state or {}).get('order_id'):
-        playbook['basket_cross_sell'] = smart_alts['basket_cross_sell']
+    if (not suppress_cross_sell and smart_alts.get('basket_cross_sell')
+            and has_buy_intent and not has_objection and not (state or {}).get('order_id')):
+        cross_payload = dict(smart_alts['basket_cross_sell'])
+        if amounts:
+            # When amounts tokens are active, render_amounts forbids raw money words in LLM prose.
+            for k in ('price_text', 'addon_discount_text', 'addon_price_text'):
+                cross_payload.pop(k, None)
+            cross_payload['mention_discount_without_raw_numbers'] = True
+        playbook['basket_cross_sell'] = cross_payload
     return playbook
 
 

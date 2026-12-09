@@ -436,11 +436,15 @@ def clearance_addon_values(catalog, state, offer):
         category = details['category']
         source = dict(original, category=category, product_type=category, product_family=category, occasions=[])
     inv_size = size or (variant_inventory.size_key(product, age_months=age_months) if age_months is not None else '')
+    derived_age_years = age_months / 12 if age_months is not None else (
+        product_variants.child_age(size) if size else None
+    )
+    alt_size = '' if derived_age_years is not None else size
     if (not original or not details or not details['clearance'] or details['unit_pieces'] != 1
             or details['price_iqd'] != offer['price_iqd']
             or product.get('selection_mode') != original.get('selection_mode')
-            or not product_links.catalog_alternatives(source, [product], size=size,
-                                                      age_years=age_months / 12 if age_months is not None else None,
+            or not product_links.catalog_alternatives(source, [product], size=alt_size,
+                                                      age_years=derived_age_years,
                                                       color=color)
             or product.get('variant_stock') and not variant_inventory.choices(product, size=inv_size, color=color)):
         return None
