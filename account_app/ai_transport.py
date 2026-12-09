@@ -13,12 +13,29 @@ LIMIT = max(1, min(32, int(os.environ.get('AI_MAX_CONCURRENT', '8'))))
 READ_TIMEOUT = max(30, min(60, float(os.environ.get('AI_READ_TIMEOUT', '60'))))
 _slots = threading.BoundedSemaphore(LIMIT)
 _metrics = ContextVar('ai_transport_metrics', default=None)
+_billing_lock = threading.Lock()
+_billing_cooldown_until = 0.0
+BILLING_COOLDOWN_SECONDS = max(5.0, min(120.0, float(os.environ.get('AI_BILLING_COOLDOWN_SECONDS', '45'))))
 TRANSIENT = {408, 429, 500, 502, 503, 504}
 FALLBACK_MODELS = {
     'google/gemini-3.8-flash': os.environ.get('AI_FALLBACK_MODEL', 'google/gemini-3.5-flash-lite').strip()
     or 'google/gemini-3.5-flash-lite',
 }
 observer = None
+
+
+def reset_billing_cooldown():
+    global _billing_cooldown_until
+    with _billing_lock:
+        _billing_cooldown_until = 0.0
+
+
+def _synthetic_402(url):
+    resp = requests.Response()
+    resp.status_code = 402
+    resp.url = url
+    resp._content = b'{"error":{"message":"billing_cooldown_active","code":402}}'
+    return resp
 
 
 def retry_delay(response):
@@ -77,6 +94,12 @@ def _post(url, **kwargs):
     deadline = started + budget
     metrics = {'queue_ms': 0, 'attempts': 0, 'elapsed_ms': 0}
     _metrics.set(metrics)
+    global _billing_cooldown_until
+    with _billing_lock:
+        in_cooldown = time.monotonic() < _billing_cooldown_until
+    if in_cooldown:
+        metrics['billing_cooldown'] = True
+        return _synthetic_402(url)
     last_error = None
     last_response = None
     for attempt in range(attempts):
@@ -92,6 +115,10 @@ def _post(url, **kwargs):
                 raise requests.Timeout('AI request deadline exceeded')
             response = requests.post(url, timeout=(connect_timeout, min(read_timeout, remaining - connect_timeout)), **kwargs)
             last_response = response
+            if response.status_code == 402:
+                with _billing_lock:
+                    _billing_cooldown_until = time.monotonic() + BILLING_COOLDOWN_SECONDS
+                return response
             if response.status_code not in TRANSIENT:
                 return response
             if attempt == attempts - 1:

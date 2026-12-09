@@ -794,6 +794,7 @@ class Runtime:
                 return dict(action='continue', state_version=snap['version'], catalog_option_photo=offered_option)
             offered_alternatives = bool(
                 last_reply.get('photo_offer_product') == focus
+                or last_reply.get('offered_match_ids')
                 or last_reply.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
                 or re.search(
                     r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك])',

@@ -330,12 +330,49 @@ class Responses:
                        if product and not market['matches'] and not market['browse']
                        and accepted and accepted[-1].get('photo_offer_product') == focus
                        else market['matches'])
+            if not matches:
+                # 1) Remember models just offered in recent accepted replies (e.g. customer says "اريد صورهم")
+                remembered_ids = []
+                for prev in reversed(accepted[-5:]):
+                    for pid in (prev.get('offered_match_ids') or []):
+                        if pid not in remembered_ids and pid in catalog.products:
+                            prod_c = catalog.products[pid]
+                            if prod_c.get('status', 'active') == 'active' and product_albums.stock_state(prod_c) == 'available':
+                                remembered_ids.append(pid)
+                    if remembered_ids:
+                        break
+                if not remembered_ids:
+                    recent_bot_text = checkout.normalized(' '.join(
+                        p.get('text', '') for p in accepted[-3:] if p.get('type') == 'text'
+                    ))
+                    if recent_bot_text:
+                        for pid, prod_c in catalog.products.items():
+                            if pid == focus or prod_c.get('status', 'active') != 'active' or product_albums.stock_state(prod_c) != 'available':
+                                continue
+                            pname = checkout.normalized(prod_c.get('product_name') or '').strip()
+                            if len(pname) >= 5 and pname in recent_bot_text and pid not in remembered_ids:
+                                remembered_ids.append(pid)
+                if remembered_ids:
+                    matches = [dict(product_id=pid, colors=[]) for pid in remembered_ids[:4]]
+            if not matches:
+                # 2) Re-run age/audience search across recent customer turns so short "اريد صورهم" keeps prior age/gender
+                recent_cust_text = '\n'.join(
+                    m.get('text', '') for m in messages[-6:] if m.get('actor') == 'customer' and m.get('text')
+                )
+                if recent_cust_text and recent_cust_text.strip() != current.strip():
+                    re_market = sales_intelligence.relevant(
+                        self.store.db, catalog, state, focus, recent_cust_text,
+                        requested=True, history=messages[:-1],
+                    )
+                    matches = re_market.get('matches') or []
+                if not matches and focus:
+                    matches = alternatives(catalog, focus, recent_cust_text or current, requested=True)['matches']
             pictured = []
             for match in matches:
                 photos = self.product_photos(catalog.get(match['product_id']), match.get('colors') or [])[:1]
                 if photos:
                     pictured.append((match, photos[0]))
-            parts = [photo for _, photo in pictured[:3]]
+            parts = [photo for _, photo in pictured[:4]]
             if pictured and pictured[0][0].get('clearance'):
                 match, photo = pictured[0]
                 offer = self.addon_reference(catalog, state, match, photo) if len(pictured) == 1 else None
@@ -345,10 +382,17 @@ class Responses:
                 parts.insert(1, caption)
             if len(pictured) > 1 and len(lines) == 1 and state.get('purchase_event') and not state.get('order_id'):
                 parts.append(dict(type='text', text='إذا عجبج واحد من هذني، گوليلي ياهو وأضيفه ويا الأول بنفس الطلب.'))
-            if not parts and not matches and market['browse']:
-                parts = [dict(type='text', text='هسه ما لقيت موديل ثاني متوفر يناسب هالطلب.')]
-            parts = parts[:5] or [self.no_photo([], 'الموديلات البديلة المتوفرة')]
-            return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
+            elif pictured and not any(p.get('type') == 'text' for p in parts):
+                alt_gender = self._customer_gender(scope, current, messages)
+                ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
+                parts.append(dict(type='text', text=ask_txt, question_field='product', question_key='product', question_stage='alternatives'))
+            if not parts:
+                alt_gender = self._customer_gender(scope, current, messages)
+                no_alt_txt = ('حالياً ما متوفر عندي غير موديل يناسب هالطلب أخي 🌷'
+                              if alt_gender == 'male'
+                              else 'حالياً ما متوفر عندي غير موديل يناسب هالطلب عيوني 🌷')
+                parts = [dict(type='text', text=no_alt_txt)]
+            return self.save(scope, key, reply_key, turn_id, snap['version'], parts[:5])
         addon = None
         if market['opportunity'] == 'clearance_addon' and market['matches']:
             match = market['matches'][0]
@@ -992,7 +1036,7 @@ class Responses:
             **({'consultant_guidance': outcome['consultant_guidance']} if outcome.get('consultant_guidance') else {}),
             question_field=question, goal=plan.get('goal',''), policies=policy,
             customer_message=current, requested_fields=requested,
-            copy_budget=600 if len(requested) > 1 or quote_turn or recommendations else 290,
+            copy_budget=300 if len(requested) > 1 or quote_turn or recommendations else 160,
             quote=quote if quote_turn else None, amounts=amounts, business_feedback=feedback,
             recommendations=recommendations, value_facts=value_facts,
             catalog_memory=dict(market, matches=[], opportunity=None) if market['opportunity'] and question != 'catalog.show_option' else market,
@@ -1150,6 +1194,14 @@ class Responses:
             if question == 'catalog.show_option' and text_parts:
                 text_parts[-1]['catalog_photo_offer'] = dict(product_id=market['matches'][0]['product_id'],
                     focus=focus, source_event=turn_id)
+        offered_ids = [
+            m['product_id'] for m in ((market.get('matches') or []) + ((recommendations or {}).get('matches') or []))
+            if isinstance(m, dict) and m.get('product_id')
+        ]
+        if offered_ids:
+            text_parts_offer = [p for p in parts if p['type'] == 'text']
+            if text_parts_offer:
+                text_parts_offer[-1]['offered_match_ids'] = list(dict.fromkeys(offered_ids))[:4]
         if question == 'purchase_intent':
             text_parts[-1]['cart_key'] = digest(lines)
         if addon and len(parts) <= 3:
@@ -1741,8 +1793,23 @@ class Responses:
             if gaps:
                 raise ValueError('reply.current_question: ' + '، '.join(gaps))
             value_facts = context.get('value_facts', {})
-            fabric = value_facts.get('fabric') or context.get('product_facts', {}).get('fabric')
-            validate_material(text, fabric, 'fabric' in context.get('requested_fields', ()))
+            pf = context.get('product_facts', {})
+            base_fabric = value_facts.get('fabric') or pf.get('fabric') or ''
+            # Include all verified material/lining/feel facts for the current product so verified
+            # lining materials (e.g., فرو / قطن in lining or fabric_feel) never falsely fail validation.
+            extra_material_bits = [
+                base_fabric,
+                value_facts.get('lining') or pf.get('lining') or '',
+                value_facts.get('fabric_feel') or pf.get('fabric_feel') or '',
+                pf.get('description') or '',
+                pf.get('notes') or '',
+                (context.get('current_product') or {}).get('name') or '',
+            ]
+            for f_item in (context.get('facts') or []):
+                if isinstance(f_item, dict) and f_item.get('field') in {'fabric', 'lining', 'fabric_feel', 'description', 'notes'}:
+                    extra_material_bits.append(str(f_item.get('value') or ''))
+            recorded_material = ' '.join(str(b) for b in extra_material_bits if b).strip() if base_fabric else ''
+            validate_material(text, recorded_material, 'fabric' in context.get('requested_fields', ()))
             clean_copy = checkout.normalized(text)
             if not context.get('progress', {}).get('fit') and re.search(
                     r'(?:يناسب|يرهم|ي(?:لبس|جي)(?:لج|لچ)?|تلبسينه)[^؟?.،\n]{0,27}'

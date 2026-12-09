@@ -2167,6 +2167,118 @@ class HybridSalesEngineTests(unittest.TestCase):
         pb_barg = hybrid_playbook.build_playbook('ايصير 22؟', store_id='baraah-kids', product=p028, catalog_stock='available')
         self.assertIn('objection_bargaining', pb_barg['situations'])
 
+    def test_dec09_validate_material_lining_negated_week_alt_photos_and_402_cooldown(self):
+        """Reproduces Dec-9 live failures:
+        1) rev#16583 / rev#16548 / rev#16536: verified فرو/قطن in lining/fabric_feel passes validate_parts!
+        2) rev#16546: negating 'أسبوع' while stating 24h-2d window passes copy_guard!
+        3) DROP 92d17e44: 'اريد صورهم' sends real photos of previously offered models instead of 'الصور مو متوفرة'!
+        4) HTTP 402 circuit breaker avoids hammering OpenRouter during credit exhaustion!
+        """
+        import json
+        from unittest.mock import Mock, patch
+        from account_app import ai_transport, sales_recovery
+        from account_app.sales_runtime import copy_guard
+        from account_app.sales_runtime.entrypoint import Entrypoint
+
+        # 1. validate_parts accepts verified lining/fabric_feel materials (فرو on P029, قطن on P028)
+        # while still rejecting unverified fabricated materials (قديفة)!
+        store, _, _ = _make_store_and_catalog()
+        db = store.db
+        products = [
+            {'store_id': 'baraah-kids', 'product_id': 'P029', 'product_name': 'قمصلة محير',
+             'stock': 'متوفر', 'status': 'active', 'price': '18000', 'colors': 'بيجي، وردي',
+             'sizes': 'من 5 الى 13 سنة', 'fabric': 'القماش تركي', 'lining': 'مبطن فرو',
+             'fabric_feel': 'خامة خارجية ووتر بروف تركي درجة أولى ومبطنة فرو',
+             'audience': 'girls', 'product_type': 'outerwear', 'image_url': 'https://cdn.test/p029.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب',
+             'stock': 'متوفر', 'status': 'active', 'price': '12000', 'colors': 'وردي، ماروني',
+             'sizes': 'من 2 الى 8 سنوات', 'fabric': 'القماش تركي', 'lining': 'مبطن فرو',
+             'audience': 'girls', 'product_type': 'tracksuits', 'image_url': 'https://cdn.test/p024.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P020', 'product_name': 'سوت بناتي',
+             'stock': 'متوفر', 'status': 'active', 'price': '15000', 'colors': 'وردي، أوف وايت',
+             'sizes': 'من 1 الى 4 سنوات', 'fabric': 'القماش تركي',
+             'audience': 'girls', 'product_type': 'tracksuits', 'image_url': 'https://cdn.test/p020.jpg'},
+        ]
+        cat = Catalog('baraah-kids', products)
+        resp = Responses(store, lambda s: cat, Mock())
+        ctx_p029 = {
+            'question_field': None,
+            'next_step': {'field': None, 'options': []},
+            'action_results': {'order_saved': False, 'delivery_time': '24 ساعة إلى يومين'},
+            'greeting': {'omit_welcome': True, 'omit_return_salam': True},
+            'amounts': {},
+            'customer_message': 'البيجي فرو مو هو بناتي',
+            'requested_fields': ['lining'],
+            'policies': {'delivery_time': '24 ساعة إلى يومين'},
+            'progress': {},
+            'value_facts': {'fabric': 'القماش تركي', 'lining': 'مبطن فرو', 'fabric_feel': 'خامة خارجية ووتر بروف ومبطنة فرو'},
+            'product_facts': {'fabric': 'القماش تركي', 'lining': 'مبطن فرو'},
+            'facts': [{'product_id': 'P029', 'field': 'lining', 'value': 'مبطن فرو'}],
+            'current_product': {'name': 'قمصلة محير'},
+        }
+        validated = resp.validate_parts(
+            [{'type': 'text', 'text': 'أي حياتي بناتي، خامتها تركية ومبطنة فرو دافي 🌸'}],
+            ctx_p029, cat, strict=True,
+        )
+        self.assertIn('فرو', validated[0]['text'])
+        with self.assertRaisesRegex(ValueError, 'reply.fabric'):
+            resp.validate_parts(
+                [{'type': 'text', 'text': 'أي حياتي، خامتها قديفة كوري 🌸'}],
+                ctx_p029, cat, strict=True,
+            )
+
+        # 2. Negated week deferral with approved 24h-2d window passes copy_guard (rev#16546)
+        copy_guard.validate_fulfillment(
+            [{'type': 'text', 'text': 'حبيبتي ما نكدر نأجله للأسبوع الجاي لأن التوصيل خلال 24 ساعة إلى يومين 🌸'}],
+            {'order_saved': False, 'delivery_time': 'من 24 ساعة إلى يومين'},
+        )
+
+        # 3. 'اريد صورهم' sends real photos of offered models instead of 'الصور مو متوفرة' (DROP 92d17e44)
+        self.assertTrue(sales_recovery.alternative_photo_request('اريد صورهم', offered=True))
+        photos_fn = lambda prod, cols, include_unavailable=False: (
+            [{'type': 'image', 'product_id': prod['product_id'], 'url': prod['image_url']}]
+            if prod.get('image_url') else []
+        )
+        entry = Entrypoint(
+            db, lambda s: products, lambda s, p: 5000,
+            Mock(return_value={'intent': 'continue', 'changes': [], 'contact': {}, 'answer': {}}),
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تدلل'}]),
+            product_photos=photos_fn,
+        )
+        sc = Scope('baraah-kids', 'zernio', 'acc1', 'baraah-kids::zn-want-photos')
+        store.append(sc, 'm1', kind='message', actor='customer', payload={'text': 'اريد بناتي لعمر 3 و4 سنوات', 'media_kind': 'text'})
+        st = store.snapshot(sc)['data']
+        st['focus_product_id'] = 'P029'
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st), sc.key))
+        db.execute(
+            "INSERT INTO sales_v2_outbox (scope, reply_key, part_index, state_version, status, payload) "
+            "VALUES (?, 'r1', 0, 1, 'accepted', ?)",
+            (sc.key, json.dumps({'type': 'text', 'text': 'متوفر تراك بناتي سحاب وسوت بناتي لعمر 3 و4 سنوات.',
+                                 'offered_match_ids': ['P024', 'P020']})),
+        )
+        db.commit()
+        res = entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc1',
+                            sender_id='baraah-kids::zn-want-photos', message_id='m2', text='اريد صورهم')
+        self.assertEqual('continue', res['action'])
+        sent = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND reply_key<>'r1' ORDER BY id ASC", (sc.key,)
+        ).fetchall()]
+        sent_urls = [p['url'] for p in sent if p.get('type') == 'image']
+        self.assertIn('https://cdn.test/p024.jpg', sent_urls)
+        self.assertIn('https://cdn.test/p020.jpg', sent_urls)
+        self.assertFalse(any('مو متوفرة' in (p.get('text') or '') for p in sent))
+
+        # 4. HTTP 402 circuit breaker blocks redundant network calls during cooldown
+        ai_transport.reset_billing_cooldown()
+        fake_402 = Mock(status_code=402, headers={}, content=b'{}')
+        with patch.object(ai_transport.requests, 'post', return_value=fake_402) as mocked_post:
+            r1 = ai_transport.post('https://openrouter.ai/api/v1/chat/completions', json={'model': 'google/gemini-3.8-flash'})
+            r2 = ai_transport.post('https://openrouter.ai/api/v1/chat/completions', json={'model': 'google/gemini-3.8-flash'})
+            self.assertEqual(402, r1.status_code)
+            self.assertEqual(402, r2.status_code)
+            self.assertEqual(1, mocked_post.call_count)  # 2nd call short-circuited cleanly!
+        ai_transport.reset_billing_cooldown()
+
 
 if __name__ == '__main__':
     unittest.main()

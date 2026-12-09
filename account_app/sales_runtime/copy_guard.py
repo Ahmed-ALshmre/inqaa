@@ -66,7 +66,13 @@ def validate_fulfillment(parts, proof):
     window = normalized(proof.get('delivery_time'))
     if re.search(r'24\s*ساع[هة].{0,25}يومين', window) and re.search(
             r'(?:[3-9]|ثلاث[هة]?|اربع[هة]?|خمس[هة]?)\s*(?:ايام|يوم)|(?:اسبوع|اسبوعين)', text):
-        raise ValueError('reply.delivery_time: use the approved 24-hour to two-day window')
+        # Allow explicitly negating a week-long delay/deferral when also stating the approved 24h-2d window
+        negated_week = bool(
+            re.search(r'(?:ما\s*(?:نكدر|نگدر|نقدر|يصير)|مو|لا\s*(?:يمكن|نكدر)).{0,35}(?:اسبوع|اسبوعين)', text)
+            and re.search(r'24\s*ساع[هة].{0,25}يومين|يوم(?:ين|\s+الى\s+يومين)', text)
+        )
+        if not negated_week:
+            raise ValueError('reply.delivery_time: use the approved 24-hour to two-day window')
 
 
 def validate_copy(parts,question,action_results=None):
