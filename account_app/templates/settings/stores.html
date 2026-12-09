@@ -14,13 +14,21 @@
       <div class="col-md-6"><label class="form-label" for="mengerApiKey">مفتاح API الموحد</label><input class="form-control" type="password" name="api_key" id="mengerApiKey" dir="ltr" autocomplete="new-password"><label class="small mt-2"><input type="checkbox" name="clear_api_key"> حذف المفتاح المحفوظ</label></div>
       <div class="col-md-6"><label class="form-label" for="mengerSource">اسم المشروع المرسل (source)</label><input class="form-control" name="source" id="mengerSource" dir="ltr" value="lamsa-project" required></div>
     </div>
+    <hr class="my-3">
+    <h3 class="h6 mb-2">ربط قراءة المخزن (Warehouse Read API)</h3>
+    <p class="small text-muted mb-2">للقراءة فقط: يقرأ كميات المنتجات والقياسات والألوان المتبقية من مخزن Menger بدون تعديل أو خصم. المفتاح مستقل عن مفتاح الطلبات (32 حرفاً على الأقل)، ويمكن ضبطه هنا أو في متغير البيئة <code>MENGER_WAREHOUSE_READ_API_KEY</code>.</p>
+    <div class="row g-3">
+      <div class="col-md-6"><label class="form-label" for="mengerWarehouseBaseUrl">رابط مخزن Menger (اختياري)</label><input class="form-control" type="url" name="warehouse_base_url" id="mengerWarehouseBaseUrl" dir="ltr" placeholder="https://web-production-b168b0.up.railway.app"></div>
+      <div class="col-md-6"><label class="form-label" for="mengerWarehouseApiKey">مفتاح قراءة المخزن (MENGER_WAREHOUSE_READ_API_KEY)</label><input class="form-control" type="password" name="warehouse_api_key" id="mengerWarehouseApiKey" dir="ltr" autocomplete="new-password"><label class="small mt-2"><input type="checkbox" name="clear_warehouse_api_key"> حذف مفتاح قراءة المخزن المحفوظ</label></div>
+    </div>
     <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
       <button class="btn btn-primary" type="submit">حفظ الربط الموحد</button>
       <button class="btn btn-outline-success" type="button" id="syncMengerStores"><i class="fas fa-link"></i> اختبار الربط ومزامنة المتاجر</button>
+      <button class="btn btn-outline-primary" type="button" id="testMengerWarehouse"><i class="fas fa-boxes"></i> اختبار قراءة المخزن</button>
       <span role="status"></span>
     </div>
   </form>
 </section>
 <section class="admin-panel mt-3"><h2>المتاجر الحالية</h2><button class="btn btn-outline-primary mb-3" type="button" id="refreshMengerStores">فحص الاتصال وجلب متاجر مينجر</button><p id="mengerStoresStatus" role="status"></p><div class="admin-list" id="storesList"></div></section>
 {% endblock %}
-{% block scripts %}<script src="/static/js/stores.js?v=7"></script>{% endblock %}
+{% block scripts %}<script src="/static/js/stores.js?v=8"></script>{% endblock %}

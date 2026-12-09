@@ -1,0 +1,417 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+import account_app.app as app_module
+from account_app import menger, variant_inventory, warehouse_sync
+
+
+VALID_WAREHOUSE_KEY = 'w' * 40
+
+
+def _resp(status=200, payload=None):
+    return Mock(
+        status_code=status,
+        json=Mock(return_value=payload if payload is not None else {}),
+    )
+
+
+class WarehouseClientAndOverlayTests(unittest.TestCase):
+    def setUp(self):
+        warehouse_sync.clear_cache()
+        self.db = sqlite3.connect(':memory:')
+        self.db.row_factory = sqlite3.Row
+        menger.init_db(self.db)
+        variant_inventory.init(self.db)
+        warehouse_sync.init_db(self.db)
+        self.db.commit()
+        self.env = patch.dict('os.environ', {
+            'MENGER_ORDERS_API_URL': 'https://orders.example/api/v1/orders',
+            'MENGER_ORDERS_API_KEY': 'orders-only-key-' + ('x' * 30),
+            'MENGER_WAREHOUSE_READ_API_KEY': '',
+            'MENGER_BASE_URL': '',
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.db.close)
+        self.addCleanup(warehouse_sync.clear_cache)
+
+    def test_never_falls_back_to_orders_api_key(self):
+        cfg = warehouse_sync.config(self.db, public=True)
+        self.assertFalse(cfg['configured'])
+        self.assertFalse(cfg['key_configured'])
+        with self.assertRaises(warehouse_sync.WarehouseSyncError) as ctx:
+            warehouse_sync.fetch_items(self.db)
+        self.assertEqual(ctx.exception.code, 'not_configured')
+
+    def test_pagination_deduplication_clamping_and_no_redirects(self):
+        menger.save_connection(self.db, {
+            'api_url': 'https://menger.example/api/v1/orders',
+            'source': 'lamsa-project',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        page1 = _resp(200, {
+            'ok': True,
+            'items': [
+                {
+                    'id': 'item-1', 'name': 'فستان ملكي', 'sku': 'SKU-1', 'unit': 'قطعة',
+                    'quantity': 5, 'minimum_quantity': 2, 'is_low': False,
+                    'location': 'رف A', 'unallocated_quantity': 0,
+                    'updated_at': '2026-12-07T09:15:00Z',
+                    'variants': [
+                        {'id': 'v1', 'color': 'أسود', 'size': '44', 'quantity': 3},
+                        {'id': 'v2', 'color': 'وردي', 'size': '46', 'quantity': -2},
+                    ],
+                    'linked_products': [{'product_id': 'rp-1', 'product_name': 'فستان', 'store_id': 'st-1', 'store_name': 'لمسة'}],
+                },
+            ],
+            'pagination': {'limit': 1, 'offset': 0, 'next_offset': 1},
+        })
+        page2 = _resp(200, {
+            'ok': True,
+            'items': [
+                {'id': 'item-1', 'name': 'duplicate', 'quantity': 99, 'variants': []},
+                {'id': 'item-2', 'name': 'تراك ولادي', 'sku': 'SKU-2', 'quantity': -4, 'variants': []},
+            ],
+            'pagination': {'limit': 1, 'offset': 1, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', side_effect=[page1, page2]) as get_mock:
+            items = warehouse_sync.fetch_items(self.db, store_id='st-1', query='فستان', limit=1)
+        self.assertEqual(get_mock.call_count, 2)
+        for call in get_mock.call_args_list:
+            self.assertEqual(call.args[0], 'https://menger.example/api/v1/warehouse')
+            self.assertIs(call.kwargs['allow_redirects'], False)
+            self.assertEqual(call.kwargs['headers']['Authorization'], 'Bearer ' + VALID_WAREHOUSE_KEY)
+            self.assertEqual(call.kwargs['headers']['Cache-Control'], 'no-store')
+        self.assertEqual([i['id'] for i in items], ['item-1', 'item-2'])
+        self.assertEqual(items[0]['quantity'], 5)
+        self.assertEqual(items[0]['variants'][1]['quantity'], 0)
+        self.assertEqual(items[1]['quantity'], 0)
+
+    def test_error_codes_and_redirect_blocking_never_leak_key(self):
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        cases = [
+            (_resp(302), 'redirect_blocked'),
+            (_resp(401, {'ok': False, 'error': 'unauthorized'}), 'unauthorized'),
+            (_resp(404, {'ok': False, 'error': 'store_not_found'}), 'store_not_found'),
+            (_resp(503, {'ok': False, 'error': 'integration_not_configured'}), 'integration_not_configured'),
+            (_resp(503, {'ok': False, 'error': 'database_unavailable'}), 'database_unavailable'),
+        ]
+        for mock_resp, expected_code in cases:
+            with self.subTest(code=expected_code):
+                with patch.object(warehouse_sync.requests, 'get', return_value=mock_resp):
+                    with self.assertRaises(warehouse_sync.WarehouseSyncError) as ctx:
+                        warehouse_sync.fetch_items(self.db)
+                self.assertEqual(ctx.exception.code, expected_code)
+                self.assertNotIn(VALID_WAREHOUSE_KEY, str(ctx.exception))
+
+    def test_toggle_on_and_off_runtime_overlay_and_read_only_allocate(self):
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        # Also seed local SQLite variant stock to prove warehouse overrides it and allocate NEVER deducts it.
+        variant_inventory.replace(self.db, 'default', 'P001', [
+            {'color': 'اسود', 'size': '44', 'quantity': 9},
+        ])
+        self.db.commit()
+
+        product = {
+            'product_id': 'P001',
+            'store_id': 'default',
+            'product_name': 'فستان ملكي',
+            'status': 'active',
+            'stock': 'متوفر',
+            'colors': 'أسود، وردي',
+            'sizes': '44، 46',
+            'size_system': 'clothing',
+        }
+        api_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-1', 'name': 'فستان ملكي', 'sku': 'M-01',
+                'quantity': 2, 'is_low': True,
+                'variants': [
+                    {'id': 'v1', 'color': 'أسود', 'size': '44', 'quantity': 2},
+                    {'id': 'v2', 'color': 'وردي', 'size': '46', 'quantity': 0},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=api_payload):
+            link, sync = warehouse_sync.save_link(self.db, 'default', 'P001', {
+                'enabled': True, 'warehouse_item_id': 'wh-1', 'warehouse_item_name': 'فستان ملكي',
+            })
+            self.assertTrue(link['enabled'])
+            self.assertEqual(sync['synced'], 1)
+            loaded = variant_inventory.with_stock(self.db, 'default', [product])[0]
+
+        self.assertEqual(loaded['stock'], 'متوفر')
+        self.assertEqual(loaded['stock_quantity'], '2')
+        self.assertIn('limited_stock', loaded.get('sales_cues') or [])
+        view = variant_inventory.sales_view(loaded)
+        self.assertEqual(view['colors'], 'أسود')
+        self.assertEqual(view['sizes'], '44')
+        self.assertEqual(view['stock_quantity'], 2)
+
+        # Trying to allocate an OOS variant raises StockError.
+        with self.assertRaises(variant_inventory.StockError):
+            variant_inventory.allocate(
+                self.db, 501, 'default',
+                [{'product_id': 'P001', 'color': 'وردي', 'size': '46', 'quantity': 1}],
+                [loaded],
+            )
+
+        # Booking an in-stock warehouse variant succeeds WITHOUT decrementing local SQLite stock!
+        variant_inventory.allocate(
+            self.db, 502, 'default',
+            [{'product_id': 'P001', 'color': 'أسود', 'size': '44', 'quantity': 2}],
+            [loaded],
+        )
+        local_rows = variant_inventory.rows_by_product(self.db, 'default')['P001']
+        self.assertEqual(local_rows[0]['quantity'], 9)
+
+        # Disabling warehouse sync on this product restores local manual stock immediately.
+        warehouse_sync.save_link(self.db, 'default', 'P001', {'enabled': False}, sync_now=False)
+        reverted = variant_inventory.with_stock(self.db, 'default', [product])[0]
+        self.assertNotIn('_warehouse_live', reverted)
+        self.assertEqual(reverted['variant_stock'][0]['quantity'], 9)
+
+    def test_size_only_variants_preserve_colors_and_stale_cache_survives_outage(self):
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        product = {
+            'product_id': 'P002', 'store_id': 'default', 'product_name': 'تراك',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'أزرق، رصاصي',
+            'sizes': '38، 40', 'size_system': 'clothing',
+        }
+        api_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-2', 'name': 'تراك', 'quantity': 3,
+                'variants': [
+                    {'id': 'v1', 'color': '', 'size': '38', 'quantity': 3},
+                    {'id': 'v2', 'color': '', 'size': '40', 'quantity': 0},
+                ],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=api_payload):
+            warehouse_sync.save_link(self.db, 'default', 'P002', {
+                'enabled': True, 'warehouse_item_id': 'wh-2', 'warehouse_item_name': 'تراك',
+            })
+
+        # Simulate Menger outage after cache expires — must fall back to cached DB snapshot, never crash!
+        warehouse_sync.clear_cache()
+        with patch.object(warehouse_sync.requests, 'get', side_effect=requests.Timeout('down')):
+            loaded = variant_inventory.with_stock(self.db, 'default', [product])[0]
+        view = variant_inventory.sales_view(loaded)
+        self.assertEqual(view['colors'], 'أزرق، رصاصي')
+        self.assertEqual(view['sizes'], '38')
+        self.assertEqual(view['stock'], 'متوفر')
+
+    def test_item_without_variants_uses_total_quantity_and_zero_marks_oos(self):
+        menger.save_connection(self.db, {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        product = {
+            'product_id': 'P003', 'store_id': 'default', 'product_name': 'حقيبة',
+            'status': 'active', 'stock': 'متوفر', 'colors': 'أسود', 'size_system': 'none',
+        }
+        api_payload = _resp(200, {
+            'ok': True,
+            'items': [{'id': 'wh-3', 'name': 'حقيبة', 'quantity': 0, 'variants': [], 'linked_products': []}],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=api_payload):
+            warehouse_sync.save_link(self.db, 'default', 'P003', {
+                'enabled': True, 'warehouse_item_id': 'wh-3', 'warehouse_item_name': 'حقيبة',
+            })
+            loaded = variant_inventory.with_stock(self.db, 'default', [product])[0]
+        self.assertEqual(loaded['stock'], 'نفذ')
+        self.assertEqual(loaded['stock_quantity'], '0')
+        self.assertNotIn('variant_stock', loaded)
+
+
+class WarehouseDashboardApiTests(unittest.TestCase):
+    def setUp(self):
+        warehouse_sync.clear_cache()
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_db = app_module.DB_PATH
+        self.old_products = app_module.PRODUCTS_FILE
+        app_module.DB_PATH = str(Path(self.temp.name) / 'test.db')
+        products_path = Path(self.temp.name) / 'products.json'
+        products_path.write_text(json.dumps([{
+            'product_id': 'P101',
+            'store_id': 'default',
+            'product_name': 'فستان تجريبي',
+            'price': '25000',
+            'status': 'active',
+            'stock': 'متوفر',
+            'colors': 'أسود، بيج',
+            'sizes': '42، 44',
+            'size_system': 'clothing',
+        }], ensure_ascii=False), encoding='utf-8')
+        app_module.PRODUCTS_FILE = str(products_path)
+        app_module.init_db()
+        self.ctx = app_module.app.app_context()
+        self.ctx.push()
+        self.client = app_module.app.test_client()
+        with self.client.session_transaction() as sess:
+            sess['dashboard_authenticated'] = True
+            sess['csrf_token'] = 'csrf-ok'
+        self.headers = {'X-CSRF-Token': 'csrf-ok'}
+
+    def tearDown(self):
+        self.ctx.pop()
+        app_module.DB_PATH = self.old_db
+        app_module.PRODUCTS_FILE = self.old_products
+        warehouse_sync.clear_cache()
+        self.temp.cleanup()
+
+    def test_settings_save_secret_stripping_in_backup_and_warehouse_test_route(self):
+        bad = self.client.put('/api/settings/menger', json={
+            'source': 'lamsa-project', 'warehouse_api_key': 'too-short',
+        }, headers=self.headers)
+        self.assertEqual(bad.status_code, 400)
+
+        saved = self.client.put('/api/settings/menger', json={
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example/api/v1/warehouse',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        }, headers=self.headers)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertNotIn(VALID_WAREHOUSE_KEY, saved.get_data(as_text=True))
+        conn = saved.get_json()['connection']
+        self.assertTrue(conn['warehouse_key_configured'])
+        self.assertTrue(conn['warehouse_configured'])
+        self.assertEqual(conn['warehouse_base_url'], 'https://menger.example')
+
+        # Backup DB must strip warehouse_api_key!
+        bio = app_module._backup_sqlite_file_to_bytes(app_module.DB_PATH)
+        backup_path = Path(self.temp.name) / 'backup.db'
+        backup_path.write_bytes(bio.getvalue())
+        bconn = sqlite3.connect(str(backup_path))
+        try:
+            row = bconn.execute('SELECT api_key, warehouse_api_key FROM menger_connection WHERE id=1').fetchone()
+            self.assertEqual(row, ('', ''))
+        finally:
+            bconn.close()
+
+        # Test route reads live items via mocked requests.get
+        api_payload = _resp(200, {
+            'ok': True,
+            'items': [{'id': 'wh-1', 'name': 'فستان تجريبي', 'quantity': 7, 'variants': []}],
+            'pagination': {'limit': 20, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=api_payload):
+            res = self.client.post('/api/settings/menger/warehouse-test', json={}, headers=self.headers)
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertEqual(res.get_json()['count'], 1)
+        self.assertNotIn(VALID_WAREHOUSE_KEY, res.get_data(as_text=True))
+
+    def test_product_card_endpoints_csrf_link_toggle_and_sync(self):
+        menger.save_connection(app_module.get_db(), {
+            'source': 'lamsa-project',
+            'warehouse_base_url': 'https://menger.example',
+            'warehouse_api_key': VALID_WAREHOUSE_KEY,
+        })
+        menger.save_settings(app_module.get_db(), 'default', {'store_id': 'remote-lamsa'})
+        app_module.get_db().commit()
+
+        # CSRF required on PUT /warehouse
+        no_csrf = self.client.put('/api/products/manage/P101/warehouse', json={'enabled': False})
+        self.assertEqual(no_csrf.status_code, 403)
+
+        # Cannot enable without selecting an item
+        missing_item = self.client.put(
+            '/api/products/manage/P101/warehouse',
+            json={'enabled': True, 'warehouse_item_id': ''},
+            headers=self.headers,
+        )
+        self.assertEqual(missing_item.status_code, 400)
+
+        # Browse endpoint passes server-side remote_store_id
+        browse_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-101', 'name': 'فستان مخزن', 'sku': 'F-101', 'quantity': 4,
+                'variants': [
+                    {'id': 'v1', 'color': 'أسود', 'size': '42', 'quantity': 4},
+                    {'id': 'v2', 'color': 'بيج', 'size': '44', 'quantity': 0},
+                ],
+                'linked_products': [{'product_id': 'rp-101', 'product_name': 'فستان', 'store_id': 'remote-lamsa', 'store_name': 'لمسة'}],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=browse_payload) as get_mock:
+            res = self.client.get('/api/warehouse/items?q=فستان')
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertEqual(get_mock.call_args.kwargs['params']['store_id'], 'remote-lamsa')
+        self.assertEqual(res.get_json()['items'][0]['id'], 'wh-101')
+
+        # Link and enable from product card
+        with patch.object(warehouse_sync.requests, 'get', return_value=browse_payload):
+            linked = self.client.put('/api/products/manage/P101/warehouse', json={
+                'enabled': True,
+                'warehouse_item_id': 'wh-101',
+                'warehouse_item_name': 'فستان مخزن',
+                'warehouse_sku': 'F-101',
+                'remote_product_id': 'rp-101',
+            }, headers=self.headers)
+        self.assertEqual(linked.status_code, 200, linked.get_json())
+        body = linked.get_json()
+        self.assertTrue(body['warehouse_link']['enabled'])
+        self.assertEqual(body['warehouse_link']['last_quantity'], 4)
+        self.assertEqual(body['stock_state'], 'available')
+
+        # Manual sync updates quantity to 0 -> stock_state becomes 'out'!
+        sold_out_payload = _resp(200, {
+            'ok': True,
+            'items': [{
+                'id': 'wh-101', 'name': 'فستان مخزن', 'sku': 'F-101', 'quantity': 0,
+                'variants': [{'id': 'v1', 'color': 'أسود', 'size': '42', 'quantity': 0}],
+                'linked_products': [],
+            }],
+            'pagination': {'limit': 100, 'offset': 0, 'next_offset': None},
+        })
+        with patch.object(warehouse_sync.requests, 'get', return_value=sold_out_payload):
+            synced = self.client.post('/api/products/manage/P101/warehouse/sync', json={}, headers=self.headers)
+        self.assertEqual(synced.status_code, 200, synced.get_json())
+        self.assertEqual(synced.get_json()['warehouse_link']['last_quantity'], 0)
+        self.assertEqual(synced.get_json()['stock_state'], 'out')
+
+        # GET /api/products/manage returns warehouse_link & warehouse_config
+        managed = self.client.get('/api/products/manage').get_json()
+        self.assertTrue(managed['warehouse_config']['configured'])
+        p101 = managed['products'][0]
+        self.assertTrue(p101['warehouse_link']['enabled'])
+        self.assertEqual(p101['catalog_meta']['stock_state'], 'out')
+
+        # Toggle OFF from product card restores manual stock_state ('available')!
+        disabled = self.client.put('/api/products/manage/P101/warehouse', json={
+            'enabled': False,
+        }, headers=self.headers)
+        self.assertEqual(disabled.status_code, 200, disabled.get_json())
+        self.assertFalse(disabled.get_json()['warehouse_link']['enabled'])
+        self.assertEqual(disabled.get_json()['stock_state'], 'available')
+
+
+if __name__ == '__main__':
+    unittest.main()

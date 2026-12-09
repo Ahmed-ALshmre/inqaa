@@ -8,6 +8,8 @@ let savingProduct = false;
 let stockRevision = '';
 let stockSnapshot = '';
 let savedStockMode = 'general';
+let warehouseConfig = {configured: false};
+let warehouseBrowseItems = [];
 const catalogSchema = JSON.parse(document.getElementById('catalogSchema')?.textContent || '{"audiences":{},"product_types":{}}');
 const byId = id => document.getElementById(id);
 
@@ -60,6 +62,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderStockMode();
     markProductDirty();
   });
+  byId('warehouseSyncEnabled')?.addEventListener('change', onWarehouseToggleChange);
+  byId('warehouseLoadItemsBtn')?.addEventListener('click', () => loadWarehouseItems());
+  byId('warehouseSearchInput')?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); loadWarehouseItems(); }
+  });
+  byId('warehouseSyncNowBtn')?.addEventListener('click', syncCurrentProductWarehouse);
+  byId('warehouseUnlinkBtn')?.addEventListener('click', unlinkCurrentProductWarehouse);
   byId('relatedProductsSearch').addEventListener('input', renderRelatedProducts);
   byId('productId').addEventListener('input', renderRelatedProducts);
   byId('productType').addEventListener('change',()=>{
@@ -128,6 +137,7 @@ async function loadProducts(force = false) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'فشل تحميل المنتجات');
     allProducts = data.products || [];
+    warehouseConfig = data.warehouse_config || {configured: false};
     Object.assign(catalogSchema,data.catalog_schema||{});renderProductTypeOptions();
     renderGroupLists(); renderProducts();
     if (currentProductId && allProducts.some(p => p.product_id === currentProductId)) editProduct(currentProductId, true);
@@ -170,7 +180,13 @@ function renderProducts() {
     const stateLabel = {available:'متوفر',out:'غير متوفر',unknown:'يحتاج تأكيد',hidden:'مخفي'}[state];
     const image = (product.image_urls || [])[0];
     const audience = catalogSchema.audiences[product.audience || product.catalog_meta?.audience] || 'غير مصنف';
-    button.innerHTML = `<span class="product-row-image">${image ? `<img src="${escAttr(image)}" alt="" loading="lazy">` : '<i class="bi bi-image"></i>'}</span><span class="product-row-info"><span class="product-row-name">${esc(product.product_name)}</span><span class="product-row-meta">${esc(product.product_id)} · ${esc(product.price || 'السعر غير محدد')}</span><span class="catalog-row-foot"><span class="catalog-stock ${state}">${stateLabel}</span><span class="catalog-audience-tag">${esc(audience)}</span></span></span>`;
+    const wlink = product.warehouse_link || {};
+    const warehouseBadge = wlink.warehouse_item_id
+      ? (wlink.enabled
+        ? `<span class="catalog-warehouse-pill">مخزن API${wlink.last_quantity != null ? `: ${wlink.last_quantity}` : ''}</span>`
+        : '<span class="catalog-warehouse-pill paused">مخزن موقوف</span>')
+      : '';
+    button.innerHTML = `<span class="product-row-image">${image ? `<img src="${escAttr(image)}" alt="" loading="lazy">` : '<i class="bi bi-image"></i>'}</span><span class="product-row-info"><span class="product-row-name">${esc(product.product_name)}</span><span class="product-row-meta">${esc(product.product_id)} · ${esc(product.price || 'السعر غير محدد')}</span><span class="catalog-row-foot"><span class="catalog-stock ${state}">${stateLabel}</span>${warehouseBadge}<span class="catalog-audience-tag">${esc(audience)}</span></span></span>`;
     button.addEventListener('click', () => editProduct(product.product_id)); target.append(button);
   }
   updateProductNavigation();
@@ -190,6 +206,7 @@ function newProduct(rerender = true, force = false) {
   byId('deleteProductBtn').hidden = true; byId('productFormError').hidden = true;
   byId('recommendationPreview').replaceChildren();
   renderVariantStock();
+  renderWarehouseSync(null);
   renderImagePreview(); renderRelatedProducts(); updateSizeFields(); updateProductSummary();
   showProductTab('basics'); rememberProductSnapshot();
   if (rerender) { renderProducts(); showProductEditor(); } else updateProductNavigation();
@@ -233,6 +250,7 @@ function editProduct(productId, force = false) {
   byId('deleteProductBtn').hidden = false; byId('productFormError').hidden = true;
   byId('recommendationPreview').replaceChildren();
   renderVariantStock(product);
+  renderWarehouseSync(product);
   renderImagePreview(); renderProducts(); renderRelatedProducts(); updateSizeFields(); updateProductSummary(); rememberProductSnapshot();
   showProductEditor();
   if (window.innerWidth < 741 && !force) document.querySelector('.catalog-editor').scrollIntoView({behavior:'smooth',block:'start'});
@@ -733,4 +751,224 @@ function esc(s) {
 
 function escAttr(s) {
   return esc(s).replace(/`/g, '&#096;');
+}
+
+function renderWarehouseSync(product) {
+  const isNew = !product;
+  byId('warehouseSyncNew').hidden = !isNew;
+  byId('warehouseSyncBox').hidden = isNew;
+  byId('warehouseSyncStatus').textContent = '';
+  const summaryBtn = byId('productSummaryWarehouse');
+  if (isNew) {
+    if (summaryBtn) summaryBtn.hidden = true;
+    return;
+  }
+  const link = product.warehouse_link || {};
+  byId('warehouseConfigNotice').hidden = Boolean(warehouseConfig?.configured);
+  const toggle = byId('warehouseSyncEnabled');
+  toggle.checked = Boolean(link.enabled);
+  byId('warehouseToggleLabel').textContent = link.enabled
+    ? 'ربط المخزن مفعّل لهذا المنتج (API)'
+    : 'تفعيل قراءة المخزن لهذا المنتج (API)';
+  const hasItem = Boolean(link.warehouse_item_id);
+  byId('warehouseSelectedBox').hidden = !hasItem;
+  if (hasItem) {
+    byId('warehouseSelectedName').textContent = link.warehouse_item_name || link.warehouse_item_id;
+    const metaParts = [
+      link.warehouse_sku ? `SKU: ${link.warehouse_sku}` : '',
+      `ID: ${link.warehouse_item_id}`,
+      link.last_synced_at_baghdad ? `آخر مزامنة: ${link.last_synced_at_baghdad}` : 'لم يُزامن بعد',
+    ].filter(Boolean);
+    byId('warehouseSelectedMeta').textContent = metaParts.join(' · ');
+    const stats = [];
+    if (link.last_quantity != null) {
+      const qtyClass = link.last_quantity <= 0 ? 'out' : link.last_is_low ? 'low' : '';
+      stats.push(`<span class="catalog-warehouse-stat ${qtyClass}">المتبقي الكلي: ${esc(link.last_quantity)}${link.last_unit ? ' ' + esc(link.last_unit) : ''}</span>`);
+    }
+    if (link.last_is_low) stats.push('<span class="catalog-warehouse-stat low">مخزون منخفض</span>');
+    if (link.last_location) stats.push(`<span class="catalog-warehouse-stat">الموقع: ${esc(link.last_location)}</span>`);
+    stats.push(`<span class="catalog-warehouse-stat ${link.enabled ? '' : 'low'}">${link.enabled ? 'الحالة: مفعّل بالرد الآلي' : 'الحالة: موقوف (يعمل باليدوي)'}</span>`);
+    byId('warehouseSelectedStats').innerHTML = stats.join('');
+    const variants = Array.isArray(link.last_variants) ? link.last_variants : [];
+    byId('warehouseSelectedVariants').innerHTML = variants.length
+      ? variants.map(v => {
+          const label = [v.color, v.size].filter(Boolean).join(' / ') || 'عام';
+          const out = Number(v.quantity || 0) <= 0;
+          return `<span class="catalog-warehouse-chip ${out ? 'out' : ''}">${esc(label)}: ${esc(v.quantity ?? 0)}</span>`;
+        }).join('')
+      : '<span class="small text-muted">لا توجد تركيبات ألوان/قياسات مفصّلة لهذا الصنف (يعتمد الكمية الكلية).</span>';
+    const errEl = byId('warehouseSelectedError');
+    errEl.hidden = !link.last_error;
+    errEl.textContent = link.last_error || '';
+  }
+  if (summaryBtn) {
+    if (hasItem) {
+      summaryBtn.hidden = false;
+      summaryBtn.classList.toggle('paused', !link.enabled);
+      const qtyText = link.last_quantity != null ? ` · متبقي ${link.last_quantity}` : '';
+      summaryBtn.innerHTML = link.enabled
+        ? `<i class="bi bi-box-seam"></i> مخزن API مفعّل${esc(qtyText)}`
+        : '<i class="bi bi-pause-circle"></i> مخزن API موقوف';
+    } else {
+      summaryBtn.hidden = true;
+    }
+  }
+  if (warehouseBrowseItems.length) renderWarehouseItemsList();
+}
+
+function renderWarehouseItemsList() {
+  const listEl = byId('warehouseItemsList');
+  const product = allProducts.find(p => p.product_id === currentProductId);
+  const selectedId = product?.warehouse_link?.warehouse_item_id || '';
+  if (!warehouseBrowseItems.length) {
+    listEl.hidden = false;
+    listEl.innerHTML = '<div class="p-3 small text-muted text-center">لا توجد أصناف مطابقة في المخزن.</div>';
+    return;
+  }
+  listEl.hidden = false;
+  listEl.replaceChildren();
+  for (const item of warehouseBrowseItems) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'catalog-warehouse-item-btn' + (item.id === selectedId ? ' selected' : '');
+    const variantsCount = (item.variants || []).length;
+    const sub = [
+      item.sku ? `SKU: ${item.sku}` : '',
+      variantsCount ? `${variantsCount} تركيبة قياس/لون` : 'كمية إجمالية فقط',
+      item.location ? `الموقع: ${item.location}` : '',
+    ].filter(Boolean).join(' · ');
+    const qtyBadge = item.quantity <= 0 ? 'نافد (0)' : `متبقي ${item.quantity}`;
+    btn.innerHTML = `<span><strong>${esc(item.name || item.id)}</strong><small>${esc(sub)}</small></span><span class="catalog-warehouse-stat ${item.quantity <= 0 ? 'out' : ''}">${esc(qtyBadge)}</span>`;
+    btn.addEventListener('click', () => selectWarehouseItem(item));
+    listEl.append(btn);
+  }
+}
+
+async function loadWarehouseItems() {
+  if (!currentProductId) return;
+  const btn = byId('warehouseLoadItemsBtn');
+  const status = byId('warehouseSyncStatus');
+  const q = byId('warehouseSearchInput').value.trim();
+  const allStores = byId('warehouseAllStoresCheck').checked ? '1' : '0';
+  btn.disabled = true;
+  status.textContent = 'جارٍ جلب أصناف المخزن من Menger…';
+  try {
+    const url = `/api/warehouse/items?q=${encodeURIComponent(q)}&all_stores=${allStores}`;
+    const res = await apiFetch(url);
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'تعذر قراءة المخزن.');
+    warehouseBrowseItems = data.items || [];
+    renderWarehouseItemsList();
+    status.textContent = data.fallback_all_stores
+      ? `تم جلب ${warehouseBrowseItems.length} صنفاً من كل المخزن (اضغط على الصنف لربطه).`
+      : `تم جلب ${warehouseBrowseItems.length} صنفاً من المخزن (اضغط على الصنف لربطه).`;
+  } catch (err) {
+    status.textContent = err.message;
+    showToast(err.message, 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveProductWarehouseLink(payload, successMsg) {
+  const productId = currentProductId;
+  if (!productId) return;
+  const status = byId('warehouseSyncStatus');
+  status.textContent = 'جارٍ حفظ ربط المخزن…';
+  try {
+    const res = await apiFetch(`/api/products/manage/${encodeURIComponent(productId)}/warehouse`, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'تعذر حفظ ربط المخزن.');
+    const product = allProducts.find(p => p.product_id === productId);
+    if (product) {
+      product.warehouse_link = data.warehouse_link;
+      if (product.catalog_meta && data.stock_state) product.catalog_meta.stock_state = data.stock_state;
+      renderProducts();
+      if (currentProductId === productId) renderWarehouseSync(product);
+    }
+    const syncErr = data.sync?.error || '';
+    status.textContent = syncErr ? `${successMsg} (ملاحظة المزامنة: ${syncErr})` : successMsg;
+    showToast(successMsg, syncErr ? 'warning' : 'success');
+  } catch (err) {
+    status.textContent = err.message;
+    showToast(err.message, 'danger');
+    const product = allProducts.find(p => p.product_id === productId);
+    if (product && currentProductId === productId) renderWarehouseSync(product);
+  }
+}
+
+async function selectWarehouseItem(item) {
+  const linked = (item.linked_products || [])[0] || {};
+  await saveProductWarehouseLink({
+    enabled: true,
+    warehouse_item_id: item.id,
+    warehouse_item_name: item.name || '',
+    warehouse_sku: item.sku || '',
+    remote_product_id: linked.product_id || '',
+  }, `تم ربط المنتج بصنف «${item.name || item.id}» وتفعيل قراءة المخزن.`);
+}
+
+async function onWarehouseToggleChange(event) {
+  const product = allProducts.find(p => p.product_id === currentProductId);
+  if (!product) return;
+  const wantEnabled = event.currentTarget.checked;
+  const link = product.warehouse_link || {};
+  if (wantEnabled && !link.warehouse_item_id) {
+    event.currentTarget.checked = false;
+    byId('warehouseSyncStatus').textContent = 'اختر صنفاً من المخزن أولاً بالضغط على «جلب من المخزن» ثم اختيار الصنف.';
+    showToast('اختر صنفاً من المخزن أولاً قبل التفعيل', 'warning');
+    return;
+  }
+  await saveProductWarehouseLink(
+    {enabled: wantEnabled},
+    wantEnabled ? 'تم تفعيل ربط المخزن لهذا المنتج.' : 'تم إيقاف ربط المخزن لهذا المنتج والعودة للمخزون اليدوي.'
+  );
+}
+
+async function syncCurrentProductWarehouse() {
+  const productId = currentProductId;
+  if (!productId) return;
+  const btn = byId('warehouseSyncNowBtn');
+  const status = byId('warehouseSyncStatus');
+  btn.disabled = true;
+  status.textContent = 'جارٍ قراءة الكمية والقياسات الحالية من المخزن…';
+  try {
+    const res = await apiFetch(`/api/products/manage/${encodeURIComponent(productId)}/warehouse/sync`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}',
+    });
+    const data = await res.json();
+    const product = allProducts.find(p => p.product_id === productId);
+    if (product && data.warehouse_link) {
+      product.warehouse_link = data.warehouse_link;
+      if (product.catalog_meta && data.stock_state) product.catalog_meta.stock_state = data.stock_state;
+      renderProducts();
+      if (currentProductId === productId) renderWarehouseSync(product);
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || 'تعذر تحديث الكمية من المخزن.');
+    status.textContent = 'تم تحديث الكمية والقياسات من المخزن بنجاح.';
+    showToast('تم تحديث المخزون من Menger', 'success');
+  } catch (err) {
+    status.textContent = err.message;
+    showToast(err.message, 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function unlinkCurrentProductWarehouse() {
+  if (!currentProductId) return;
+  if (!confirm('فك ربط هذا المنتج بالمخزن وإيقاف القراءة التلقائية؟')) return;
+  await saveProductWarehouseLink({
+    enabled: false,
+    warehouse_item_id: '',
+    warehouse_item_name: '',
+    warehouse_sku: '',
+    remote_product_id: '',
+  }, 'تم فك ربط المخزن عن هذا المنتج.');
 }

@@ -79,10 +79,26 @@ def rows_by_product(db, store, *, active_only=False):
     return grouped
 
 
+def _warehouse_sync_module():
+    try:
+        from . import warehouse_sync
+        return warehouse_sync
+    except ImportError:
+        try:
+            import warehouse_sync
+            return warehouse_sync
+        except ImportError:
+            return None
+
+
 def with_stock(db, store, products):
     stock = rows_by_product(db, store, active_only=True)
-    return [dict(p, variant_stock=stock[p['product_id']])
-            if p.get('store_id', store) == store and p['product_id'] in stock else p for p in products]
+    result = [dict(p, variant_stock=stock[p['product_id']])
+              if p.get('store_id', store) == store and p['product_id'] in stock else p for p in products]
+    ws = _warehouse_sync_module()
+    if ws is not None and db is not None:
+        return ws.apply_live_stock(db, store, result)
+    return result
 
 
 def general_products(db, store):
@@ -239,10 +255,27 @@ def reservation_changes(db, order_id, store, items, products):
             (order_id, store))}
     wanted = Counter()
     stock = rows_by_product(db, store, active_only=True)
-    paused = {pid for pid, _, _ in old if pid not in stock}
     catalog = {p['product_id']: p for p in products}
+    ws = _warehouse_sync_module()
+    warehouse_managed = {
+        pid for pid, p in catalog.items() if (p.get('_warehouse_live') or {}).get('enabled')
+    }
+    if ws is not None and db is not None:
+        warehouse_managed |= ws.enabled_product_ids(db, store)
+    # Read-only warehouse rule: never deduct local SQLite variant stock for warehouse-managed products,
+    # while still validating requested variant quantities against live warehouse stock before booking.
+    warehouse_wanted = Counter()
+    for pid in warehouse_managed:
+        stock.pop(pid, None)
+    paused = {pid for pid, _, _ in old if pid not in stock}
     for item in items:
         pid = item.get('product_id')
+        if pid in warehouse_managed and pid in catalog and catalog[pid].get('variant_stock'):
+            key = line_key(catalog[pid], item)
+            count = item.get('quantity', 1)
+            if type(count) is not int or count <= 0:
+                raise StockError(pid, catalog[pid].get('variant_stock', []), key)
+            warehouse_wanted[(pid, *key)] += count
         if pid not in stock and pid not in paused:
             continue
         if pid not in catalog:
@@ -254,6 +287,18 @@ def reservation_changes(db, order_id, store, items, products):
         if type(count) is not int or count <= 0:
             raise StockError(pid, stock.get(pid, []), key)
         wanted[(pid, *key)] += count
+    for (pid, color, size), units in warehouse_wanted.items():
+        live_rows = catalog[pid].get('variant_stock') or []
+        matching = [
+            row['quantity'] for row in live_rows
+            if (not row['color'] or row['color'] == color) and (not row['size'] or row['size'] == size)
+        ]
+        exact = [row['quantity'] for row in live_rows if (row['color'], row['size']) == (color, size)]
+        count = sum(exact) if exact else sum(matching)
+        stopped = (catalog[pid].get('status', 'active') != 'active'
+                   or STOPPED.search(str(catalog[pid].get('stock') or '')))
+        if stopped or count < units:
+            raise StockError(pid, [] if stopped else live_rows, (color, size), units)
     # During general mode, existing detailed bookings still own the pieces
     # they took. Cancelled/changed lines release them; new sales take none.
     for key in list(wanted):
@@ -296,8 +341,9 @@ def sales_view(product):
     available = [row for row in rows if row['quantity'] > 0]
     colors = dict.fromkeys(row['color'] for row in available if row['color'])
     sizes = dict.fromkeys(row['size'] for row in available if row['size'])
-    result = dict(product, colors='، '.join(colors),
-                  stock_quantity=sum(row['quantity'] for row in available))
+    result = dict(product, stock_quantity=sum(row['quantity'] for row in available))
+    if colors or any(row['color'] for row in rows):
+        result['colors'] = '، '.join(colors)
     if not result.get('stock') and available:
         result['stock'] = 'متوفر'
     if not available:

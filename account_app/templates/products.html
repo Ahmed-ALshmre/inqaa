@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/static/css/dashboard.css?v=25"><link rel="stylesheet" href="/static/css/theme.css?v=2">
   <link rel="stylesheet" href="/static/css/ui.css?v=2"><script defer src="/static/js/ui.js?v=2"></script>
   <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/static/css/products.css?v=3">
+  <link rel="stylesheet" href="/static/css/products.css?v=4">
   <link rel="stylesheet" href="/static/css/mobile-shell.css?v=3">
   <link rel="stylesheet" href="/static/css/responsive-workspace.css?v=5">
 </head>
@@ -44,7 +44,7 @@
 <section class="product-form-panel catalog-editor" aria-label="بطاقة المنتج">
   <div class="product-form-header catalog-editor-header"><div><button type="button" class="catalog-back-library" onclick="showProductLibrary()"><i class="bi bi-arrow-right"></i> قائمة المنتجات</button><span class="catalog-eyebrow" id="productContext">بطاقة المنتج</span><h2 id="formTitle">إضافة منتج</h2><span id="saveState" role="status">لا توجد تعديلات</span></div><div class="catalog-navigation"><button type="button" onclick="navigateProduct(-1)" id="previousProduct" aria-label="المنتج السابق"><i class="bi bi-chevron-right"></i></button><span id="productPosition">جديد</span><button type="button" onclick="navigateProduct(1)" id="nextProduct" aria-label="المنتج التالي"><i class="bi bi-chevron-left"></i></button></div></div>
   <form id="productForm" class="product-form catalog-form" novalidate onsubmit="saveProduct(event)">
-    <div class="catalog-profile-summary"><div class="catalog-summary-image" id="productSummaryImage"><i class="bi bi-bag"></i></div><div><strong id="productSummaryName">منتج جديد</strong><p id="productSummaryMeta">حدد الجمهور ونوع القطعة ليسهل اقتراحها.</p></div><div class="catalog-completeness"><span id="profileReadiness">بيانات المنتج</span><progress id="profileProgress" max="7" value="0"></progress></div></div>
+    <div class="catalog-profile-summary"><div class="catalog-summary-image" id="productSummaryImage"><i class="bi bi-bag"></i></div><div><strong id="productSummaryName">منتج جديد</strong><p id="productSummaryMeta">حدد الجمهور ونوع القطعة ليسهل اقتراحها.</p><button type="button" class="catalog-warehouse-summary-btn" id="productSummaryWarehouse" hidden onclick="showProductTab('inventory')"></button></div><div class="catalog-completeness"><span id="profileReadiness">بيانات المنتج</span><progress id="profileProgress" max="7" value="0"></progress></div></div>
     <div class="catalog-tabbar" role="tablist" aria-label="أقسام بطاقة المنتج">
       {% for id,title,icon in [('basics','الأساسيات','box'),('fit','الجمهور والمقاسات','rulers'),('inventory','المخزون','boxes'),('knowledge','تفاصيل البيع','chat-square-text'),('media','الصور','images'),('links','البدائل والاقتراح','diagram-3')] %}<button type="button" role="tab" id="tab-{{ id }}" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}" onclick="showProductTab('{{ id }}')"><i class="bi bi-{{ icon }}"></i>{{ title }}</button>{% endfor %}
     </div>
@@ -67,7 +67,51 @@
       <div class="catalog-fields"><div class="catalog-field wide" id="legacySizeField"><label for="productSizes">المقاسات المتوفرة فعلياً</label><input class="form-control" id="productSizes" placeholder="38، 40، 44 أو S / M / L أو 3 إلى 7 سنوات"><small>لا تضف قياساً أو عمراً غير متوفر.</small></div><div class="catalog-size-preview wide" id="sizePreview" role="status"></div>{{ area('knowledge_measurements','قياسات القطعة بالسنتيمتر','مثال: قياس 42 — صدر 100 سم، طول 120 سم') }}{{ area('knowledge_fit_notes','ملاحظات الملاءمة','ملاحظات مؤكدة؛ لا تخمين من الوزن فقط.') }}</div>
     </section>
     <section id="panel-inventory" role="tabpanel" aria-labelledby="tab-inventory" class="catalog-tabpanel" hidden>
-      <div class="catalog-section-heading"><h3>المخزون حسب اللون والقياس</h3><p>أدخل العدد الموجود حالياً لكل تركيبة. الصفر يوقف بيعها، والحجز يخصم من عددها تلقائياً.</p></div>
+      <div class="catalog-section-heading"><h3>ربط المخزن الخارجي عبر API (Menger)</h3><p>يقرأ الكمية المتبقية والألوان والقياسات مباشرة من مخزن Menger (للقراءة فقط). يمكنك تفعيله أو إيقافه لكل منتج على حدة.</p></div>
+      <p id="warehouseSyncNew" class="catalog-help">احفظ بطاقة المنتج أولاً حتى تتمكن من ربطه بالمخزن.</p>
+      <div id="warehouseSyncBox" class="catalog-warehouse-box" hidden>
+        <div id="warehouseConfigNotice" class="catalog-warehouse-notice" hidden>
+          <i class="bi bi-exclamation-triangle"></i>
+          <span>مفتاح قراءة المخزن غير مضبوط بعد. أضف <code>MENGER_WAREHOUSE_READ_API_KEY</code> من <a href="/settings/stores">إعدادات المتاجر</a>.</span>
+        </div>
+        <label class="catalog-toggle catalog-warehouse-toggle">
+          <input type="checkbox" id="warehouseSyncEnabled">
+          <span>
+            <strong id="warehouseToggleLabel">تفعيل قراءة المخزن لهذا المنتج</strong>
+            <small>عند التفعيل يعتمد البوت على الكمية والقياسات الحقيقية من المخزن؛ وعند الإيقاف يرجع للمخزون اليدوي بالأسفل.</small>
+          </span>
+        </label>
+        <div id="warehouseSelectedBox" class="catalog-warehouse-selected" hidden>
+          <div class="catalog-warehouse-selected-head">
+            <div>
+              <strong id="warehouseSelectedName">—</strong>
+              <span class="catalog-warehouse-meta" id="warehouseSelectedMeta"></span>
+            </div>
+            <div class="catalog-warehouse-selected-actions">
+              <button type="button" class="btn btn-sm btn-outline-primary" id="warehouseSyncNowBtn"><i class="bi bi-arrow-clockwise"></i> تحديث الآن</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="warehouseUnlinkBtn">فك الربط</button>
+            </div>
+          </div>
+          <div class="catalog-warehouse-stats" id="warehouseSelectedStats"></div>
+          <div class="catalog-warehouse-variants" id="warehouseSelectedVariants"></div>
+          <p class="catalog-warehouse-error" id="warehouseSelectedError" hidden></p>
+        </div>
+        <div class="catalog-warehouse-picker">
+          <label for="warehouseSearchInput" class="form-label small fw-semibold mb-2">اختيار أو تغيير صنف المخزن المرتبط</label>
+          <div class="catalog-warehouse-search-row">
+            <input type="search" id="warehouseSearchInput" class="form-control" placeholder="ابحث باسم الصنف أو SKU في مخزن Menger…">
+            <button type="button" class="btn btn-outline-primary" id="warehouseLoadItemsBtn"><i class="bi bi-search"></i> جلب من المخزن</button>
+          </div>
+          <label class="form-check mt-2 small text-muted">
+            <input type="checkbox" class="form-check-input" id="warehouseAllStoresCheck">
+            <span class="form-check-label">عرض أصناف كل المتاجر في المخزن</span>
+          </label>
+          <div id="warehouseItemsList" class="catalog-warehouse-items" hidden></div>
+        </div>
+        <p id="warehouseSyncStatus" class="catalog-help" role="status" aria-live="polite"></p>
+      </div>
+      <hr class="my-4">
+      <div class="catalog-section-heading"><h3>المخزون اليدوي حسب اللون والقياس</h3><p>أدخل العدد الموجود حالياً لكل تركيبة. الصفر يوقف بيعها، والحجز يخصم من عددها تلقائياً (يُستخدم عند إيقاف ربط المخزن الخارجي).</p></div>
       <p id="variantStockNew" class="catalog-help">احفظ بطاقة المنتج أولاً حتى تضيف المخزون.</p>
       <div id="variantStockEditor" hidden>
         <div class="catalog-field"><label for="variantStockMode">طريقة متابعة المخزون</label><select id="variantStockMode" class="form-select"><option value="general">التوفر العام (الطريقة القديمة)</option><option value="detailed">حسب اللون والقياس</option></select></div>
@@ -112,6 +156,6 @@
 </main>
 <script id="catalogSchema" type="application/json">{{ catalog_schema|tojson }}</script>
 <div class="toast-container position-fixed top-0 start-0 p-3" id="toastContainer"></div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script><script src="/static/js/products.js?v=24"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script><script src="/static/js/products.js?v=25"></script>
 {% include "_mobile_nav.html" %}
 </body></html>

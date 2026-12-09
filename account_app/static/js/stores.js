@@ -103,6 +103,16 @@ async function loadConnection() {
   form.elements.api_url.value = data.connection.api_url || '';
   form.elements.source.value = data.connection.source;
   form.elements.api_key.placeholder = data.connection.key_configured ? 'محفوظ — اتركه فارغاً للاحتفاظ به' : 'أدخل مفتاح الربط';
+  if (form.elements.warehouse_base_url) {
+    form.elements.warehouse_base_url.value = data.connection.warehouse_base_url || '';
+  }
+  if (form.elements.warehouse_api_key) {
+    form.elements.warehouse_api_key.placeholder = data.connection.warehouse_key_configured
+      ? (data.connection.warehouse_key_from_env
+        ? 'مفعّل من متغير البيئة MENGER_WAREHOUSE_READ_API_KEY'
+        : 'محفوظ — اتركه فارغاً للاحتفاظ به')
+      : 'أدخل مفتاح قراءة المخزن (32 حرفاً على الأقل)';
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -130,16 +140,40 @@ document.addEventListener('DOMContentLoaded', () => {
     const status = form.querySelector('[role="status"]');
     const values = Object.fromEntries(new FormData(form));
     values.clear_api_key = form.elements.clear_api_key.checked;
+    if (form.elements.clear_warehouse_api_key) {
+      values.clear_warehouse_api_key = form.elements.clear_warehouse_api_key.checked;
+    }
     button.disabled = true;
     try {
       await storesRequest('/api/settings/menger', {method:'PUT', body:JSON.stringify(values)});
       form.elements.api_key.value = '';
       form.elements.clear_api_key.checked = false;
+      if (form.elements.warehouse_api_key) form.elements.warehouse_api_key.value = '';
+      if (form.elements.clear_warehouse_api_key) form.elements.clear_warehouse_api_key.checked = false;
       await loadConnection();
       status.textContent = 'تم حفظ الربط الموحد لجميع المتاجر';
     } catch (error) { status.textContent = error.message; }
     finally { button.disabled = false; }
   });
+  const testWarehouseBtn = document.getElementById('testMengerWarehouse');
+  if (testWarehouseBtn) {
+    testWarehouseBtn.addEventListener('click', async () => {
+      const status = form.querySelector('[role="status"]');
+      testWarehouseBtn.disabled = true;
+      status.textContent = 'جارٍ اختبار قراءة المخزن من Menger…';
+      try {
+        const result = await storesRequest('/api/settings/menger/warehouse-test', {method:'POST', body:'{}'});
+        const sample = (result.sample_names || []).slice(0, 3).join('، ');
+        status.textContent = sample
+          ? `تم الاتصال بالمخزن بنجاح؛ تم جلب ${result.count} صنفاً (مثال: ${sample})`
+          : `تم الاتصال بالمخزن بنجاح؛ عدد الأصناف المقروءة: ${result.count}`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        testWarehouseBtn.disabled = false;
+      }
+    });
+  }
   const syncButton = document.getElementById('syncMengerStores');
   syncButton.addEventListener('click', async () => {
     const status = form.querySelector('[role="status"]');

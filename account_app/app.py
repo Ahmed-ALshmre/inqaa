@@ -55,7 +55,7 @@ from flask import Flask, g, has_app_context, has_request_context, jsonify, redir
 # Gunicorn also supports launching app:app from inside account_app.
 if not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from account_app import sales_intelligence, variant_inventory
+from account_app import sales_intelligence, variant_inventory, warehouse_sync
 from account_app import catalog_photo_match, image_match_cache
 from account_app.sales_runtime import live as sales_runtime_live
 from account_app.sales_runtime.facts import only_same_day_question
@@ -1330,6 +1330,7 @@ def init_db():
     inbox_queries.init_db(db)
     product_questions.init(db)
     variant_inventory.init(db)
+    warehouse_sync.init_db(db)
     order_actions.init(db)
     product_questions.seed_owner_facts(db, load_products_from_file(all_stores=True), now_baghdad_iso())
     restore_held_color_reviews(db)
@@ -15279,7 +15280,11 @@ def _backup_sqlite_file_to_bytes(path):
             if dst.execute("SELECT 1 FROM sqlite_master WHERE name='menger_store_settings'").fetchone():
                 dst.execute("UPDATE menger_store_settings SET api_key=''")
                 if dst.execute("SELECT 1 FROM sqlite_master WHERE name='menger_connection'").fetchone():
-                    dst.execute("UPDATE menger_connection SET api_key=''")
+                    conn_cols = {r[1] for r in dst.execute("PRAGMA table_info(menger_connection)")}
+                    if 'warehouse_api_key' in conn_cols:
+                        dst.execute("UPDATE menger_connection SET api_key='', warehouse_api_key=''")
+                    else:
+                        dst.execute("UPDATE menger_connection SET api_key=''")
                 dst.commit()
                 dst.execute("VACUUM")
         finally:
@@ -16905,6 +16910,35 @@ def api_menger_stores():
         return jsonify(ok=False, error=str(exc)), 400
 
 
+@app.post('/api/settings/menger/warehouse-test')
+@_dash_require
+def api_menger_warehouse_test():
+    try:
+        items = warehouse_sync.fetch_items(get_db(), limit=20)
+    except warehouse_sync.WarehouseSyncError as exc:
+        return jsonify(ok=False, error=str(exc), code=exc.code), (exc.status_code or 400)
+    return jsonify(
+        ok=True,
+        count=len(items),
+        sample_names=[item['name'] for item in items[:5] if item.get('name')],
+        config=warehouse_sync.config(get_db(), public=True),
+    )
+
+
+@app.get('/api/warehouse/items')
+@_dash_require
+def api_warehouse_items():
+    db = get_db()
+    store = current_store_id()
+    query = (request.args.get('q') or '').strip()[:warehouse_sync.MAX_QUERY_LENGTH]
+    all_stores = request.args.get('all_stores') in ('1', 'true', 'yes')
+    try:
+        result = warehouse_sync.browse_items(db, store, query=query, all_stores=all_stores)
+    except warehouse_sync.WarehouseSyncError as exc:
+        return jsonify(ok=False, error=str(exc), code=exc.code), (exc.status_code or 400)
+    return jsonify(ok=True, **result)
+
+
 @app.route("/api/stores/<store_id>", methods=["PUT"])
 @_dash_require
 def api_update_store(store_id):
@@ -17042,18 +17076,87 @@ def api_manage_products():
     db, store = get_db(), current_store_id()
     stock = variant_inventory.rows_by_product(db, store)
     general = variant_inventory.general_products(db, store)
+    warehouse_links = warehouse_sync.get_links(db, store)
+    warehouse_cfg = warehouse_sync.config(db, public=True)
     payloads = []
     for product in products:
         rows = stock.get(product['product_id'], [])
         mode = variant_inventory.mode_for(product['product_id'], rows, general)
+        wlink = warehouse_links.get(product['product_id']) or warehouse_sync._link_dict(None)
         payload = product_payload(product)
-        payload.update(variant_stock=rows, variant_stock_mode=mode,
-                       variant_stock_revision=variant_inventory.revision(rows, mode))
-        payload['catalog_meta']['stock_state'] = product_albums.stock_state(
-            dict(payload, variant_stock=rows if mode == variant_inventory.DETAILED else []))
+        payload.update(
+            variant_stock=rows,
+            variant_stock_mode=mode,
+            variant_stock_revision=variant_inventory.revision(rows, mode),
+            warehouse_link=wlink,
+        )
+        effective_for_state = dict(payload, variant_stock=rows if mode == variant_inventory.DETAILED else [])
+        if wlink.get('enabled') and wlink.get('warehouse_item_id'):
+            effective_for_state = warehouse_sync.overlay_product(effective_for_state, wlink)
+        payload['catalog_meta']['stock_state'] = product_albums.stock_state(effective_for_state)
         payloads.append(payload)
-    return jsonify(products=payloads,catalog_schema=catalog_editor_schema(),
-                   revision=catalog_linking.revision(products,current_store_id()))
+    return jsonify(
+        products=payloads,
+        catalog_schema=catalog_editor_schema(),
+        warehouse_config=warehouse_cfg,
+        revision=catalog_linking.revision(products, current_store_id()),
+    )
+
+
+def _product_stock_state_with_warehouse(db, store, product, wlink):
+    rows = variant_inventory.rows_by_product(db, store).get(product['product_id'], [])
+    mode = variant_inventory.mode_for(product['product_id'], rows, variant_inventory.general_products(db, store))
+    effective = dict(product, variant_stock=rows if mode == variant_inventory.DETAILED else [])
+    if wlink and wlink.get('enabled') and wlink.get('warehouse_item_id'):
+        effective = warehouse_sync.overlay_product(effective, wlink)
+    return product_albums.stock_state(effective)
+
+
+@app.put('/api/products/manage/<product_id>/warehouse')
+@_dash_require
+def api_product_warehouse(product_id):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error='بيانات ربط المخزن غير صحيحة.'), 400
+    if not secrets.compare_digest(request.headers.get('X-CSRF-Token', ''), session.get('csrf_token') or secrets.token_hex(32)):
+        return jsonify(error='حدّث الصفحة ثم حاول مجدداً.'), 403
+    db, store = get_db(), current_store_id()
+    product = next((p for p in load_products_from_file() if p['product_id'] == product_id), None)
+    if not product:
+        return jsonify(error='المنتج غير موجود.'), 404
+    try:
+        link, sync_result = warehouse_sync.save_link(db, store, product_id, body, sync_now=True)
+    except warehouse_sync.WarehouseSyncError as exc:
+        return jsonify(error=str(exc), code=exc.code), (exc.status_code or 400)
+    return jsonify(
+        ok=True,
+        warehouse_link=link,
+        sync=sync_result,
+        stock_state=_product_stock_state_with_warehouse(db, store, product, link),
+    )
+
+
+@app.post('/api/products/manage/<product_id>/warehouse/sync')
+@_dash_require
+def api_product_warehouse_sync(product_id):
+    if not secrets.compare_digest(request.headers.get('X-CSRF-Token', ''), session.get('csrf_token') or secrets.token_hex(32)):
+        return jsonify(error='حدّث الصفحة ثم حاول مجدداً.'), 403
+    db, store = get_db(), current_store_id()
+    product = next((p for p in load_products_from_file() if p['product_id'] == product_id), None)
+    if not product:
+        return jsonify(error='المنتج غير موجود.'), 404
+    link = warehouse_sync.get_link(db, store, product_id)
+    if not link.get('warehouse_item_id'):
+        return jsonify(error='اختر صنفاً من المخزن أولاً قبل التحديث.'), 400
+    sync_result = warehouse_sync.sync_store(db, store, product_ids={product_id}, force=True)
+    fresh = warehouse_sync.get_link(db, store, product_id)
+    return jsonify(
+        ok=not bool(sync_result.get('error')),
+        error=sync_result.get('error') or '',
+        warehouse_link=fresh,
+        sync=sync_result,
+        stock_state=_product_stock_state_with_warehouse(db, store, product, fresh),
+    )
 
 
 @app.put('/api/products/manage/<product_id>/stock')

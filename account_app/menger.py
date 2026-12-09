@@ -37,8 +37,16 @@ def init_db(db):
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS menger_connection (
         id INTEGER PRIMARY KEY CHECK(id=1), api_url TEXT NOT NULL DEFAULT '',
-        api_key TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'lamsa-project'
+        api_key TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'lamsa-project',
+        warehouse_api_key TEXT NOT NULL DEFAULT '', warehouse_base_url TEXT NOT NULL DEFAULT ''
     )""")
+    conn_columns = {row[1] for row in db.execute('PRAGMA table_info(menger_connection)')}
+    for name, definition in {
+        'warehouse_api_key': "TEXT NOT NULL DEFAULT ''",
+        'warehouse_base_url': "TEXT NOT NULL DEFAULT ''",
+    }.items():
+        if name not in conn_columns:
+            db.execute(f'ALTER TABLE menger_connection ADD COLUMN {name} {definition}')
     columns = {row[1] for row in db.execute('PRAGMA table_info(menger_store_settings)')}
     if 'store_name' not in columns:
         db.execute("ALTER TABLE menger_store_settings ADD COLUMN store_name TEXT NOT NULL DEFAULT ''")
@@ -47,7 +55,7 @@ def init_db(db):
     if not db.execute('SELECT 1 FROM menger_connection').fetchone():
         previous = db.execute("SELECT DISTINCT api_url,api_key,source FROM menger_store_settings WHERE api_url!='' AND api_key!=''").fetchall()
         if len(previous) == 1:
-            db.execute('INSERT INTO menger_connection VALUES(1,?,?,?)', tuple(previous[0]))
+            db.execute('INSERT INTO menger_connection(id,api_url,api_key,source) VALUES(1,?,?,?)', tuple(previous[0]))
     db.execute("""CREATE TABLE IF NOT EXISTS menger_deliveries (
         order_id INTEGER PRIMARY KEY, local_store TEXT NOT NULL,
         payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -67,25 +75,56 @@ def init_db(db):
 
 
 def connection(db, public=False):
-    row = db.execute('SELECT api_url,api_key,source FROM menger_connection WHERE id=1').fetchone()
+    conn_cols = {row[1] for row in db.execute('PRAGMA table_info(menger_connection)')}
+    if 'warehouse_api_key' in conn_cols and 'warehouse_base_url' in conn_cols:
+        row = db.execute(
+            'SELECT api_url,api_key,source,warehouse_api_key,warehouse_base_url FROM menger_connection WHERE id=1'
+        ).fetchone()
+    else:
+        row = db.execute('SELECT api_url,api_key,source FROM menger_connection WHERE id=1').fetchone()
     base_url = os.environ.get('MENGER_BASE_URL', '').strip().rstrip('/')
-    data = dict(row) if row else dict(api_url=os.environ.get('MENGER_ORDERS_API_URL', '').strip() or (base_url + '/api/v1/orders' if base_url else ''),
-                                    api_key=os.environ.get('MENGER_ORDERS_API_KEY', '').strip(), source='lamsa-project')
+    env_warehouse_key = os.environ.get('MENGER_WAREHOUSE_READ_API_KEY', '').strip()
+    if row:
+        data = dict(row)
+        data.setdefault('warehouse_api_key', '')
+        data.setdefault('warehouse_base_url', '')
+    else:
+        data = dict(
+            api_url=os.environ.get('MENGER_ORDERS_API_URL', '').strip() or (base_url + '/api/v1/orders' if base_url else ''),
+            api_key=os.environ.get('MENGER_ORDERS_API_KEY', '').strip(),
+            source='lamsa-project',
+            warehouse_api_key='',
+            warehouse_base_url='',
+        )
+    effective_warehouse_key = (data.get('warehouse_api_key') or '').strip() or env_warehouse_key
+    effective_warehouse_base = (data.get('warehouse_base_url') or '').strip() or base_url
     if public:
         data['key_configured'] = bool(data.pop('api_key'))
+        data.pop('warehouse_api_key', None)
+        data['warehouse_key_configured'] = bool(effective_warehouse_key)
+        data['warehouse_configured'] = bool(effective_warehouse_key and len(effective_warehouse_key) >= 32)
+        data['warehouse_key_from_env'] = bool(not (row and (dict(row).get('warehouse_api_key') or '').strip()) and env_warehouse_key)
+        data['warehouse_base_url'] = effective_warehouse_base
     return data
 
 
 def save_connection(db, data):
     current = connection(db)
     first_activation = not current.get('api_key') and bool(data.get('api_key'))
-    for field in ('api_url', 'source'):
+    for field in ('api_url', 'source', 'warehouse_base_url'):
         if field in data:
             current[field] = str(data[field] or '').strip()
     if data.get('api_key'):
         current['api_key'] = str(data['api_key']).strip()
     if data.get('clear_api_key') is True:
         current['api_key'] = ''
+    if data.get('warehouse_api_key'):
+        wkey = str(data['warehouse_api_key']).strip()
+        if len(wkey) < 32:
+            raise ValueError('مفتاح قراءة المخزن يجب أن يكون 32 حرفاً على الأقل')
+        current['warehouse_api_key'] = wkey
+    if data.get('clear_warehouse_api_key') is True:
+        current['warehouse_api_key'] = ''
     if current['api_url']:
         parsed = urlparse(current['api_url'])
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or parsed.query:
@@ -95,10 +134,37 @@ def save_connection(db, data):
         elif parsed.path.rstrip('/') != '/api/v1/orders':
             raise ValueError('يجب أن ينتهي رابط مينجر بـ /api/v1/orders')
         current['api_url'] = current['api_url'].rstrip('/')
+    if current.get('warehouse_base_url'):
+        parsed_wh = urlparse(current['warehouse_base_url'])
+        if (parsed_wh.scheme != 'https' or not parsed_wh.hostname or parsed_wh.username
+                or parsed_wh.password or parsed_wh.fragment or parsed_wh.query):
+            raise ValueError('أدخل رابط مخزن مينجر صحيحاً يبدأ بـ https://')
+        wh_path = parsed_wh.path.rstrip('/')
+        if wh_path and wh_path != '/api/v1/warehouse':
+            raise ValueError('رابط مخزن مينجر يجب أن يكون النطاق الأساسي فقط أو ينتهي بـ /api/v1/warehouse')
+        current['warehouse_base_url'] = f'{parsed_wh.scheme}://{parsed_wh.netloc}'
     if not current['source']:
         raise ValueError('اسم المشروع المرسل مطلوب')
-    db.execute('INSERT INTO menger_connection VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET api_url=excluded.api_url,api_key=excluded.api_key,source=excluded.source',
-               tuple(current[k] for k in ('api_url','api_key','source')))
+    db.execute(
+        """INSERT INTO menger_connection(id,api_url,api_key,source,warehouse_api_key,warehouse_base_url)
+           VALUES(1,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET
+             api_url=excluded.api_url,
+             api_key=excluded.api_key,
+             source=excluded.source,
+             warehouse_api_key=excluded.warehouse_api_key,
+             warehouse_base_url=excluded.warehouse_base_url""",
+        tuple(current[k] for k in ('api_url', 'api_key', 'source', 'warehouse_api_key', 'warehouse_base_url')),
+    )
+    try:
+        from . import warehouse_sync
+    except ImportError:
+        try:
+            import warehouse_sync
+        except ImportError:
+            warehouse_sync = None
+    if warehouse_sync is not None:
+        warehouse_sync.clear_cache()
     # The old per-store credential fields are no longer used.
     db.execute("UPDATE menger_store_settings SET api_url='',api_key=''")
     if first_activation:
@@ -145,7 +211,8 @@ def remote_stores(db):
 
 
 def save_settings(db, store, data):
-    if any(field in data for field in ('api_url','api_key','source','clear_api_key')):
+    if any(field in data for field in ('api_url','api_key','source','clear_api_key',
+                                       'warehouse_api_key','warehouse_base_url','clear_warehouse_api_key')):
         raise ValueError('احفظ رابط API والمفتاح من إعدادات الربط الموحدة أعلى الصفحة')
     current = settings(db, store)
     for field in ('store_id', 'store_name', 'telegram_chat_id'):
