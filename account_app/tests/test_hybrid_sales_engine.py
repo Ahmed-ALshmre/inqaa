@@ -2567,6 +2567,15 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertTrue(any('هالموديل' in t for t in alt_texts), alt_texts)
         self.assertFalse(any('يا موديل عجب' in t for t in alt_texts), alt_texts)
 
+        # 8. Real live simple messages ('الووو', 'تمام ممنونة عيوني', 'عمر سنتين ونصف') recover at $0 without neon!
+        self.assertIsNotNone(Responses.greeting_recovery({'mode': 'continue', 'customer_message': 'الووو', 'question_field': 'product'}))
+        self.assertIsNotNone(Responses.courtesy_recovery({'mode': 'continue', 'customer_message': 'تمام  ممنونة عيوني', 'question_field': None}))
+        age_rec = wording.fact_recovery_parts({
+            'mode': 'continue', 'customer_message': 'عمر سنتين ونصف', 'question_field': 'purchase_intent',
+            'current_product': p_kids, 'facts': [], 'amounts': {}, 'requested_fields': [], 'progress': {'selection_recorded': True}, 'policies': {},
+        })
+        self.assertIsNotNone(age_rec)
+
 
 if __name__ == '__main__':
     unittest.main()

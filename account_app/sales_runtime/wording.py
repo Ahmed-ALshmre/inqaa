@@ -410,9 +410,13 @@ def fact_recovery_parts(context):
         lines.append('وصلتني تفاصيلك أخي الغالي 🌷' if is_male_correction else 'من عيوني 🌷')
     if (quantity_reply or simple_confirm) and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
         lines.append('من عيوني وتدللين 🌷')
+    has_age_answer = product_variants.child_age(message) is not None
+    if (has_age_answer or progress.get('selection_recorded')) and ask and not lines and not unanswered and not ask.startswith('من عيوني'):
+        lines.append('من عيوني وتدللين 🌷')
     if unanswered or question and not ask or not (lines or ask and (
             requested or context.get('verified_photo_product_id') or progress.get('contact_turn')
-            or has_contact_snippet or product_variants.weight_answer(message) or quantity_reply
+            or has_contact_snippet or product_variants.weight_answer(message) or has_age_answer
+            or progress.get('selection_recorded') or quantity_reply
             or simple_confirm or is_male_correction
             or (question and question.startswith('contact.')))):
         return None
