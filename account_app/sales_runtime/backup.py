@@ -58,8 +58,16 @@ def scrub_context(value):
     return value
 
 
+ACCOUNT_OUTAGE_RE = re.compile(r'(?:http_(?:400|401|402|403|404|429)|no_api_key|billing|credit)', re.I)
+
+
+def is_account_level_unavailable(reason):
+    """True when the failure is an account/billing/auth outage where calling backup on the same provider will also fail."""
+    return bool(ACCOUNT_OUTAGE_RE.search(str(reason or '')))
+
+
 def consult(store, scope, event_id, version, stage, backup, context, reason, previous=None, *, history_loader=None):
-    if backup is None:
+    if backup is None or is_account_level_unavailable(reason):
         return None
     with store.transaction():
         snapshot = store.snapshot(scope)

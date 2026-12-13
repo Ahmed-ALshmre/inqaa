@@ -185,7 +185,16 @@ def size_key(product, value='', age_months=None, *, allow_explicit_clothing=Fals
     if mode == 'none':
         return ''
     data = variants.size_data(product.get('sizes'))
-    is_age_product = bool(mode == 'age' or (data['years'] and not data['known']))
+    is_kids_product = bool(
+        product.get('audience') in {'boys', 'girls', 'children'}
+        or product.get('store_id') == 'baraah-kids'
+    )
+    is_age_product = bool(
+        mode == 'age'
+        or (data['years'] and not data['known'])
+        or (is_kids_product and not data['known'] and not data['weights']
+            and not str(product.get('sizes') or '').strip())
+    )
     clean = _clean_size_token(value)
     if variants.FREE_SIZE_RE.fullmatch(clean):
         return FREE_SIZE
@@ -315,6 +324,21 @@ def resolve_age_stock_size(rows, requested_size):
         return req
     candidates.sort()
     return f'{candidates[0][2]} شهر'
+
+
+def friendly_size_label(size_str):
+    """Format internal kids age-month keys (e.g. '24 شهر', '36 شهر') into natural Iraqi Arabic."""
+    text = str(size_str or '').strip()
+    m = _months_of_size(text)
+    if m is None or m < 12:
+        return text
+    years, rem = divmod(m, 12)
+    y_txt = 'سنة' if years == 1 else ('سنتين' if years == 2 else f'{years} سنوات')
+    if rem == 0:
+        return y_txt
+    if rem == 6:
+        return f'{y_txt} ونص'
+    return f'{y_txt} و{rem} أشهر' if rem >= 3 else (f'{y_txt} وشهرين' if rem == 2 else f'{y_txt} وشهر')
 
 
 def age_fit_band_text(size_str):

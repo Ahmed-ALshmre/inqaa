@@ -159,9 +159,9 @@ def advise(state, result, problems, *, key, endpoint, post, record=None):
         options = {'model': state.model, 'messages': [{'role': 'system', 'content': GUIDE},
                    {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}],
                    'response_format': SCHEMA, 'provider': {'require_parameters': True},
-                   'max_tokens': 3200, 'session_id': 'consult-' + session_id}
+                   'max_tokens': 1600, 'session_id': 'consult-' + session_id}
         if state.model == MODEL:
-            options['reasoning'] = {'effort': 'medium', 'exclude': True}
+            options['reasoning'] = {'effort': 'low', 'exclude': True}
         response = post(endpoint, headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
                         json=options, timeout=30, max_attempts=1, budget_seconds=40)
         response.raise_for_status()

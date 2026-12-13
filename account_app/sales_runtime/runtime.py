@@ -216,6 +216,10 @@ class Runtime:
         return result
 
     def recover_decision(self, scope, event_id, version, context, failure, previous=None, reason=None):
+        # Try FREE deterministic recovery for simple turns before calling the expensive backup consultant.
+        plan = recoverable_turn(context)
+        if plan is not None:
+            return plan, None
         try:
             advice = consult(self.store, scope, event_id, version, 'decision', self.backup,
                              context, reason or str(failure), previous, history_loader=self.history_loader)
@@ -229,13 +233,7 @@ class Runtime:
                     alternate['changes'] = advice['changes']
                 return alternate, advice
         except BackupFailed:
-            plan = recoverable_turn(context)
-            if plan is None:
-                raise
-            return plan, None
-        plan = recoverable_turn(context)
-        if plan is not None:
-            return plan, None
+            raise
         if isinstance(failure, DecisionRejected) and getattr(type(self.decide), 'fallback_allowed', False):
             return grounded_plan(context), None
         raise failure

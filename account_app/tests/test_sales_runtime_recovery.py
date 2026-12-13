@@ -208,7 +208,8 @@ class RecoveryTests(unittest.TestCase):
         for i in range(48):
             self.event(f'دور سابق {i}')
         result=entry.receive(store_id=self.scope.store,channel=self.scope.channel,account_id=self.scope.account,
-                             sender_id=self.scope.sender,message_id='fallback',text='ماروني قياس 44 07701234567',
+                             sender_id=self.scope.sender,message_id='fallback',
+                             text='أريد نفس القطعة اللي حكينا عليها قبل شوية 07701234567',
                              ad={'ad_id':'120251717777850095'})
         self.assertEqual('continue',result['action'])
         self.assertEqual(['primary','primary',BACKUP_MODEL,'primary'],
@@ -282,7 +283,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual('queued', result['reply']['action'])
         self.assertEqual(0, self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
         self.assertIn('هلا', self.store.claim_reply(self.scope)['payload']['text'])
-        backup.advise.assert_called_once()
+        # Simple greeting recovers deterministically without burning an expensive backup consultant call.
+        backup.advise.assert_not_called()
 
     def test_a_new_message_supersedes_an_in_flight_backup(self):
         backup=Mock()
@@ -294,7 +296,8 @@ class RecoveryTests(unittest.TestCase):
         decide=Mock(side_effect=DecisionRejected('invalid_plan'))
         entry=Entrypoint(self.db,lambda sid:self.products,lambda s,p:5000,decide,backup=backup)
         result=entry.receive(store_id=self.scope.store,channel=self.scope.channel,account_id=self.scope.account,
-                             sender_id=self.scope.sender,message_id='fallback-old',text='قياس 44',
+                             sender_id=self.scope.sender,message_id='fallback-old',
+                             text='أريد نفس القطعة اللي حكينا عليها قبل شوية',
                              ad={'ad_id':'120251717777850095'})
         self.assertEqual('superseded',result['action'])
         self.assertEqual([],self.store.snapshot(self.scope)['data']['cart'])

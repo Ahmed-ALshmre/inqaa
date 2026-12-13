@@ -44,7 +44,10 @@ def product_fact(product,field):
                                     for row in rows):
             return dict(field=field, value=product.get('sizes') or variant_inventory.WEIGHT_STOCK)
         key = 'color' if field == 'colors' else 'size'
-        options = list(dict.fromkeys(row[key] for row in rows if row[key]))
+        if key == 'size':
+            options = list(dict.fromkeys(variant_inventory.friendly_size_label(row[key]) for row in rows if row[key]))
+        else:
+            options = list(dict.fromkeys(row[key] for row in rows if row[key]))
         return dict(field=field, value='، '.join(options) if options else 'ماكو خيارات متوفرة حالياً')
     if field=='sizes' and product.get('size_system')=='none':return dict(field='size_system',value='none')
     if field=='fabric':value=customer_copy.fact(product.get('fabric'))

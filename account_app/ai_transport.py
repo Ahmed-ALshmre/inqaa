@@ -21,6 +21,10 @@ FALLBACK_MODELS = {
     'google/gemini-3.8-flash': os.environ.get('AI_FALLBACK_MODEL', 'google/gemini-3.5-flash-lite').strip()
     or 'google/gemini-3.5-flash-lite',
 }
+DEPRECATED_MODEL_REMAP = {
+    'google/gemini-2.5-flash': 'google/gemini-3.5-flash-lite',
+    'google/gemini-2.5-flash-lite': 'google/gemini-3.5-flash-lite',
+}
 observer = None
 
 
@@ -84,6 +88,9 @@ def _post(url, **kwargs):
     attempts = max(1, min(2, int(kwargs.pop('max_attempts', 2))))
     allow_fallback = bool(kwargs.pop('allow_fallback', True))
     budget = max(5, min(130, float(kwargs.pop('budget_seconds', 130))))
+    payload_obj = kwargs.get('json')
+    if isinstance(payload_obj, dict) and payload_obj.get('model') in DEPRECATED_MODEL_REMAP:
+        kwargs['json'] = dict(payload_obj, model=DEPRECATED_MODEL_REMAP[payload_obj['model']])
     timeout = kwargs.pop('timeout', 30)
     read_timeout = max(READ_TIMEOUT, min(60, float(timeout if isinstance(timeout, (int, float)) else timeout[-1])))
     # requests also applies the connect socket timeout while uploading a body.

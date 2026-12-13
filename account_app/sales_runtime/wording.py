@@ -15,14 +15,24 @@ WEIGHT_UNIT = re.compile(r'(?<![^\W\d])(?:كيلو\s*[غج]رام|كغم|كجم|
 WEIGHT_RANGE = re.compile(r'(\d+(?:[.٫]\d+)?)\s*كيلو\s*(إلى|الى|لحد|لغاية|[-–—])\s*(\d+(?:[.٫]\d+)?)\s*كيلو(?!\w)')
 
 
+_PARENS_MONTHS_RE = re.compile(r'\s*\(\s*(?:1[2-9]|[2-9]\d|1\d{2})\s*(?:شهر|اشهر|أشهر)\s*\)')
+_BARE_YEAR_MONTHS_RE = re.compile(r'(?<!\d)(12|24|36|48|60|72|84|96|108|120)\s*(?:شهر|اشهر|أشهر)(?!\w)')
+_YEAR_MONTHS_MAP = {
+    '12': 'سنة', '24': 'سنتين', '36': '3 سنوات', '48': '4 سنوات', '60': '5 سنوات',
+    '72': '6 سنوات', '84': '7 سنوات', '96': '8 سنوات', '108': '9 سنوات', '120': '10 سنوات',
+}
+
+
 def natural_weight_wording(text):
-    """Use the spoken unit once per range, without changing the numbers."""
+    """Use the spoken unit once per range, and keep kids age labels in natural Iraqi years."""
     text = WEIGHT_UNIT.sub(lambda match: (' ' if match.start() and text[match.start() - 1].isdigit() else '') + 'كيلو', text)
     text = WEIGHT_RANGE.sub(r'\1 \2 \3 كيلو', text)
     text = re.sub(r'((?:قماش(?:ه|ها)?|القماش)(?:\s+(?:ال)?(?:تنور[ةه]|فستان|قميص|بنطرون|بنطلون))?)'
                   r'\s+(?:ال)?خام(?:ة)?\s+', r'\1 ', text)
     text = re.sub(r'(?<!\w)(النمر|نمر|نمرة|نمره)(?=\s*(?:\d|من|متوفر))',
                   lambda match: 'القياسات' if match[1] == 'النمر' else 'قياسات' if match[1] == 'نمر' else 'قياس', text)
+    text = _PARENS_MONTHS_RE.sub('', text)
+    text = _BARE_YEAR_MONTHS_RE.sub(lambda m: _YEAR_MONTHS_MAP.get(m[1], m[0]), text)
     return re.sub(r'(?<!\w)كيلو(?:[ \t]+كيلو)+(?!\w)', 'كيلو', text)
 
 
@@ -343,7 +353,10 @@ def fact_recovery_parts(context):
         ask = checkout_question(question, gender, final_detail=question != 'contact.details')
     else:
         field_leaf = (question or '').rsplit('.', 1)[-1]
-        if field_leaf == 'size' and (context.get('current_product') or {}).get('size_system') == 'age':
+        cur_prod = context.get('current_product') or {}
+        if field_leaf == 'color' and len(product_variants.colors(cur_prod.get('colors'))) <= 1:
+            ask = by_field['age_months'] if cur_prod.get('size_system') == 'age' else by_field['size']
+        elif field_leaf == 'size' and cur_prod.get('size_system') == 'age':
             ask = by_field['age_months']
         else:
             ask = asks.get(question) or by_field.get(field_leaf)

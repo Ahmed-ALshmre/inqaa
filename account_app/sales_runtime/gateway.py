@@ -430,15 +430,14 @@ class BackupGateway:
 في مرحلة fact وجّه الموديل الرئيسي إلى الحقيقة الموجودة أو وضّح سبب بقاء المعلومة ناقصة.
 '''
         started = time.monotonic()
-        stage = (context.get('recovery') or {}).get('stage') if isinstance(context, dict) else None
-        effort = 'low' if stage == 'writer' else 'medium'
+        effort = 'low'
         response = post_model(
             self.post, 'https://openrouter.ai/api/v1/chat/completions',
             headers={'Authorization': 'Bearer ' + self.api_key},
             json=dict(model=BACKUP_MODEL,
                       messages=[_system_message(instructions, BACKUP_MODEL),
                                 dict(role='user', content=json.dumps(context, ensure_ascii=False))],
-                      reasoning={'effort': effort, 'exclude': True}, max_tokens=4200,
+                      reasoning={'effort': effort, 'exclude': True}, max_tokens=1800,
                       response_format={'type': 'json_schema', 'json_schema': {
                           'name': 'sales_consultation', 'strict': True, 'schema': ADVISOR_SCHEMA}},
                       provider={'require_parameters': True}),

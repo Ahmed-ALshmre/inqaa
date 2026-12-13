@@ -1347,7 +1347,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual(dg_reqs[0]['messages'][1]['content'][0]['cache_control'], {'type': 'ephemeral'})
         self.assertEqual(dg_reqs[0]['messages'][1]['content'][0]['text'], dg_reqs[1]['messages'][1]['content'][0]['text'])
 
-        # 4. BackupGateway uses reasoning=low for writer stage, medium for decision stage
+        # 4. BackupGateway uses reasoning=low across stages to cut consultant cost and latency
         bg_reqs = []
         def fake_bg_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
             bg_reqs.append(json)
@@ -1360,7 +1360,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         bg.advise({'recovery': {'stage': 'writer', 'reason': 'copy_guard'}})
         bg.advise({'recovery': {'stage': 'decision', 'reason': 'cart_conflict'}})
         self.assertEqual(bg_reqs[0]['reasoning'], {'effort': 'low', 'exclude': True})
-        self.assertEqual(bg_reqs[1]['reasoning'], {'effort': 'medium', 'exclude': True})
+        self.assertEqual(bg_reqs[1]['reasoning'], {'effort': 'low', 'exclude': True})
 
         # 5. Sold-out alternative filter reply ("بس عفيه طول 100\nاسود") routes to alternatives_requested (no backup_model_failed!)
         db = sqlite3.connect(':memory:')
@@ -2415,6 +2415,157 @@ class HybridSalesEngineTests(unittest.TestCase):
         plan_b = conversion_growth.followup_plan(fdb, sid_b, now_night.isoformat(), {'adaptive_timing': True})
         self.assertEqual(15, plan_b['delay_minutes'])
         self.assertEqual(23, datetime.fromisoformat(plan_b['scheduled_at']).hour)  # active during peak night!
+
+    def test_29_dec13_audit_fixes_and_consultant_reduction(self):
+        """Verify Dec 13 audit fixes: deprecated 2.5-flash remap, P031 Chinese size conversion,
+        natural Iraqi years (no '24 شهر'/'(36 شهر)'), single-photo & single-color wording,
+        'ورقمج يمي' contact-echo guard, and aggressive gemini-4-neon consultant call reduction."""
+        import json
+        import sqlite3
+        from unittest.mock import MagicMock, Mock, patch
+        from account_app import ai_transport, image_contact, variant_inventory
+        from account_app.sales_runtime import facts, wording
+        from account_app.sales_runtime.backup import is_account_level_unavailable
+        from account_app.sales_runtime.contracts import DecisionUnavailable
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.response import Responses
+        from account_app.sales_runtime.store import Scope, Store
+
+        # 1. Deprecated google/gemini-2.5-flash remaps cleanly to google/gemini-3.5-flash-lite
+        self.assertEqual('google/gemini-3.5-flash-lite', image_contact.DEFAULT_OCR_MODEL)
+        sent_models = []
+        def fake_req(url, **kwargs):
+            sent_models.append((kwargs.get('json') or {}).get('model'))
+            r = MagicMock(status_code=200)
+            r.json.return_value = {'choices': [{'message': {'content': 'ok'}}]}
+            return r
+        with patch.object(ai_transport.requests, 'post', side_effect=fake_req):
+            ai_transport.post('https://openrouter.ai/api/v1/chat/completions',
+                              json={'model': 'google/gemini-2.5-flash', 'messages': []}, max_attempts=1)
+        self.assertEqual(['google/gemini-3.5-flash-lite'], sent_models)
+
+        # 2. Kids product with EMPTY sizes (like P031) still converts Chinese 80..120 -> 12..60 شهر
+        p031 = {'product_id': 'P031', 'store_id': 'baraah-kids', 'product_name': 'تراك الأبطال',
+                'audience': 'boys', 'sizes': '', 'size_system': ''}
+        self.assertEqual('12 شهر', variant_inventory.size_key(p031, '80'))
+        self.assertEqual('36 شهر', variant_inventory.size_key(p031, '100'))
+        self.assertEqual('60 شهر', variant_inventory.size_key(p031, '120'))
+
+        # 3. Natural Iraqi years: NO '24 شهر، 36 شهر' or '(36 شهر)' in facts or wording!
+        p_kids = {
+            'product_id': 'P021', 'store_id': 'baraah-kids', 'product_name': 'بدلة احمر',
+            'price': '15000', 'colors': 'احمر', 'sizes': '12 إلى 48 أشهر', 'size_system': 'age',
+            'variant_stock': [
+                {'color': 'أحمر', 'size': '24 شهر', 'quantity': 2},
+                {'color': 'أحمر', 'size': '36 شهر', 'quantity': 1},
+            ],
+        }
+        fact_sizes = facts.product_fact(p_kids, 'sizes')
+        self.assertIn('سنتين', fact_sizes['value'])
+        self.assertIn('3 سنوات', fact_sizes['value'])
+        self.assertNotIn('24 شهر', fact_sizes['value'])
+        self.assertNotIn('36 شهر', fact_sizes['value'])
+        cleaned_reply = wording.natural_weight_wording('متوفر بعمر 3 سنوات (36 شهر) وعمر 24 شهر و12 شهر.')
+        self.assertNotIn('36 شهر', cleaned_reply)
+        self.assertNotIn('24 شهر', cleaned_reply)
+        self.assertNotIn('12 شهر', cleaned_reply)
+        self.assertIn('سنتين', cleaned_reply)
+        self.assertIn('سنة', cleaned_reply)
+
+        # 4. Single-color wording never asks 'يا لون عجبج أكثر'
+        ctx_1col = {
+            'mode': 'continue',
+            'customer_message': 'بيش؟',
+            'question_field': 'product.P021.color',
+            'current_product': p_kids,
+            'facts': [{'product_id': 'P021', 'field': 'price', 'value': '15000'}],
+            'amounts': {'unit_price': 15000},
+            'requested_fields': ['price'],
+            'progress': {},
+            'policies': {},
+        }
+        rec_parts = wording.fact_recovery_parts(ctx_1col)
+        self.assertIsNotNone(rec_parts)
+        joined_1col = ' '.join(p['text'] for p in rec_parts)
+        self.assertNotIn('يا لون', joined_1col)
+        self.assertIn('عمر', joined_1col)
+
+        # 5. Account-level outage helper catches 402/401/429 but NOT 503
+        self.assertTrue(is_account_level_unavailable('provider_http_402'))
+        self.assertTrue(is_account_level_unavailable('writer_provider_http_429'))
+        self.assertFalse(is_account_level_unavailable('writer_provider_http_503'))
+
+        # 6. Consultant (gemini-4-neon) NOT called on HTTP 402, NOT called when soft_repair/3rd attempt fixes copy,
+        #    and 'ورقمج يمي' is rejected by validate_parts and cleaned by soft_repair_parts!
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE human_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                        message_text TEXT, reason TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                 customer_name TEXT, phone TEXT, province TEXT, address TEXT,
+                                 product_id TEXT, product_name TEXT, color TEXT, size TEXT,
+                                 notes TEXT, status TEXT, order_items TEXT, created_at TEXT,
+                                 product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER);
+        """)
+        prods = [dict(p_kids, status='active', stock='available', ad_ids=['AD21'],
+                      image_url='https://cdn.test/p021.jpg')]
+        backup = Mock()
+        # 6a. HTTP 402 skips backup.advise completely
+        writer_402 = Mock(side_effect=DecisionUnavailable('writer_provider_http_402'))
+        decide_ok = Mock(return_value={'intent': 'continue'})
+        entry_402 = Entrypoint(db, lambda s: prods, lambda s, p: 5000, decide_ok, writer=writer_402, backup=backup)
+        entry_402.migrate()
+        res_402 = entry_402.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                                    sender_id='baraah-kids::u402_skip', message_id='m1', text='متوفر؟', ad={'ad_id': 'AD21'})
+        self.assertEqual('service_failure', res_402['action'])
+        backup.advise.assert_not_called()
+
+        # 6b. Writer draft with 'ورقمج يمي' + missing ask is soft-repaired for $0 without calling backup.advise!
+        class EchoWriter:
+            structured_sales = True
+            calls = 0
+            def __call__(self, context):
+                self.calls += 1
+                return [{'type': 'text', 'text': 'تدللين حبيبتي ورقمج يمي.'}]
+            def repair(self, context, previous, error):
+                self.calls += 1
+                return [{'type': 'text', 'text': 'تدللين حبيبتي ورقمج يمي، دزي العنوان.'}]
+        ew = EchoWriter()
+        entry_echo = Entrypoint(db, lambda s: prods, lambda s, p: 5000, decide_ok, writer=ew, backup=backup)
+        res_echo = entry_echo.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                                      sender_id='baraah-kids::u_echo', message_id='m2',
+                                      text='اريدها 07701234567', ad={'ad_id': 'AD21'})
+        self.assertEqual(3, ew.calls)  # 1 initial + 2 cheap repairs before deterministic soft_repair
+        backup.advise.assert_not_called()  # ZERO gemini-4-neon calls!
+        out_echo = entry_echo.store.claim_reply(Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_echo'))
+        self.assertIsNotNone(out_echo)
+        self.assertNotIn('ورقمج يمي', out_echo['payload']['text'])
+
+        # 7. Single-photo alternative reply NEVER says 'يا موديل عجبج أكثر'
+        p_main = dict(prods[0], product_type='boys_suit', category='ولادي', audience='boys')
+        p_single = dict(p_main, product_id='P022', product_name='بدلة ثانية',
+                        status='active', stock='available', ad_ids=[], image_url='https://cdn.test/p022.jpg')
+        decide_alt = Mock(return_value={'intent': 'continue'})
+        entry_alt = Entrypoint(
+            db, lambda s: [p_main, p_single], lambda s, p: 5000, decide_alt,
+            writer=Mock(return_value=[{'type': 'text', 'text': 'تدللين'}]),
+            product_photos=lambda prod, cols: [{'type': 'image', 'url': prod['image_url'], 'product_id': prod['product_id']}] if prod.get('image_url') else [],
+        )
+        sc_alt = Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_alt1')
+        entry_alt.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                          sender_id='baraah-kids::u_alt1', message_id='m1', text='بيش؟', ad={'ad_id': 'AD21'})
+        while part := entry_alt.store.claim_reply(sc_alt):
+            entry_alt.store.settle_reply(sc_alt, part['id'], 'accepted', f'r-{part["id"]}')
+        entry_alt.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                          sender_id='baraah-kids::u_alt1', message_id='m2', text='دزيلي صور موديلات ثانية')
+        alt_texts = []
+        while part := entry_alt.store.claim_reply(sc_alt):
+            if part['payload'].get('type') == 'text':
+                alt_texts.append(part['payload']['text'])
+            entry_alt.store.settle_reply(sc_alt, part['id'], 'accepted', f'r-{part["id"]}')
+        self.assertTrue(any('هالموديل' in t for t in alt_texts), alt_texts)
+        self.assertFalse(any('يا موديل عجب' in t for t in alt_texts), alt_texts)
 
 
 if __name__ == '__main__':

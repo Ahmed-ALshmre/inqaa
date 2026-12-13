@@ -13,7 +13,7 @@ import requests
 from . import checkout
 
 OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
-DEFAULT_OCR_MODEL = os.environ.get('CATALOG_MATCH_MODEL', 'google/gemini-2.5-flash')
+DEFAULT_OCR_MODEL = os.environ.get('CATALOG_MATCH_MODEL', 'google/gemini-3.5-flash-lite')
 
 PROMPT = (
     'افحص هذه الصورة بدقة عالية. '

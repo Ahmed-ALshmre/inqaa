@@ -443,7 +443,20 @@ class Responses:
                 parts.append(dict(type='text', text='إذا عجبج واحد من هذني، گوليلي ياهو وأضيفه ويا الأول بنفس الطلب.'))
             elif pictured and not any(p.get('type') == 'text' for p in parts):
                 alt_gender = self._customer_gender(scope, current, messages)
-                ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
+                if len(pictured) == 1:
+                    single_prod = catalog.get(pictured[0][0]['product_id']) or {}
+                    is_age_prod = (single_prod.get('size_system') == 'age'
+                                   or single_prod.get('audience') in {'boys', 'girls', 'children'})
+                    if is_age_prod:
+                        ask_txt = ('تحب نثبتلك هالموديل أخي، بس گوللي شكد العمر اللي يناسبك؟ 🌷'
+                                   if alt_gender == 'male'
+                                   else 'تحبين نثبتلج هالموديل حياتي، بس گوليلي شكد العمر اللي يناسبج؟ 🌷')
+                    else:
+                        ask_txt = ('تحب نثبتلك هالموديل أخي، بس گوللي شنو القياس اللي يناسبك؟ 🌷'
+                                   if alt_gender == 'male'
+                                   else 'تحبين نثبتلج هالموديل حياتي، بس گوليلي شنو القياس اللي يناسبج؟ 🌷')
+                else:
+                    ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
                 parts.append(dict(type='text', text=ask_txt, question_field='product', question_key='product', question_stage='alternatives'))
             if not parts:
                 alt_gender = self._customer_gender(scope, current, messages)
@@ -685,7 +698,12 @@ class Responses:
                 # An empty general-purpose field is not evidence that a specific answer is missing.
                 if field in {'description','notes'} or field not in requested:continue
                 missing = dict(action='missing_fact',product_id=fact['product_id'],field=field)
-                if self.backup:
+                # Only consult backup when the missing fact belongs to a DIFFERENT product than `focus`
+                # and `focus` actually has that fact in the catalog; consulting when `fact['product_id'] == focus`
+                # or `field in POLICY_FIELDS` can never populate a missing catalog fact.
+                focus_candidate = (resolve_fact(catalog, focus, field, policy)
+                                   if focus and fact['product_id'] != focus and field not in POLICY_FIELDS else None)
+                if self.backup and focus_candidate is not None:
                     relevant_ids = {pid for pid in (focus, fact['product_id']) if pid and pid != '@store'}
                     relevant_ids.update(line['product_id'] for line in state['cart'])
                     review = dict(state=state, event=messages[-1] if messages else {},
@@ -697,11 +715,10 @@ class Responses:
                                          history_loader=self.history_loader)
                     except BackupFailed:
                         advice = None  # Preserve the existing factual review and question record.
-                    if advice and focus and field not in POLICY_FIELDS:
-                        fact_value = resolve_fact(catalog, focus, field, policy)
-                        if fact_value is not None:
-                            fact = dict(product_id=focus, field=field)
-                            outcome = dict(outcome, consultant_guidance=advice)
+                    if advice:
+                        fact_value = focus_candidate
+                        fact = dict(product_id=focus, field=field)
+                        outcome = dict(outcome, consultant_guidance=advice)
                 if fact_value is None:
                     return missing
             if not any(f['field']==fact_value['field'] and f['product_id']==fact['product_id'] for f in allowed_facts):
@@ -1726,7 +1743,7 @@ class Responses:
         strict = getattr(type(self.writer), 'structured_sales', False)
         parts = None
         last_raw_parts = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 parts = self.writer.repair(context, parts, error) if attempt else self.writer(context)
                 last_raw_parts = parts
@@ -1737,6 +1754,11 @@ class Responses:
                 if isinstance(exc, DecisionUnavailable) or getattr(type(self.writer), 'repair', None) is None:
                     break
 
+        # Try FREE deterministic recovery (greeting/courtesy/same-day/facts/soft-repair of safe draft)
+        # BEFORE escalating to the expensive backup consultant model.
+        recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
+        if recovered:
+            return recovered
         try:
             state = self.store.snapshot(scope)['data']
             product_ids = {line['product_id'] for line in state['cart']}
@@ -1760,9 +1782,6 @@ class Responses:
             if recovered:
                 return recovered
             raise
-        recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
-        if recovered:
-            return recovered
         if isinstance(failure, DecisionUnavailable):
             raise failure
         if question == 'product' or context.get('progress', {}).get('product_unresolved'):
@@ -1802,7 +1821,7 @@ class Responses:
             if contact.get('phone') and checkout.phone_number(p['text']) == contact['phone']:
                 p['text'] = re.sub(r'(?<!\d)(?:\+?964|00964|0)?[\s-]*7(?:[\s-]*\d){9}(?!\d)', '', p['text']).strip()
             p['text'] = re.sub(
-                r'(?:وصلن\w*|استلم\w*|سجلت\s+يمي|حفظت\s+يمي)\s+(?:ال)?(?:رقم|عنوان|بيانات)[^.!؟?\n]*[.!،]?\s*',
+                r'(?:(?:وصلن\w*|استلم\w*|سجلت\s+يمي|حفظت\s+يمي)\s+(?:ال)?(?:رقم|عنوان|بيانات)|(?:و)?رقم(?:ج|چ|ك)\s+(?:يمي|موجود|محفوظ|وصلني))[^.!؟?\n]*[.!،]?\s*',
                 '', p['text'],
             ).strip()
         cleaned = [p for p in cleaned if p['text']]
@@ -1835,7 +1854,10 @@ class Responses:
                 fallback_ask = checkout_question(question, 'female', final_detail=question != 'contact.details')
             else:
                 leaf = question.rsplit('.', 1)[-1]
-                if leaf == 'size' and (context.get('current_product') or {}).get('size_system') == 'age':
+                cur_prod = context.get('current_product') or {}
+                if leaf == 'color' and len(product_variants.colors(cur_prod.get('colors'))) <= 1:
+                    fallback_ask = by_leaf['age_months'] if cur_prod.get('size_system') == 'age' else by_leaf['size']
+                elif leaf == 'size' and cur_prod.get('size_system') == 'age':
                     fallback_ask = by_leaf['age_months']
                 else:
                     fallback_ask = asks.get(question) or by_leaf.get(leaf)
@@ -1897,12 +1919,16 @@ class Responses:
                 return [dict(type='text', text=f'{greeting} دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟')]
             if q_field is None:
                 return [dict(type='text', text=greeting)]
+            g_leaf = (q_field or '').rsplit('.', 1)[-1]
+            cur_prod = context.get('current_product') or {}
+            if g_leaf == 'color' and len(product_variants.colors(cur_prod.get('colors'))) <= 1:
+                g_leaf = 'age_months' if cur_prod.get('size_system') == 'age' else 'size'
             tail = {
                 'color': 'يا لون عجبج أكثر حتى نعتمدلج إياه؟',
                 'size': 'شنو القياس اللي يناسبج عيوني؟',
                 'age_months': 'فدوة شكد عمر الطفل حتى أشوفلج القياس المضبوط إله؟',
                 'weight_kg': 'شكد الوزن تقريباً حتى أختارلج القياس المضبوط؟',
-            }.get((q_field or '').rsplit('.', 1)[-1])
+            }.get(g_leaf)
             if tail:
                 return [dict(type='text', text=f'{greeting} {tail}')]
             return [dict(type='text', text=greeting)]
@@ -2026,6 +2052,7 @@ class Responses:
                                or contact.get('address') and checkout.normalized(contact['address']) in clean)
             if echoes_contact or re.search(
                     r'(?<!\w)(?:وصلن\w*|استلم\w*|سجلت\s+يمي|حفظت\s+يمي).{0,24}(?:ال)?(?:رقم|عنوان|بيانات)|'
+                    r'(?:و)?رقم(?:ج|چ|ك)\s+(?:يمي|موجود|محفوظ|وصلني)|'
                     r'(?:بياناتج|بياناتچ|بياناتك)\s+(?:كامل\w*|موجود\w*|محفوظ\w*)', clean):
                 raise ValueError('reply.style: go directly to the answer or the one missing detail')
             photo = context.get('verified_photo_choice')

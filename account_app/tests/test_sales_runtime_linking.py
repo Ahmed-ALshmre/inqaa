@@ -647,7 +647,8 @@ class LinkingTests(unittest.TestCase):
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM product_questions').fetchone()[0])
         self.assertEqual('human',entry.receive(**args,message_id='m',text='شنو القماش؟')['action'])
-        backup.advise.assert_called_once()
+        # Missing fact on the ALREADY focused product cannot be populated by backup consultation.
+        backup.advise.assert_not_called()
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
 
     def test_noor_alwilaya_multi_piece_arabic_counts_and_price_check(self):
