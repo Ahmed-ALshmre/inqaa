@@ -2683,6 +2683,83 @@ class HybridSalesEngineTests(unittest.TestCase):
         hit_copy = image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v3')
         self.assertEqual('P034', (hit_copy or {}).get('product_id'))
 
+    def test_31_dec14_reply_accuracy_and_copy_fixes(self):
+        """Verify all 5 Dec 14 live reply-audit fixes:
+        1) Never ask 'دزّيلي صورة الموديل' right after attaching catalog photos.
+        2) Never double 'التوصيل عادةً التوصيل خلال...' on delivery_time.
+        3) 'ما هي المدة الزمنية للتوصيل؟' maps to delivery_time (not delivery_fee).
+        4) Block system meta-talk ('نظامنا هنا يشتغل على صور') and cross-store women garments ('كيلوت') in baraah-kids.
+        5) Warm sizes wording + Responses.save strips bare '12 شهر' -> 'سنة'."""
+        from account_app import sales_answers
+        from account_app.sales_runtime import copy_guard, wording
+
+        # 1. photos_attached=True never asks customer to send a photo
+        ctx_multi = {
+            'mode': 'continue', 'customer_message': 'اي', 'question_field': 'product',
+            'current_product': {}, 'facts': [], 'amounts': {}, 'requested_fields': [],
+            'progress': {}, 'policies': {},
+            'action_results': {'photos_attached': True, 'photos_attached_count': 3},
+        }
+        rec_multi = wording.fact_recovery_parts(ctx_multi)
+        self.assertIsNotNone(rec_multi)
+        self.assertIn('يا موديل عجبج', ' '.join(p['text'] for p in rec_multi))
+        self.assertNotIn('دزّيلي صورة', ' '.join(p['text'] for p in rec_multi))
+
+        ctx_one = dict(ctx_multi, action_results={'photos_attached': True, 'photos_attached_count': 1})
+        rec_one = wording.fact_recovery_parts(ctx_one)
+        self.assertIn('هالموديل', ' '.join(p['text'] for p in rec_one))
+        self.assertNotIn('يا موديل', ' '.join(p['text'] for p in rec_one))
+
+        with self.assertRaisesRegex(ValueError, 'reply.question'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'دزّيلي صورة الموديل اللي عجبج؟'}],
+                'product',
+                {'photos_attached': True},
+            )
+
+        # 2. format_delivery_time never doubles 'التوصيل عادةً التوصيل...'
+        dt1 = wording.format_delivery_time('التوصيل خلال 24 ساعة واحتمال خلال يومين')
+        self.assertEqual('التوصيل خلال 24 ساعة واحتمال خلال يومين.', dt1)
+        self.assertNotIn('التوصيل عادةً التوصيل', dt1)
+        dt2 = wording.format_delivery_time('من 24 ساعة إلى يومين')
+        self.assertEqual('التوصيل عادةً من 24 ساعة إلى يومين.', dt2)
+
+        # 3. 'ما هي المدة الزمنية للتوصيل؟' maps to delivery_time (NOT delivery_fee!)
+        t_dur = sales_answers.topics('ما هي المدة الزمنية للتوصيل؟')
+        self.assertIn('delivery_time', t_dur)
+        self.assertNotIn('delivery', t_dur)
+        # Asking fee explicitly STILL maps to delivery!
+        self.assertIn('delivery', sales_answers.topics('شكد سعر التوصيل وكم يوم يوصل؟'))
+
+        # 4. System meta-talk & baraah-kids cross-store garment leakage blocked
+        with self.assertRaisesRegex(ValueError, 'reply.meta'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'حبيبتي نظامنا هنا يشتغل على صور الموديلات.'}],
+                None, {'store_id': 'baraah-kids'},
+            )
+        with self.assertRaisesRegex(ValueError, 'reply.store_scope'):
+            copy_guard.validate_copy(
+                [{'type': 'text', 'text': 'متوفرة عدنا تنسيقات تجمع بين القميص والكيلوت الأنيق.'}],
+                None, {'store_id': 'baraah-kids'},
+            )
+        # Khuyoot still freely mentions كيلوت
+        copy_guard.validate_copy(
+            [{'type': 'text', 'text': 'متوفر الكيلوت الأنيق بقياسات 44 إلى 54.'}],
+            None, {'store_id': 'khuyoot'},
+        )
+
+        # 5. Warm sizes wording + natural_weight_wording converts '(أحمر / 12 شهر)' -> '(أحمر / سنة)'
+        ctx_sz = {
+            'mode': 'continue', 'customer_message': 'شنو قياساته؟', 'question_field': None,
+            'current_product': {'size_system': 'age'},
+            'facts': [{'product_id': 'P026', 'field': 'sizes', 'value': '3 إلى 7 سنوات'}],
+            'amounts': {}, 'requested_fields': ['sizes'], 'progress': {}, 'policies': {},
+        }
+        sz_parts = wording.fact_recovery_parts(ctx_sz)
+        self.assertIn('القياسات المتوفرة 3 إلى 7 سنوات عيوني', ' '.join(p['text'] for p in sz_parts))
+        self.assertEqual('الكمية المطلوبة غير متوفرة (أحمر / سنة).',
+                         wording.natural_weight_wording('الكمية المطلوبة غير متوفرة (أحمر / 12 شهر).'))
+
 
 if __name__ == '__main__':
     unittest.main()

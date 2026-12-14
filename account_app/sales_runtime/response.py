@@ -14,7 +14,7 @@ from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,altern
 from .intent import constraint, direct_clothing_size, direct_color, purchase_selected
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
 from .recovery import catalog_photo_request, clothing_size_label, skirt_length_request, split_color_photo_request, weight_fit
-from .wording import checkout_question, fact_recovery_parts, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
+from .wording import checkout_question, fact_recovery_parts, format_delivery_time, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
 
 
 def question_before_photo(messages):
@@ -104,7 +104,7 @@ class Responses:
                 window = self.policy_loader(scope.store).get('delivery_time')
                 if window:
                     booking_eta = (sales_answers.same_day_reply(window) if sales_answers.same_day_delivery(message)
-                                   else f'التوصيل عادةً {window}.')
+                                   else format_delivery_time(window))
         if not booking_eta and mode not in {'continue', 'withdrawn', 'cancelled', 'media_unresolved', 'order_status', 'order_eta'}:
             # Order confirmations use durable order tasks, never model rewriting.
             return dict(action=outcome['action'])
@@ -146,7 +146,8 @@ class Responses:
             ev_payload = self.store.evidence(scope, turn_id)['payload']
             eta_gender = self._customer_gender(scope, ev_payload.get('text', ''))
             salutation = 'أخي' if eta_gender == 'male' else 'عيوني'
-            text = f'التوصيل عادةً {window} {salutation} 🌷' if window else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷'
+            text = (f'{format_delivery_time(window, suffix=salutation)} 🌷' if window
+                    else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
         # Zero-risk post-booking pure courtesy/thanks fast-path (0 tokens, authentic Iraqi warmth)
         state_snap = snap['data']
@@ -1198,8 +1199,10 @@ class Responses:
                           price_unit_quantity=price_units, negotiation=bargaining,
                           keep_selection_open=bool(cart_missing and not price_pending and contact_turn)),
             action_results=dict(order_saved=bool(state.get('order_id')) and state.get('order_status')!='cancelled',
+                                store_id=scope.store,
                                 carrier_contacted=False, delivery_time=policy.get('delivery_time'),
                                 photos_attached=bool(photo_prefix and any(p.get('type') == 'image' for p in photo_prefix)),
+                                photos_attached_count=sum(1 for p in photo_prefix if p.get('type') == 'image'),
                                 omit_color_list=omit_color_list, omit_free_size_explanation=omit_free_size_explanation,
                                 discount_allowed=bool(quote_turn and (quote.get('discount') or quote.get('total_addon_discount_iqd'))),
                                 fit_guaranteed=bool(fit and fit['within_catalog_range'] and fit_stock == 'available' and not stock_conflict)),
@@ -1850,7 +1853,12 @@ class Responses:
                 'weight_kg': 'شكد الوزن تقريباً حتى أختارلج القياس المضبوط؟',
                 'age_months': 'فدوة شكد عمر الطفل حتى أشوفلج القياس المضبوط؟',
             }
-            if question.startswith('contact.'):
+            action_res = context.get('action_results') or {}
+            if question == 'product' and action_res.get('photos_attached'):
+                fallback_ask = ('تحبين نثبتلج هالموديل حياتي؟ 🌷'
+                                if action_res.get('photos_attached_count') == 1
+                                else 'يا موديل عجبج أكثر من هذني حياتي؟ 🌷')
+            elif question.startswith('contact.'):
                 fallback_ask = checkout_question(question, 'female', final_detail=question != 'contact.details')
             else:
                 leaf = question.rsplit('.', 1)[-1]
@@ -1917,6 +1925,12 @@ class Responses:
                         'مساء النور 🌷' if clean == 'مساء الخير' else 'يا هلا بيج 🌷')
             q_field = context.get('question_field')
             if q_field == 'product':
+                action_res = context.get('action_results') or {}
+                if action_res.get('photos_attached'):
+                    ask_p = ('تحبين نثبتلج هالموديل حياتي؟ 🌷'
+                             if action_res.get('photos_attached_count') == 1
+                             else 'يا موديل عجبج أكثر من هذني حياتي؟ 🌷')
+                    return [dict(type='text', text=f'{greeting} {ask_p}')]
                 return [dict(type='text', text=f'{greeting} دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟')]
             if q_field is None:
                 return [dict(type='text', text=greeting)]
@@ -2127,9 +2141,13 @@ class Responses:
         return kept
 
     def save(self, scope, key, reply_key, turn_id, version, parts):
-        record = self.store.apply(scope, key, version, dict(turn_id=turn_id), lambda state: dict(parts=parts))['result']
+        cleaned_parts = [
+            dict(p, text=natural_weight_wording(p['text'])) if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str) else p
+            for p in parts
+        ]
+        record = self.store.apply(scope, key, version, dict(turn_id=turn_id), lambda state: dict(parts=cleaned_parts))['result']
         self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
-        return dict(action='queued',parts=len(parts))
+        return dict(action='queued',parts=len(cleaned_parts))
 
     def enqueue_parts(self, scope, key, version, parts):
         # Each transport batch keeps the existing five-part contract. Persist

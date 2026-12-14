@@ -23,6 +23,17 @@ _YEAR_MONTHS_MAP = {
 }
 
 
+def format_delivery_time(window, *, suffix=''):
+    """Format store delivery_time policy without duplicating 'التوصيل' (e.g. avoid 'التوصيل عادةً التوصيل خلال...')."""
+    text = str(window or '').strip(' .،')
+    if not text:
+        return ''
+    norm = checkout.normalized(text)
+    prefix = '' if norm.startswith('التوصيل') else 'التوصيل عادةً '
+    tail = f' {suffix}' if suffix else ''
+    return f'{prefix}{text}{tail}.' if not suffix else f'{prefix}{text}{tail}'
+
+
 def natural_weight_wording(text):
     """Use the spoken unit once per range, and keep kids age labels in natural Iraqi years."""
     text = WEIGHT_UNIT.sub(lambda match: (' ' if match.start() and text[match.start() - 1].isdigit() else '') + 'كيلو', text)
@@ -291,6 +302,10 @@ def fact_recovery_parts(context):
             lines.append(f'قماشه {value} مرتب كلش، وعندج حق الفحص كدام المندوب قبل الدفع 🌷')
         elif field == 'shop_address':
             lines.append(value.rstrip('.') + ' 🌷')
+        elif field == 'delivery_time':
+            lines.append(format_delivery_time(value))
+        elif field == 'sizes':
+            lines.append(f'القياسات المتوفرة {value} عيوني 🌷')
         elif field in labels:
             lines.append(f'{labels[field]} {value}.')
         elif field in plain_facts:
@@ -349,7 +364,12 @@ def fact_recovery_parts(context):
     gender = 'male' if is_male_correction else 'female'
     if is_male_correction and not any('العذر' in ln for ln in lines):
         lines.append('العذر منك أخي الغالي، حقك علينا وتدلل بأي وقت 🌷')
-    if question and question.startswith('contact.'):
+    action_res = context.get('action_results') or {}
+    if question == 'product' and action_res.get('photos_attached'):
+        ask = ('تحبين نثبتلج هالموديل حياتي؟ 🌷'
+               if action_res.get('photos_attached_count') == 1
+               else 'يا موديل عجبج أكثر من هذني حياتي؟ 🌷')
+    elif question and question.startswith('contact.'):
         ask = checkout_question(question, gender, final_detail=question != 'contact.details')
     else:
         field_leaf = (question or '').rsplit('.', 1)[-1]

@@ -133,8 +133,14 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.identity: never deny automation or claim human identity')
     if re.search(r'(?<!\w)p\d{3}(?!\w)',text):
         raise ValueError('reply.product: internal product IDs are not customer-facing names')
+    if re.search(r'(?:نظامنا|النظام)\s+(?:هنا\s+)?(?:يشتغل|يعمل|مبني|يعتمد)|البيانات\s+المتوفرة\s+عندي', text):
+        raise ValueError('reply.meta: never expose internal system rules or describe how the system works')
+    if proof.get('store_id') == 'baraah-kids' and re.search(r'(?<!\w)(?:(?:[وبل])?ال|و)?(?:كيلوت|عباي[هة]|دشداش[هة])(?!\w)', text):
+        raise ValueError('reply.store_scope: baraah-kids sells children wear only; never mention women garments')
     image_request=(r'(?:دز\w*|ارس\w*).{0,35}(?:صور|سكرين|اسم\s*الموديل)'
                    r'|(?:ممكن|احتاج|ابعثي).{0,8}(?:صور|سكرين)')
+    if re.search(image_request, text) and proof.get('photos_attached'):
+        raise ValueError('reply.question: catalog photos were just attached; ask which sent model they like instead of asking for a photo')
     if re.search(image_request,text) and question not in {'product', 'photo.reference', 'alternatives.photos', 'catalog.show_option'}:
         raise ValueError('reply.question: do not repeat product identification outside the selected step')
     if not any(part['type'] == 'image' for part in parts) and not proof.get('photos_attached') and (
