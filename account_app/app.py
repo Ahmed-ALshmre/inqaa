@@ -12855,39 +12855,21 @@ def process_webhook(db, body, use_debounce: bool = True, send_direct_facebook_im
         if message_type == "image" or ev.get("image_url"):
             pause = db.execute('SELECT reason FROM conversation_pause_state WHERE sender_id=?', (ev['sender_id'],)).fetchone()
             recover_image_pause = bool(is_ai_enabled(db) and pause and pause['reason'] in {'image_unresolved', 'pending_image_review'})
+            # Only run OpenRouter vision_match when store AI is ON and this conversation is paused
+            # solely waiting for a clearer photo; never burn vision tokens while store AI is OFF
+            # (ai_globally_disabled) or manually paused for human staff.
             if recover_image_pause:
                 ev = collect_unanswered_event(db, ev, incoming_message_id)
-            products_for_match = load_active_products(db)
-            matched_product, match_method, image_result = match_product(
-                db, ev, products_for_match, resume_ai_on_link=False,
-            )
-            if matched_product:
-                if recover_image_pause:
+                products_for_match = load_active_products(db)
+                matched_product, match_method, image_result = match_product(
+                    db, ev, products_for_match, resume_ai_on_link=False,
+                )
+                if matched_product:
                     review_unresolved_album_images(db, ev, image_result, products_for_match)
                     set_customer_ai_enabled(db, ev['sender_id'], True)
                     auto_reply = auto_reply_after_product_link(db, ev['sender_id'], matched_product, event=ev)
                     return {'sender_id': ev['sender_id'], 'reply': '', 'send_image': False,
                             'meta': {'catalog_match': True, 'image_pause_recovered': True, 'auto_reply': auto_reply}}
-                log(5, "CATALOG VISION", "Customer image linked while AI was disabled; no human review created", {
-                    "product_id": (matched_product or {}).get("product_id"),
-                    "match_method": match_method,
-                    "ai_disabled_reason": reason,
-                })
-                return {
-                    "sender_id": ev["sender_id"],
-                    "page_id": ev["page_id"],
-                    "platform": ev["platform"],
-                    "reply": "",
-                    "send_image": False,
-                    "meta": {
-                        "skipped": True,
-                        "reason": reason,
-                        "catalog_match": True,
-                        "product_id": (matched_product or {}).get("product_id"),
-                        "match_method": match_method,
-                        "auto_reply": {"sent": False, "reply": "", "reason": reason},
-                    },
-                }
 
         # صمام أمان: لو لا توجد مراجعة بشرية معلقة، أنشئ واحدة لكي لا تختفي المحادثة عن لوحة التدخل
         try:

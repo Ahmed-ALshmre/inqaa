@@ -960,6 +960,10 @@ class Responses:
                 and not (accepted and accepted[-1].get('question_field') == 'product')):
             question = 'product'
             stage = 'policy-invite'
+        if (not state.get('order_id') and not purchase_turn
+                and re.search(r'(?:الغي|الغوا|الغو|لغي|الغ[يه]لي)\s+(?:الطلب|الحجز|طلبي)', clean)
+                and not re.search(r'(?:لا|ما|مو)\s+(?:الغي|تلغي|تلغين)', clean)):
+            question = None
         recap = bool(not feedback and (purchase_turn or selected or repeat_selection)
                      and set(requested) <= {'colors', 'sizes'})
         available_fields = set(requested) if requested or contact_turn or acknowledgment else set(FACT_FIELDS)

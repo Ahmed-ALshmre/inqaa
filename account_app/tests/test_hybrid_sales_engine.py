@@ -2760,6 +2760,96 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertEqual('الكمية المطلوبة غير متوفرة (أحمر / سنة).',
                          wording.natural_weight_wording('الكمية المطلوبة غير متوفرة (أحمر / 12 شهر).'))
 
+    def test_32_dec14_p2_vision_pause_booking_guard_and_handoff(self):
+        """Verify Dec 14 afternoon audit fixes:
+        1) False booking claims ('ثبتت عندج', 'حجزته الج') rejected when order_saved=False.
+        2) Illiterate / voice-note / phone-call requests trigger human_requested handoff.
+        3) Conditional cancel ('إذا بس واحد متوفر الغيلي الطلب') suppresses follow-up size ask.
+        4) Incoming photos NEVER call match_product/vision_match while store AI is globally OFF."""
+        import sqlite3
+        from unittest.mock import Mock, patch
+        import account_app.app as app_mod
+        from account_app import sales_playbook
+        from account_app.sales_runtime import copy_guard
+        from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.store import Scope
+
+        # 1. False booking confirmation loopholes plugged
+        for bad_reply in (
+            'تدللين حياتي، ثبتت عندج القمصلة باللون الأسود لعمر 3 سنوات للحلة 🌸',
+            'تدللين عيوني، قياس 46 رصاصي حجزته الج وهو آخر قطعة بالتصفية 🌷',
+            'تثبت عندج الطلب باللون النيلي.',
+        ):
+            with self.assertRaisesRegex(ValueError, 'reply.booking'):
+                copy_guard.validate_copy([{'type': 'text', 'text': bad_reply}], None, {'order_saved': False})
+        # Still allowed once an order is actually committed
+        copy_guard.validate_copy(
+            [{'type': 'text', 'text': 'تدللين حياتي، ثبتت عندج القمصلة باللون الأسود للحلة 🌸'}],
+            None, {'order_saved': True},
+        )
+
+        # 2. Voice-note / cannot-read / call requests trigger human handoff
+        for req_txt in (
+            'للأسف ما أعرف أقرأ، دزون أنتم بس ما أعرف أقرأ',
+            'ممكن بصمة ما أعرف أقرأ، أَنَا أتصل عليكم؟',
+            'دزيلي بصمة صوتية فدوة',
+        ):
+            self.assertTrue(sales_playbook.human_requested(req_txt), req_txt)
+        self.assertFalse(sales_playbook.human_requested('شكد سعر القمصلة؟'))
+
+        # 3. Conditional cancel when no order exists sets question_field=None (no stray size ask)
+        db = sqlite3.connect(':memory:')
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE human_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                        message_text TEXT, reason TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id TEXT, store_id TEXT,
+                                 customer_name TEXT, phone TEXT, province TEXT, address TEXT,
+                                 product_id TEXT, product_name TEXT, color TEXT, size TEXT,
+                                 notes TEXT, status TEXT, order_items TEXT, created_at TEXT,
+                                 product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER);
+        """)
+        prods = [{
+            'store_id': 'baraah-kids', 'product_id': 'P034', 'product_name': 'قمصلة مدرسة',
+            'price': '17000', 'colors': 'اسود نيلي', 'sizes': 'من 5 الى 10 سنة',
+            'size_system': 'age', 'status': 'active', 'stock': 'available', 'ad_ids': ['AD34'],
+        }]
+        seen_q = []
+        def spy_writer(ctx):
+            seen_q.append(ctx.get('question_field'))
+            return [{'type': 'text', 'text': 'تدللين عيني، أصلاً بعدنا ما مثبتين أي طلب وبأي وقت تنورينا 🌸'}]
+        entry = Entrypoint(db, lambda s: prods, lambda s, p: 5000, Mock(return_value={'intent': 'continue'}), writer=spy_writer)
+        entry.migrate()
+        entry.receive(store_id='baraah-kids', channel='zernio', account_id='a',
+                      sender_id='baraah-kids::u_cancel_cond', message_id='m1',
+                      text='إذا بس واحد متوفر الغيلي الطلب', ad={'ad_id': 'AD34'})
+        self.assertEqual([None], seen_q)
+        out = entry.store.claim_reply(Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_cancel_cond'))
+        self.assertNotIn('شنو القياس', out['payload']['text'])
+
+        # 4. Vision match MUST NOT run when store AI is globally disabled (saves $1.20+/4h!)
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            old_db = app_mod.DB_PATH
+            app_mod.DB_PATH = Path(td) / 'test_ai_off.db'
+            try:
+                app_mod.init_db()
+                with app_mod.app.test_request_context('/'):
+                    tdb = app_mod.get_db()
+                    fb_body = {'entry': [{'id': 'p1', 'messaging': [{
+                        'sender': {'id': 'u_off'}, 'recipient': {'id': 'p1'}, 'timestamp': 1797250000000,
+                        'message': {'mid': 'm_off_1', 'attachments': [{'type': 'image', 'payload': {'url': 'https://ex.test/pic.jpg'}}]},
+                    }]}]}
+                    with patch.object(app_mod, 'is_ai_enabled', return_value=False), \
+                         patch.object(app_mod, 'match_product') as mock_mp:
+                        res = app_mod.process_webhook(tdb, fb_body, use_debounce=False)
+                        mock_mp.assert_not_called()
+                        self.assertTrue(res['meta']['skipped'])
+                        self.assertEqual('ai_globally_disabled', res['meta']['reason'])
+            finally:
+                app_mod.DB_PATH = old_db
+
 
 if __name__ == '__main__':
     unittest.main()
