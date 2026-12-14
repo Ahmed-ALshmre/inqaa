@@ -2576,6 +2576,113 @@ class HybridSalesEngineTests(unittest.TestCase):
         })
         self.assertIsNotNone(age_rec)
 
+    def test_30_jacket_mislinking_fixes(self):
+        """Verify all 4 root-cause fixes for jacket (قمصلة) mis-linking:
+        1) Generic single-word P026 'قمصلة' never hijacks multi-jacket store messages.
+        2) catalog_profile.effective_family infers 'outerwear' for P026 even if product_type='other'.
+        3) confirm_with_vision groups all outerwear side-by-side, adds anti-studio-background rules,
+           and escalates flash-lite cross-color hallucinations (e.g. navy -> brown-only P026) to main_model.
+        4) image_match_cache invalidates stale vision entries when catalog_version changes."""
+        import base64
+        import io
+        import sqlite3
+        from unittest.mock import Mock, patch
+        from PIL import Image
+        import account_app.app as app_mod
+        from account_app import catalog_profile, image_match_cache
+
+        # 1. Generic single-word 'قمصلة' (P026) must NOT bind when other jackets exist in same store
+        jackets = [
+            {'product_id': 'P026', 'product_name': 'قمصلة', 'status': 'active', 'store_id': 'baraah-kids', 'product_type': 'other', 'colors': 'بني'},
+            {'product_id': 'P029', 'product_name': 'قمصلة محير', 'status': 'active', 'store_id': 'baraah-kids', 'product_type': 'outerwear', 'colors': 'بيجي وردي'},
+            {'product_id': 'P033', 'product_name': 'قمصلة جلد', 'status': 'active', 'store_id': 'baraah-kids', 'product_type': 'outerwear', 'colors': 'اسود'},
+            {'product_id': 'P034', 'product_name': 'قمصلة مدرسة', 'status': 'active', 'store_id': 'baraah-kids', 'product_type': 'outerwear', 'colors': 'اسود نيلي'},
+        ]
+        with patch.object(app_mod, 'current_store_id', return_value='baraah-kids'):
+            self.assertEqual([], app_mod.first_message_named_products('شنو الي ب17 القمصلة لو كلهن اذا ممكن', jackets))
+            self.assertEqual([], app_mod.first_message_named_products('هل هذه القمصلة موجودة قياس 3 سنوات؟', jackets))
+            self.assertEqual(['P033'], [p['product_id'] for p in app_mod.first_message_named_products('شكد سعر القمصلة الجلد؟', jackets)])
+            self.assertEqual(['P034'], [p['product_id'] for p in app_mod.first_message_named_products('اريد قمصلة مدرسة عمر 8', jackets)])
+            # When ONLY P026 exists, 'قمصلة' is unambiguous
+            self.assertEqual(['P026'], [p['product_id'] for p in app_mod.first_message_named_products('شكد سعر القمصلة؟', [jackets[0]])])
+
+        # 2. effective_family infers 'outerwear' for P026 even when product_type='other', plus Iraqi typos
+        self.assertEqual('outerwear', catalog_profile.effective_family(jackets[0]))
+        self.assertEqual('outerwear', catalog_profile.query_type('قمصاله جوزي'))
+        self.assertEqual('outerwear', catalog_profile.query_type('كوت ولادي'))
+
+        # 3. confirm_with_vision groups all outerwear side-by-side, warns about shared studio background,
+        #    and escalates flash-lite color-clash hallucination (navy photo -> brown-only P026) to main_model!
+        cands = [
+            {'product_id': 'P026', 'product_name': 'قمصلة', 'product_type': 'other', 'colors': 'بني', 'image_urls': ['https://ex.test/p26.jpg']},
+            {'product_id': 'P028', 'product_name': 'تراك ولادي', 'product_type': 'tracksuits', 'colors': 'اسود', 'image_urls': ['https://ex.test/p28.jpg']},
+            {'product_id': 'P034', 'product_name': 'قمصلة مدرسة', 'product_type': 'outerwear', 'colors': 'اسود نيلي', 'image_urls': ['https://ex.test/p34.jpg']},
+        ]
+        seen_reqs = []
+        resp_lite_wrong = Mock(status_code=200)
+        resp_lite_wrong.raise_for_status.return_value = None
+        resp_lite_wrong.json.return_value = {'choices': [{'message': {'content': '{"product_id":"P026","observed_color":"نيلي"}'}, 'finish_reason': 'stop'}]}
+        resp_strong_right = Mock(status_code=200)
+        resp_strong_right.raise_for_status.return_value = None
+        resp_strong_right.json.return_value = {'choices': [{'message': {'content': '{"product_id":"P034","observed_color":"نيلي"}'}, 'finish_reason': 'stop'}]}
+
+        def fake_post(url, **kwargs):
+            seen_reqs.append(kwargs['json'])
+            return resp_lite_wrong if len(seen_reqs) == 1 else resp_strong_right
+
+        with patch.object(app_mod, 'OPENROUTER_KEY', 'test-key'), \
+             patch.object(app_mod, 'is_store_feature_enabled', return_value=True), \
+             patch.object(app_mod, 'get_ai_model', return_value='google/gemini-3.8-flash'), \
+             patch.object(app_mod, '_image_ref_for_openrouter', side_effect=lambda u: u), \
+             patch.object(app_mod, 'record_response_usage'), \
+             patch.object(app_mod.ai_transport, 'post', side_effect=fake_post):
+            res = app_mod.confirm_with_vision('https://ex.test/navy_p34.jpg', cands,
+                                              catalog_model='google/gemini-3.5-flash-lite')
+        self.assertEqual(2, len(seen_reqs))
+        self.assertEqual('google/gemini-3.5-flash-lite', seen_reqs[0]['model'])
+        self.assertEqual('google/gemini-3.8-flash', seen_reqs[1]['model'])
+        self.assertEqual('P034', res['product_id'])
+        # Verify P026 and P034 (both outerwear) sit adjacent BEFORE P028 (tracksuits)
+        parts0 = seen_reqs[0]['messages'][1]['content']
+        idx26 = next(i for i, p in enumerate(parts0) if p.get('type') == 'text' and '"P026"' in p.get('text', ''))
+        idx34 = next(i for i, p in enumerate(parts0) if p.get('type') == 'text' and '"P034"' in p.get('text', ''))
+        idx28 = next(i for i, p in enumerate(parts0) if p.get('type') == 'text' and '"P028"' in p.get('text', ''))
+        self.assertLess(idx26, idx34)
+        self.assertLess(idx34, idx28)
+        # Anti-studio-background guidance present
+        self.assertIn('الدبدوب', seen_reqs[0]['messages'][0]['content'][0]['text'])
+
+        # 3b. Valid matching color on flash-lite does NOT escalate (0 extra cost!)
+        seen_ok = []
+        resp_lite_ok = Mock(status_code=200)
+        resp_lite_ok.raise_for_status.return_value = None
+        resp_lite_ok.json.return_value = {'choices': [{'message': {'content': '{"product_id":"P026","observed_color":"بني"}'}, 'finish_reason': 'stop'}]}
+        with patch.object(app_mod, 'OPENROUTER_KEY', 'test-key'), \
+             patch.object(app_mod, 'is_store_feature_enabled', return_value=True), \
+             patch.object(app_mod, 'get_ai_model', return_value='google/gemini-3.8-flash'), \
+             patch.object(app_mod, '_image_ref_for_openrouter', side_effect=lambda u: u), \
+             patch.object(app_mod, 'record_response_usage'), \
+             patch.object(app_mod.ai_transport, 'post', side_effect=lambda u, **kw: (seen_ok.append(kw['json']), resp_lite_ok)[1]):
+            res_ok = app_mod.confirm_with_vision('https://ex.test/brown_p26.jpg', cands,
+                                                 catalog_model='google/gemini-3.5-flash-lite')
+        self.assertEqual(1, len(seen_ok))
+        self.assertEqual('P026', res_ok['product_id'])
+
+        # 4. image_match_cache invalidates stale vision guesses when catalog_version changes
+        cdb = sqlite3.connect(':memory:')
+        img = Image.new('RGB', (120, 120), (30, 50, 90))
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG')
+        durl = 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+        image_match_cache.remember(cdb, 'baraah-kids', durl, 'P026', 'نيلي', source='labelled_product_images', catalog_version='cat_v1')
+        self.assertIsNotNone(image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v1'))
+        # After P034 is added (cat_v2), stale vision entry is ignored!
+        self.assertIsNone(image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v2'))
+        # Exact catalog_photo_copy stays valid across catalog versions
+        image_match_cache.remember(cdb, 'baraah-kids', durl, 'P034', 'نيلي', source='catalog_photo_copy', catalog_version='cat_v2')
+        hit_copy = image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v3')
+        self.assertEqual('P034', (hit_copy or {}).get('product_id'))
+
 
 if __name__ == '__main__':
     unittest.main()

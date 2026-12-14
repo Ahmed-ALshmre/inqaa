@@ -42,6 +42,7 @@ def init_db(db):
             product_id TEXT NOT NULL,
             observed_color TEXT NOT NULL DEFAULT '',
             source TEXT NOT NULL DEFAULT 'vision',
+            catalog_version TEXT NOT NULL DEFAULT '',
             hits INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             last_hit_at TEXT NOT NULL,
@@ -49,7 +50,7 @@ def init_db(db):
         )
     """)
     existing = {row[1] for row in db.execute('PRAGMA table_info(verified_image_matches)').fetchall()}
-    for col in ('vhash', 'center_dhash', 'center_vhash', 'color_sig', 'band_hashes'):
+    for col in ('vhash', 'center_dhash', 'center_vhash', 'color_sig', 'band_hashes', 'catalog_version'):
         if col not in existing:
             db.execute(f"ALTER TABLE verified_image_matches ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     db.execute("""
@@ -247,7 +248,7 @@ def _min_band_dist(bands_a, bands_b):
     return best
 
 
-def lookup(db, store_id, image_ref, active_product_ids):
+def lookup(db, store_id, image_ref, active_product_ids, *, catalog_version=''):
     """Strict zero-token local lookup by exact SHA-256 only (zero false positives on collar/detail edits)."""
     if db is None or not store_id or not active_product_ids:
         return None
@@ -259,10 +260,16 @@ def lookup(db, store_id, image_ref, active_product_ids):
     try:
         init_db(db)
         row = db.execute(
-            'SELECT product_id, observed_color, sha256 FROM verified_image_matches WHERE store_id=? AND sha256=?',
+            'SELECT product_id, observed_color, sha256, source, catalog_version FROM verified_image_matches WHERE store_id=? AND sha256=?',
             (store_id, sha),
         ).fetchone()
         if not row or str(row[0]) not in active:
+            return None
+        row_source = str(row[3] or '')
+        row_cat_ver = str(row[4] or '')
+        # Invalidate stale vision-model guesses whenever the store catalog changes
+        # (e.g., a new jacket like P034/P035 was added after an earlier false match).
+        if catalog_version and row_source != 'catalog_photo_copy' and row_cat_ver != str(catalog_version):
             return None
         matched = (str(row[0]), str(row[1] or ''), str(row[2]))
         source = 'local_sha256_cache'
@@ -285,7 +292,7 @@ def lookup(db, store_id, image_ref, active_product_ids):
         return None
 
 
-def remember(db, store_id, image_ref, product_id, observed_color='', source='vision'):
+def remember(db, store_id, image_ref, product_id, observed_color='', source='vision', *, catalog_version=''):
     """Learn and persist a verified product image match so future copies/screenshots cost 0 tokens."""
     if db is None or not store_id or not product_id:
         return False
@@ -299,8 +306,8 @@ def remember(db, store_id, image_ref, product_id, observed_color='', source='vis
         db.execute(
             '''INSERT INTO verified_image_matches
                (store_id, sha256, dhash, vhash, center_dhash, center_vhash, color_sig, band_hashes,
-                product_id, observed_color, source, hits, created_at, last_hit_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                product_id, observed_color, source, catalog_version, hits, created_at, last_hit_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                ON CONFLICT(store_id, sha256) DO UPDATE SET
                    dhash=excluded.dhash,
                    vhash=excluded.vhash,
@@ -311,6 +318,7 @@ def remember(db, store_id, image_ref, product_id, observed_color='', source='vis
                    product_id=excluded.product_id,
                    observed_color=CASE WHEN excluded.observed_color<>'' THEN excluded.observed_color ELSE observed_color END,
                    source=excluded.source,
+                   catalog_version=excluded.catalog_version,
                    last_hit_at=excluded.last_hit_at''',
             (
                 store_id,
@@ -324,6 +332,7 @@ def remember(db, store_id, image_ref, product_id, observed_color='', source='vis
                 str(product_id),
                 str(observed_color or ''),
                 str(source or 'vision'),
+                str(catalog_version or ''),
                 now,
                 now,
             ),

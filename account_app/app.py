@@ -5448,14 +5448,27 @@ def first_message_named_products(text, products):
         refusal_scope = re.sub(r'\b(?:لو|او|ام)\s+لا\b', '', refusal_scope)
     if re.search(r'\b(?:ماريد\w*|ماعجب\w*|مو|لا|بدون|غير|بدل|مقارنه|الفرق|بين)\b|\bما\s+(?:اريد|عجب)', refusal_scope):
         return []
+    scoped = [
+        (p, normalized(p.get('product_name')))
+        for p in products
+        if p.get('status', 'active') == 'active'
+        and (not p.get('store_id') or p['store_id'] == current_store_id())
+    ]
+    # A single-word generic name (e.g. "قمصلة" for P026) is ambiguous whenever
+    # other active products in the same store have a more specific name sharing
+    # that word (e.g. "قمصلة جلد", "قمصلة مدرسة", "قمصلة محير", "قمصلة بيبي").
+    ambiguous_single_words = set()
+    for pid_idx, (prod, name) in enumerate(scoped):
+        if not name or ' ' in name:
+            continue
+        if any(
+            j != pid_idx and other_name and other_name != name and name in other_name.split()
+            for j, (_, other_name) in enumerate(scoped)
+        ):
+            ambiguous_single_words.add(name)
     matches = []
-    for product in products:
-        if product.get('status', 'active') != 'active':
-            continue
-        if product.get('store_id') and product['store_id'] != current_store_id():
-            continue
-        name = normalized(product.get('product_name'))
-        if not name or name in {'قطعه', 'منتج', 'موديل'}:
+    for product, name in scoped:
+        if not name or name in {'قطعه', 'منتج', 'موديل'} or name in ambiguous_single_words:
             continue
         for mention in re.finditer(r'(?<!\w)(?:و)?' + re.escape(name) + r'(?!\w)', message):
             matches.append((product, mention.start(), mention.end()))
@@ -5485,7 +5498,7 @@ def customer_product_target(text, products, context_product=None):
     generic = customer_copy.normalized((target or {}).get('product_name')).strip()
     clean = customer_copy.normalized(text)
     if (target and context_product and target['product_id']!=context_product.get('product_id')
-            and generic in {'فستان','قميص','تنوره','بنطلون','بنطرون','دشداشه','سوت','طقم','تراك'}
+            and generic in {'فستان','قميص','تنوره','بنطلون','بنطرون','دشداشه','سوت','طقم','تراك','قمصله','جاكيت'}
             and re.search(r'يصير|تحسب|تنزل|تخفيض|خصم|اذا\s*(?:اخذ|اشتري)',clean)
             and not re.search(r'بدل|غير\s+(?:الموديل|القطعه)|اقصد|قصدي|اريد\s+(?:هذا|هاذا|فستان\s+ثاني)',clean)):
         bound=next((p for p in available if p['product_id']==context_product.get('product_id')),None)
@@ -6105,6 +6118,8 @@ def build_product_vision_candidates(products, limit=10):
             "stock"              : p.get("stock"),
             "colors"             : p.get("colors"),
             "sizes"              : p.get("sizes"),
+            "product_type"       : p.get("product_type"),
+            "category"           : p.get("category"),
             "status"             : p.get("status"),
             "score"              : p.get("score", 0),
         })
@@ -6220,7 +6235,20 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         }
 
     try:
-        ordered_candidates = sorted(candidates or [], key=lambda c: str(c.get("product_id") or ""))
+        # Group same-family products (e.g. all jackets/outerwear: P026, P029, P033, P034, P035, P036)
+        # side-by-side in the same vision batch using the family's lowest product_id, preserving
+        # deterministic static ordering for OpenRouter prompt caching.
+        fam_first_pid = {}
+        for c in (candidates or []):
+            fam = catalog_profile.effective_family(c) or ''
+            pid = str(c.get("product_id") or "")
+            if fam and (fam not in fam_first_pid or pid < fam_first_pid[fam]):
+                fam_first_pid[fam] = pid
+        ordered_candidates = sorted(
+            candidates or [],
+            key=lambda c: (fam_first_pid.get(catalog_profile.effective_family(c) or '', str(c.get("product_id") or "")),
+                           str(c.get("product_id") or "")),
+        )
         customer_images = [customer_image_url, *related_customer_images]
         # Place static store catalog photos FIRST (cached via cache_control) and
         # the dynamic customer photo(s) LAST so repeated lookups hit prompt cache.
@@ -6248,8 +6276,13 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         suffix_instructions = (
             "قارن صورة الزبون أعلاه مع صور المنتجات المرجعية في الكتالوج. "
             "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
-            "إذا يوجد اختلاف مهم في القصة أو النقشة أو تفاصيل القطعة، أو لم تكن متأكد، أجب NONE. "
-            "اختلاف اللون وحده لا يغيّر هوية الموديل إذا تطابقت القصة والتفاصيل؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
+            "تنبيه مهم جداً: عدة موديلات مختلفة في نفس المتجر قد تُصوَّر على نفس خلفية الاستوديو بالضبط "
+            "(نفس الدبدوب الأبيض، السجادة الدائرية، العلاقة الخشبية، الإضاءة، الحائط، النبات الأخضر، أو وضعية البطانة المفتوحة). "
+            "لا تعتمد على الخلفية أو طريقة التصوير أو وجود بطانة فرو داخلية للتطابق أبداً! "
+            "طابق تفاصيل القطعة نفسها بدقة: الشعار أو الكتابة أو الرسمة على الصدر (مثل aimax أو alb أو MICKEY MOUSE أو شعار القرش)، "
+            "وجود فرو على حافة القبعة (الكبوس) أم لا، نوع القماش (جلد / نفخ مضرّب / قماش ناعم / صوف)، وشكل الجيوب والسحابات والأزرار. "
+            "إذا اختلف الشعار أو فرو القبعة أو القصة أو نوع القماش أو الجيوب فهما موديلان مختلفان تماماً وأجب NONE فوراً. "
+            "اختلاف اللون وحده لا يغيّر هوية الموديل فقط إذا تطابقت القصة والشعار والفرو والجيوب والقماش 100%؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
             'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
             'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
             'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
@@ -6268,7 +6301,9 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         ]
 
         system_prompt = render_setting_template(None, "prompt_vision_product_id", DEFAULT_VISION_PRODUCT_ID_PROMPT)
-        system_prompt += ('\nقاعدة هوية الموديل: اللون وحده ليس سبب رفض التطابق عند تطابق القصّة والنقشة والتفاصيل الأساسية. '
+        system_prompt += ('\nقاعدة هوية الموديل: تجاهل تشابه خلفية الاستوديو أو الدبدوب أو العلاقة أو البطانة المفتوحة؛ '
+                          'طابق القطعة نفسها فقط (الشعار/الكتابة، فرو القبعة، القماش، الجيوب، والخياطة). '
+                          'اللون وحده ليس سبب رفض التطابق فقط عند تطابق القصّة والشعار والفرو والتفاصيل الأساسية بدقة. '
                           'لا تستنتج توفر اللون من الصورة. صيغة الإخراج الحالية JSON بمفتاحي product_id وobserved_color فقط؛ '
                           'هذه الصيغة تتقدم على طلب معرف منفرد في القالب القديم.')
 
@@ -6309,7 +6344,8 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     payload['model'] = fallback_model
             resp.raise_for_status()
             response_data = resp.json()
-            record_response_usage(None, 'vision_match', payload['model'], response_data)
+            logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(payload['model'], payload['model'])
+            record_response_usage(None, 'vision_match', logged_model, response_data)
             batch_candidates = [json.loads(part['text'].split('\n', 1)[1])
                 for part in request_body['messages'][-1]['content']
                 if part.get('type') == 'text' and part.get('text', '').startswith('PRODUCT_CANDIDATE:\n')]
@@ -6328,13 +6364,26 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     _tiebreaker=True,
                     _escalated=_escalated,
                 )
-        # 2-tier smart vision cascade: if a cheap flash-lite model returns NONE/unmatched
-        # on a hard screenshot or angle, escalate ONCE to main_model before pausing for review.
-        if (not _escalated and not final.get('product_found') and not final.get('service_error')
+        # 2-tier smart vision cascade:
+        # (a) If a cheap flash-lite model returns NONE/unmatched on a hard screenshot or angle, escalate ONCE to main_model.
+        # (b) If flash-lite returns a match whose observed_color does NOT belong to the matched product's recorded colors
+        #     (classic cross-model studio-background hallucination, e.g. navy P034 matched to brown-only P026),
+        #     escalate ONCE to main_model to verify before accepting!
+        color_clash_escalation = False
+        if (not _escalated and final.get('product_found') and final.get('product_id')
+                and 'lite' in str(payload.get('model') or '').lower()):
+            obs_color = product_variants.single_color(final.get('observed_color'))
+            matched_cand = next((c for c in ordered_candidates if c.get('product_id') == final.get('product_id')), None)
+            cand_colors = product_variants.colors((matched_cand or {}).get('colors'))
+            if obs_color and cand_colors and obs_color not in cand_colors:
+                color_clash_escalation = True
+        if (not _escalated and not final.get('service_error')
+                and (not final.get('product_found') or color_clash_escalation)
                 and 'lite' in str(payload.get('model') or '').lower()):
             strong_model = get_ai_model(None, "main_model", MAIN_MODEL)
             if strong_model and 'lite' not in str(strong_model).lower() and strong_model != payload.get('model'):
-                print(f"[VisionCascade] {payload.get('model')} returned NONE; escalating once to {strong_model}", flush=True)
+                reason_tag = f"color clash ({final.get('product_id')}/{final.get('observed_color')})" if color_clash_escalation else "returned NONE"
+                print(f"[VisionCascade] {payload.get('model')} {reason_tag}; escalating once to {strong_model}", flush=True)
                 return confirm_with_vision(
                     customer_image_url,
                     ordered_candidates,
@@ -6678,10 +6727,11 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
     vision_enabled = direct_compare and is_store_feature_enabled("vision_enabled", VISION_ENABLED)
     catalog_enabled = is_store_feature_enabled("catalog_match_enabled", CATALOG_MATCH_ENABLED)
     dedup_key = None
+    cat_version = _vision_catalog_fingerprint(direct_candidates) if direct_candidates else ""
     if direct_candidates and (vision_enabled or catalog_enabled):
         img_fp = _vision_image_fingerprint(customer_image_url)
         if img_fp:
-            dedup_key = (current_store_id(), _vision_catalog_fingerprint(direct_candidates), img_fp)
+            dedup_key = (current_store_id(), cat_version, img_fp)
             now_mono = time.monotonic()
             with _VISION_RESULT_DEDUP_LOCK:
                 entry = _VISION_RESULT_DEDUP_CACHE.get(dedup_key)
@@ -6709,6 +6759,7 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
                             cache_db, current_store_id(), customer_image_url,
                             res["product_id"], res.get("observed_color") or "",
                             source=res.get("reference_source") or "vision",
+                            catalog_version=cat_version,
                         )
                     finally:
                         cache_db.close()
@@ -6717,12 +6768,21 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
                         cache_db, current_store_id(), customer_image_url,
                         res["product_id"], res.get("observed_color") or "",
                         source=res.get("reference_source") or "vision",
+                        catalog_version=cat_version,
                     )
             except Exception:
                 pass
         return res
     if direct_candidates and (vision_enabled or catalog_enabled):
-        # Layer 1 SQLite self-learning visual cache (<5ms, 0 tokens) runs FIRST!
+        # Layer 1 Direct live catalog + phone screenshot pixel match (0 tokens, always fresh against live files!)
+        exact = catalog_photo_match.match_inline_photo(customer_image_url, _local_catalog_photo_references(products))
+        if exact:
+            product_id, color = exact
+            return _save_to_local_cache(dict(
+                product_found=True, product_id=product_id, confidence=100,
+                observed_color=color, reference_source="catalog_photo_copy",
+            ))
+        # Layer 2 SQLite self-learning visual cache (<5ms, 0 tokens), invalidated when catalog changes!
         try:
             cache_db = get_db() if has_request_context() else None
             if cache_db is None:
@@ -6731,6 +6791,7 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
                     cached = image_match_cache.lookup(
                         cache_db, current_store_id(), customer_image_url,
                         [p.get("product_id") for p in (products or [])],
+                        catalog_version=cat_version,
                     )
                 finally:
                     cache_db.close()
@@ -6738,19 +6799,12 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
                 cached = image_match_cache.lookup(
                     cache_db, current_store_id(), customer_image_url,
                     [p.get("product_id") for p in (products or [])],
+                    catalog_version=cat_version,
                 )
             if cached:
                 return cached
         except Exception:
             pass
-        # Layer 2 Direct catalog + phone screenshot match (0 tokens) — also teaches SQLite!
-        exact = catalog_photo_match.match_inline_photo(customer_image_url, _local_catalog_photo_references(products))
-        if exact:
-            product_id, color = exact
-            return _save_to_local_cache(dict(
-                product_found=True, product_id=product_id, confidence=100,
-                observed_color=color, reference_source="catalog_photo_copy",
-            ))
     if vision_enabled:
         result = confirm_with_vision(customer_image_url, direct_candidates)
         return _save_to_local_cache(dict(result, reference_source="labelled_product_images"))

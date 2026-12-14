@@ -42,7 +42,7 @@ def query_type(text):
         'dishdasha':r'دشداش|دشاديش','dresses':r'فستان|فساتين|فساتن|فصاطين|\bdress',
         'sets':r'سوت|طقم|اطقم|\bsets?\b','skirts':r'تنور|تنانير|\bskirt',
         'trousers':r'بنطل|بنطر|شروال|ك[يو]لوت|\bculottes?\b|\bpants?\b','tops':r'قميص|قمصان|بلوز|\bshirt',
-        'abaya':r'عباي|عباء|\babaya','outerwear':r'قمصل[هة]?|قماصل|جاكيت|معطف|ترانشكوت|\bcoat'}
+        'abaya':r'عباي|عباء|\babaya','outerwear':r'قمصل[هة]?|قمصال[هة]?|كمصل[هة]?|قماصل|جاكيت|جكت|كوت|معطف|ترانشكوت|\bcoat'}
     hits=[]
     for kind,pattern in patterns.items():
         for hit in re.finditer(pattern,text):
@@ -54,11 +54,12 @@ def query_type(text):
 
 def effective_family(product):
     explicit=family(product)
-    if explicit:return explicit
+    if explicit and explicit!='other':return explicit
     identity=' '.join(str(product.get(k) or '') for k in ('category','product_name','reply_category'))
     # A set may name its components; those are not separate product types.
     if re.match(r'^\s*(?:طقم|سوت|بكج)',identity.strip()):return 'sets'
-    return query_type(identity)
+    inferred=query_type(identity)
+    return inferred or explicit
 
 
 def normalize(product, strict=False):
