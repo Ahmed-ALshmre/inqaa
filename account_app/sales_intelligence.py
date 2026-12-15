@@ -219,7 +219,7 @@ def catalog_promotion(item, kind):
 
 
 def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, requested=False, history=(),
-             already_suggested=False, offer_clearance=False):
+             already_suggested=False, offer_clearance=False, offer_basket_addon=False):
     memory = catalog_memory(db, catalog)
     focus = catalog.products.get(focus_id, {})
     clean = checkout.normalized(text)
@@ -241,6 +241,8 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
             proactive = 'after_confirmation'
         elif offer_clearance:
             proactive = 'clearance_addon'
+        elif offer_basket_addon:
+            proactive = 'basket_addon'
     result = {'focus_offer': memory.get(focus_id), 'matches': [], 'requested': requested, 'opportunity': proactive,
               'browse': browse, 'offer_kind': offer_kind}
     if state.get('order_id') and not order_confirmed:
@@ -268,6 +270,9 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
             category == 'shoes' or focus.get('selection_mode') == 'shoe') and category != product_links._category(focus):
         selected = {}  # Clothing sizes must never be carried over as shoe sizes.
     color, size = variant_inventory.target(text)
+    if proactive in {'clearance_addon', 'basket_addon'}:
+        # The color chosen for the 1st garment must never block a complementary 2nd model in another color!
+        color = ''
     if len(product_variants.requested(text)['sizes']) > 1:
         return result  # A choice between multiple sizes is not a verified fit.
     size = size or (selected.get('size') if selected.get('size_source_kind') != 'weight' else '') or ''
@@ -289,44 +294,58 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
     if not focus and not wants_offers and not browse_more and not (
             category and (audience or size or age is not None or weight)):
         return result
-    if proactive == 'clearance_addon' and not (size or age is not None):
+    if proactive in {'clearance_addon', 'basket_addon'} and not (size or age is not None or weight):
         return result
     if order_confirmed and not (size or age is not None or weight or focus.get('selection_mode') == 'none'):
         return result
     # Apply the live variant matrix before the catalogue's existing compatibility ranking.
-    pool = []
-    for product in products:
-        if product['product_id'] == focus_id or any(row['product_id'] == product['product_id'] for row in state.get('cart', [])):
-            continue
-        if proactive == 'clearance_addon' and (not memory[product['product_id']]['clearance']
-                or memory[product['product_id']]['unit_pieces'] != 1
-                or product.get('selection_mode') != focus.get('selection_mode')):
-            continue
-        if (offer_kind or wants_offers and not focus) and not catalog_promotion(
-                memory[product['product_id']], offer_kind or 'offer'):
-            continue
-        if browse and not category and selected and size and (
-                (focus.get('selection_mode') == 'shoe') != (product.get('selection_mode') == 'shoe')):
-            continue
-        if age_span and not age_covered(product, age_span):
-            continue
-        if product.get('variant_stock'):
-            if (not size and age is not None and product.get('selection_mode') == 'age'):
-                inventory_size = variant_inventory.size_key(product, age_months=age)
-            else:
-                inventory_size = size or (variant_inventory.WEIGHT_STOCK if weight and product.get('selection_mode') == 'weight' else '')
-            if not variant_inventory.choices(product, color=color, size=inventory_size):
+    def _build_pool(require_clearance):
+        built = []
+        for product in products:
+            if product['product_id'] == focus_id or any(row['product_id'] == product['product_id'] for row in state.get('cart', [])):
                 continue
-            if age_span and product.get('selection_mode') == 'age' and any(not variant_inventory.choices(product, color=color,
-                    size=variant_inventory.size_key(product, age_months=months)) for months in range(age_span[0], age_span[1] + 1)):
+            if proactive in {'clearance_addon', 'basket_addon'}:
+                if (memory[product['product_id']]['unit_pieces'] != 1
+                        or product.get('selection_mode') != focus.get('selection_mode')):
+                    continue
+                if require_clearance and not memory[product['product_id']]['clearance']:
+                    continue
+            if (offer_kind or wants_offers and not focus) and not catalog_promotion(
+                    memory[product['product_id']], offer_kind or 'offer'):
                 continue
-        pool.append(product)
-    want_clearance = requested or order_confirmed or proactive == 'clearance_addon'
+            if browse and not category and selected and size and (
+                    (focus.get('selection_mode') == 'shoe') != (product.get('selection_mode') == 'shoe')):
+                continue
+            if age_span and not age_covered(product, age_span):
+                continue
+            if product.get('variant_stock'):
+                if (not size and age is not None and product.get('selection_mode') == 'age'):
+                    inventory_size = variant_inventory.size_key(product, age_months=age)
+                else:
+                    inventory_size = size or (variant_inventory.WEIGHT_STOCK if weight and product.get('selection_mode') == 'weight' else '')
+                if not variant_inventory.choices(product, color=color, size=inventory_size):
+                    continue
+                if age_span and product.get('selection_mode') == 'age' and any(not variant_inventory.choices(product, color=color,
+                        size=variant_inventory.size_key(product, age_months=months)) for months in range(age_span[0], age_span[1] + 1)):
+                    continue
+            built.append(product)
+        return built
+
+    pool = _build_pool(require_clearance=(proactive == 'clearance_addon'))
+    if not pool and proactive == 'clearance_addon' and offer_basket_addon:
+        proactive = 'basket_addon'
+        result['opportunity'] = 'basket_addon'
+        pool = _build_pool(require_clearance=False)
+    want_clearance = requested or order_confirmed or proactive in {'clearance_addon', 'basket_addon'}
+    focus_groups = set(focus.get('recommendation_groups') or [])
+    focus_fam = product_links._category(focus) if focus else ''
     pool.sort(key=lambda p: (want_clearance and memory[p['product_id']]['clearance'],
                             want_clearance and bool(memory[p['product_id']].get('warehouse_clearance')),
+                            proactive == 'basket_addon' and bool(focus_groups and focus_groups.intersection(p.get('recommendation_groups') or [])),
+                            proactive == 'basket_addon' and bool(focus_fam and product_links._category(p) and product_links._category(p) != focus_fam),
                             bool(memory[p['product_id']]['quantity_offers'] or p.get('discount_iqd')
                                  or memory[p['product_id']].get('addon_discount_iqd')),
-                            -memory[p['product_id']]['price_iqd'] if lower_price else 0,
+                            -memory[p['product_id']]['price_iqd'] if (lower_price or proactive == 'basket_addon') else 0,
                             p.get('recommendation_priority') or 3), reverse=True)
     source = focus or dict(store_id=catalog.store, category=category, product_type=category, audience=audience)
     if browse:
@@ -369,7 +388,7 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
         else:
             matches = product_links.catalog_alternatives(source, pool, size=size, age_years=age / 12 if age is not None else None,
                 color=color, request=search_request, weight=weight, limit=3)
-        if not matches and (requested or proactive == 'clearance_addon') and (age is not None or size) and not lower_price:
+        if not matches and (requested or proactive in {'clearance_addon', 'basket_addon'}) and (age is not None or size or weight) and not lower_price:
             # Cross-family fallback (e.g., kids dress -> kids tracksuit for the same age & audience)
             # while strictly preserving audience, shoe/clothing separation, age, size, and color checks.
             for item in pool:
@@ -421,30 +440,37 @@ def clearance_addon_values(catalog, state, offer):
     line = lines[0]
     size = offer.get('size') or ''
     age_months = offer.get('age_months')
+    weight_kg = offer.get('weight_kg')
     if line['line_id'] != offer['line_id'] or line['quantity'] != 1:
         return None
     if size and line.get('size') != size:
         return None
-    if not size and (age_months is None or line.get('age_months') != age_months):
+    if not size and weight_kg is not None and line.get('weight_kg') != weight_kg:
+        return None
+    if not size and weight_kg is None and (age_months is None or line.get('age_months') != age_months):
         return None
     original = catalog.products.get(line['product_id'], {})
     product = catalog.products.get(offer['product_id'], {})
     details = profile(product)
     color = offer.get('color') or ''
     source = original
-    if details and offer.get('category') == details['category'] and details['category']:
+    if details and (offer.get('category') == details['category'] or offer.get('basket_addon')) and details['category']:
         category = details['category']
         source = dict(original, category=category, product_type=category, product_family=category, occasions=[])
-    inv_size = size or (variant_inventory.size_key(product, age_months=age_months) if age_months is not None else '')
+    inv_size = size or (variant_inventory.size_key(product, age_months=age_months) if age_months is not None else (
+        variant_inventory.WEIGHT_STOCK if weight_kg is not None and product.get('selection_mode') == 'weight' else ''
+    ))
     derived_age_years = age_months / 12 if age_months is not None else (
         product_variants.child_age(size) if size else None
     )
     alt_size = '' if derived_age_years is not None else size
-    if (not original or not details or not details['clearance'] or details['unit_pieces'] != 1
+    require_clearance = not bool(offer.get('basket_addon'))
+    if (not original or not details or (require_clearance and not details['clearance']) or details['unit_pieces'] != 1
             or details['price_iqd'] != offer['price_iqd']
             or product.get('selection_mode') != original.get('selection_mode')
             or not product_links.catalog_alternatives(source, [product], size=alt_size,
                                                       age_years=derived_age_years,
+                                                      weight=weight_kg,
                                                       color=color)
             or product.get('variant_stock') and not variant_inventory.choices(product, size=inv_size, color=color)):
         return None
@@ -452,6 +478,8 @@ def clearance_addon_values(catalog, state, offer):
                   **({'wearer_ref': line['wearer_ref']} if line.get('wearer_ref') else {}))
     if size:
         values['size'] = size
+    elif weight_kg is not None:
+        values['weight_kg'] = weight_kg
     elif age_months is not None:
         values['age_months'] = age_months
     return values

@@ -39,12 +39,15 @@ def validate_fulfillment(parts, proof):
         raise ValueError('reply.parts: expected valid text/image parts')
     text = normalized('\n'.join(part.get('text', '') for part in parts if part.get('type') == 'text'))
     if not proof.get('order_saved') and re.search(
-            r'(?<!\w)تم\s+(?:تثبيت|تسجيل|تاكيد|حجز)\s+(?:الطلب|الحجز|قطعتين|قطع)|'
+            r'(?<!\w)تم\s+(?:تثبيت|تسجيل|تاكيد|حجز)\s+(?:الطلب|الحجز|قطعتين|قطع|معلومات|بيانات)|'
             r'(?<!\w)(?:اتثبت|تثبت|انحجز)\s+(?:ال)?(?:حجز|طلب|قطعتين|قطع)|'
             r'(?:طلب[جچك]|حجز[جچك]|الطلب|الحجز)\s+(?:مثبت|محجوز|مسجل|تثبت)|'
-            r'ثبتت\s+(?:الطلب|الحجز)|'
-            r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ال?ج|لچ|لك|لكم|عند[جچك]|يم[جچك])(?!\w)|'
-            r'(?:تثبت|انحجز)\s+(?:عند[جچك]|يم[جچك]|ال?ج|لچ|لك)(?!\w)|'
+            r'ثبتت\s+(?:الطلب|الحجز|معلومات[جچك]|بيانات[جچك]|يم[يى]|القياسات|الالوان|العنوان)|'
+            r'مثبت[هة]?\s+يم[يى]|'
+            r'(?:باشرنا|جاري)\s+(?:بتجهيز|تجهيز|بشحن|شحن)\s+(?:طلب[جچك]|الطلب)?|'
+            r'(?:ضفت|اضفت)(?:ل[جچك]|لك)?\s+[^.؟!\n]{0,35}(?:ويا|مع|على)\s+(?:ال)?(?:طلب[جچك]?|حجز[جچك]?)|'
+            r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ا?ل[جچ]|لك|لكم|عند[جچك]|يم[جچك])(?!\w)|'
+            r'(?:تثبت|انحجز)\s+(?:عند[جچك]|يم[جچك]|ا?ل[جچ]|لك)(?!\w)|'
             r'(?:راح|هسه)\s+(?:نجهز|نرتب|نشحن)\w*\s+(?:ال?ج|لچ|لك)(?!\w)|'
             r'اعتمدت(?:لج|لچ|لك)?\s+(?:الطلب|الحجز)|'
             r'اعتمدت\s+[^.؟!\n]{0,35}لتثبيت\s+(?:ال)?(?:حجز|طلب)|'
@@ -118,9 +121,9 @@ def validate_copy(parts,question,action_results=None):
             if not permitted:
                 raise ValueError('reply.question: do not request '+field+'; allowed field is '+str(question))
     booking=(r'تم\s+(?:تثبيت|تسجيل|تاكيد)\s+(?:الطلب|الحجز)|ثبتنالج\s+(?:الطلب|الحجز)|'
-             r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ال?ج|لك|لچ|لكم|عند[جچك]|يم[جچك])|'
+             r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ا?ل[جچ]|لك|لكم|عند[جچك]|يم[جچك])|'
              r'طلب(?:ج|ك|كم)\s+(?:مثبت|محجوز|تثبت)|'
-             r'(?:تثبت|انحجز)\s+(?:طلبج|طلبك|الطلب|الحجز|عند[جچك]|يم[جچك]|ال?ج|لچ|لك)|'
+             r'(?:تثبت|انحجز)\s+(?:طلبج|طلبك|الطلب|الحجز|عند[جچك]|يم[جچك]|ا?ل[جچ]|لك)|'
              r'(?:طلبج|طلبك|حجزج|حجزك)\s+(?:صار\s+)?(?:جاهز|مسجل|تجهز|طلع)|'
              r'سجل(?:ت|نا)(?:لج|لك)?\s*(?:طلبج|الطلب|الحجز)')
     if re.search(booking,text) and not proof.get('order_saved'):
@@ -135,14 +138,28 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.identity: never deny automation or claim human identity')
     if re.search(r'(?<!\w)p\d{3}(?!\w)',text):
         raise ValueError('reply.product: internal product IDs are not customer-facing names')
-    if re.search(r'(?:نظامنا|النظام)\s+(?:هنا\s+)?(?:يشتغل|يعمل|مبني|يعتمد)|البيانات\s+المتوفرة\s+عندي', text):
-        raise ValueError('reply.meta: never expose internal system rules or describe how the system works')
+    if re.search(r'(?:نظامنا|النظام)\s+(?:هنا\s+)?(?:يشتغل|يعمل|مبني|يعتمد)|البيانات\s+المتوفرة\s+عندي|باقي[هة]?\s+بالمخزن|آخر\s+حبات|اخر\s+حبات|يا\s+قياس\s+يلوكل[جچك]', text):
+        raise ValueError('reply.meta: never expose internal warehouse/system wording or unnatural Iraqi phrasing')
     if proof.get('store_id') == 'baraah-kids' and re.search(r'(?<!\w)(?:(?:[وبل])?ال|و)?(?:كيلوت|عباي[هة]|دشداش[هة])(?!\w)', text):
         raise ValueError('reply.store_scope: baraah-kids sells children wear only; never mention women garments')
     image_request=(r'(?:دز\w*|ارس\w*).{0,35}(?:صور|سكرين|اسم\s*الموديل)'
                    r'|(?:ممكن|احتاج|ابعثي).{0,8}(?:صور|سكرين)')
     if re.search(image_request, text) and proof.get('photos_attached'):
         raise ValueError('reply.question: catalog photos were just attached; ask which sent model they like instead of asking for a photo')
+    if proof.get('photos_attached') and re.search(
+            r'(?:تحب(?:ين)?|تريد(?:ين)?)\s+(?:تشوف(?:ين)?|اشوف[جچك]|ادزل[جچك]|ارسلل[جچك]).{0,22}(?:صور[هةت]|شكله|شكلها)',
+            text):
+        raise ValueError('reply.media: photo is already attached in this reply; do not ask if they want to see it')
+    if proof.get('real_photo_requested') and re.search(
+            r'(?:هاي|هذي|هذه)\s+(?:ال)?صور(?:[هة]|تها|ته)\s+(?:ال)?(?:واقعي[هة]|حقيقي[هة]|طبيعي[هة])'
+            r'|(?:نعم|اي)\s+.{0,18}صور[هة]?\s+(?:واقعي[هة]|حقيقي[هة])',
+            text):
+        raise ValueError('reply.media: never claim a catalog image is a real-life photo; reassure with door inspection before payment')
+    if (proof.get('attached_alternative_photos') or proof.get('catalog_stock') == 'out') and re.search(
+            r'مخلص|نفد|غير\s+متوفر|ما\s*متوفر', text) and re.search(
+            r'تحب(?:ين)?\s+نثبت(?:ل[جچك]|لك)?\s+هالموديل', text) and not re.search(
+            r'البديل|بديل|الموديل\s+البديل|يا\s+موديل|واحد\s+منهم', text):
+        raise ValueError('reply.alternative: never offer to book an out-of-stock model; ask about the attached alternative instead')
     if re.search(image_request,text) and question not in {'product', 'photo.reference', 'alternatives.photos', 'catalog.show_option'}:
         raise ValueError('reply.question: do not repeat product identification outside the selected step')
     if not any(part['type'] == 'image' for part in parts) and not proof.get('photos_attached') and (

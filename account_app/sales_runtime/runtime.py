@@ -258,6 +258,80 @@ class Runtime:
             return last, observations[str(last)]
         return None, None
 
+    def resolve_ordinal_bot_photo(self, scope, text, catalog):
+        """Resolve customer choices like 'نريد الصورة الأولى' / 'الصورة الثانية' against recently sent bot photos."""
+        clean = checkout.normalized(text or '').strip()
+        if not clean or re.search(r'(?:ما|لا)\s*(?:اريد|نريد)', clean):
+            return None
+        explicit_patterns = (
+            (1, r'(?:ال)?صور[هة]\s+(?:ال)?اول[ىيهة]|اول\s+صور[هة]|(?:ال)?موديل\s+(?:ال)?اول|(?:ال)?صور[هة]\s*(?:رقم\s*)?1(?!\d)'),
+            (2, r'(?:ال)?صور[هة]\s+(?:ال)?ثاني[هة]?|ثاني\s+صور[هة]|(?:ال)?موديل\s+(?:ال)?ثاني|(?:ال)?صور[هة]\s*(?:رقم\s*)?2(?!\d)'),
+            (3, r'(?:ال)?صور[هة]\s+(?:ال)?ثالث[هة]?|ثالث\s+صور[هة]|(?:ال)?موديل\s+(?:ال)?ثالث|(?:ال)?صور[هة]\s*(?:رقم\s*)?3(?!\d)'),
+            (4, r'(?:ال)?صور[هة]\s+(?:ال)?رابع[هة]?|رابع\s+صور[هة]|(?:ال)?موديل\s+(?:ال)?رابع|(?:ال)?صور[هة]\s*(?:رقم\s*)?4(?!\d)'),
+        )
+        short_patterns = (
+            (1, r'^(?:(?:اريد|نريد|اختار|ناخذ|اخذ)\s+)?(?:ال)?اول[ىيهة](?:\s+(?:بس|عفي[هة]|حبيبتي|حياتي|عيني))?$'),
+            (2, r'^(?:(?:اريد|نريد|اختار|ناخذ|اخذ)\s+)?(?:ال)?ثاني[هة]?(?:\s+(?:بس|عفي[هة]|حبيبتي|حياتي|عيني))?$'),
+            (3, r'^(?:(?:اريد|نريد|اختار|ناخذ|اخذ)\s+)?(?:ال)?ثالث[هة]?(?:\s+(?:بس|عفي[هة]|حبيبتي|حياتي|عيني))?$'),
+            (4, r'^(?:(?:اريد|نريد|اختار|ناخذ|اخذ)\s+)?(?:ال)?رابع[هة]?(?:\s+(?:بس|عفي[هة]|حبيبتي|حياتي|عيني))?$'),
+        )
+        chosen_pos = None
+        is_explicit = False
+        for pos, pat in explicit_patterns:
+            if re.search(pat, clean):
+                chosen_pos = pos
+                is_explicit = True
+                break
+        if chosen_pos is None:
+            for pos, pat in short_patterns:
+                if re.fullmatch(pat, clean.strip(' .،!؟?')):
+                    chosen_pos = pos
+                    break
+        if chosen_pos is None:
+            return None
+        rows = self.store.db.execute(
+            "SELECT reply_key, payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 20",
+            (scope.key,),
+        ).fetchall()
+        batch_key = None
+        batch_photos = []
+        for reply_key, raw_payload in rows:
+            try:
+                part = json.loads(raw_payload)
+            except Exception:
+                continue
+            base_key = str(reply_key or '').split(':batch:', 1)[0]
+            if part.get('type') == 'image' and part.get('product_id'):
+                if batch_key is None:
+                    batch_key = base_key
+                if base_key == batch_key:
+                    batch_photos.append(part)
+                else:
+                    break
+            elif batch_key is not None and base_key != batch_key:
+                break
+        batch_photos.reverse()
+        if not batch_photos:
+            return None
+        distinct_pids = list(dict.fromkeys(p['product_id'] for p in batch_photos))
+        # Require at least 2 photos in the sent batch for positional picks >= 2,
+        # or at least 2 distinct products for short bare ordinals ("الأولى").
+        if not is_explicit and len(distinct_pids) < 2:
+            return None
+        if chosen_pos > len(batch_photos):
+            return None
+        picked = batch_photos[chosen_pos - 1]
+        pid = picked['product_id']
+        prod = catalog.products.get(pid)
+        if not prod or prod.get('status', 'active') != 'active':
+            return None
+        if product_albums.stock_state(prod) != 'available':
+            return None
+        ref = dict(status='known', source='presentation', product_id=pid)
+        if picked.get('color'):
+            ref['available_photo_color'] = picked['color']
+        return ref
+
     def reference_for(self, scope, catalog, state, payload):
         text = payload.get('text', '')
         if payload.get('staff_verified_product') == state.get('focus_product_id') and payload.get('staff_verified_product'):
@@ -271,6 +345,10 @@ class Runtime:
             reference = refs.resolve(scope, ad=ad, media=payload.get('observation'), text=text)
         else:
             reference = refs.resolve(scope, media=payload.get('observation'), text=text)
+        if reference['status'] == 'none' and not payload.get('observation') and payload.get('media_kind', 'text') == 'text':
+            ordinal_ref = self.resolve_ordinal_bot_photo(scope, text, catalog)
+            if ordinal_ref:
+                reference = ordinal_ref
         if reference['status'] == 'unavailable':
             return reference
         if reference['status'] == 'known':
@@ -558,7 +636,7 @@ class Runtime:
                 reference = dict(status='known', source='image', product_id=photo_choice['product_id'],
                                  available_photo_color=photo_choice['color'], photo_event=photo_choice['image_event'])
             verified_image = reference.get('source') == 'image' and reference['status'] == 'known'
-            if verified_image:
+            if verified_image or (reference.get('source') == 'presentation' and reference['status'] == 'known'):
                 snap = self.accept_photo_focus(scope, event_id, snap, catalog.get(reference['product_id']), text_now)
                 state = snap['data']
             try:initial_readiness=cart.readiness(scope)
@@ -712,41 +790,100 @@ class Runtime:
             if accepted_alternatives or all_models:
                 return dict(action='continue', state_version=snap['version'], alternatives_requested=True,
                             all_models_requested=True)
-            # Explicit category switch ("اريد تراك مو كوت", "اريد فستان مو تراك"):
-            # drop stale focus on the rejected item and immediately send matching available photos.
-            if text_turn and not state.get('order_id') and focus_product and not ({'phone', 'address'} & set(captured.get('fields') or ())) and not state['cart']:
+            # Explicit category switch / multi-category photo browse (e.g. "اريد تراك مو كوت",
+            # "روب اسود قديفه ممكن صوره اله", "سنه بناتي فستان أو بدله دز صور وسعر", "اريد السوت"):
+            # route to matching products in the requested category instead of sending stale focus photos!
+            if text_turn and not state.get('order_id') and not ({'phone', 'address'} & set(captured.get('fields') or ())):
                 clean_now = checkout.normalized(text_now)
-                switched_cat = catalog_profile.query_type(text_now)
-                focus_cat = catalog_profile.effective_family(focus_product)
-                focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', ''))
-                if (switched_cat and switched_cat not in {focus_cat, focus_name_cat}
-                        and not re.search(r'ثبت|احجز|بشكد|شكد\s*سعر|سعر[هة]|كم\s*سعر', clean_now)
-                        and re.search(r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+|(?:اريد|عدكم|عندكم|اكو|دز|شوف)\w*\s+(?:ال)?(?:تراك|فستان|دشداش|سوت|طقم|قمصل|كوت|جاكيت|تنور|كيلوت|عباي|عباء|بنطرون|قميص)', clean_now)):
-                    age_years = None
-                    for msg in reversed(context['recent_messages'][-8:]):
-                        if msg.get('actor') == 'customer':
-                            age_years = product_variants.child_age(msg.get('text', ''))
-                            if age_years is not None:
-                                break
-                    def _clear_rejected_focus(cur_state):
-                        cur_state['focus_product_id'] = None
-                        cur_state.pop('focus_source', None)
-                        return {'cleared': True}
-                    self.store.apply(scope, f'clear-rejected-focus:{event_id}', snap['version'],
-                                     dict(event_id=event_id, switched_cat=switched_cat), _clear_rejected_focus)
-                    snap = self.store.snapshot(scope)
+                asked_cats = catalog_profile.query_types(text_now)
+                focus_cat = catalog_profile.effective_family(focus_product) if focus_product else ''
+                focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', '')) if focus_product else ''
+                focus_cats = {c for c in (focus_cat, focus_name_cat) if c}
+                # Iraqi buyers use "سوت" and "تراك" interchangeably for the same tracksuit/set item unless negating focus.
+                explicit_negation = bool(re.search(r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+', clean_now))
+                if not explicit_negation and focus_cats & {'sets', 'tracksuits'}:
+                    focus_cats |= {'sets', 'tracksuits'}
+                disjoint_cats = [c for c in asked_cats if c not in focus_cats]
+                has_other_cat_match = bool(
+                    disjoint_cats and any(
+                        p.get('product_id') != focus and p.get('status', 'active') == 'active'
+                        and product_albums.stock_state(p) == 'available'
+                        and (catalog_profile.effective_family(p) in disjoint_cats
+                             or catalog_profile.query_type(p.get('product_name', '')) in disjoint_cats)
+                        for p in catalog.products.values()
+                    )
+                )
+                wants_cat_photos = bool(
+                    catalog_photo_request(text_now)
+                    or re.search(
+                        r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+'
+                        r'|(?:دز(?:ي|يلي|لي)?|ارسل(?:ي|يلي)?|شوف(?:ي|يني|يلي)?|وريني|راويني|اشوف|وين[هة]?|ممكن\s+صور|صور[هة]?\s+(?:ال[هة]|وسعر))'
+                        r'|(?:اريد|رايد[هة]?|عدكم|عندكم|اكو)\s+(?:ال)?(?:تراك|فستان|دشداش|روب|سوت|طقم|بدل[هة]|قمصل|كوت|جاكيت|تنور|كيلوت|كيلووات|عباي|عباء|بنطرون|قميص)',
+                        clean_now,
+                    )
+                )
+                is_price_only_switch = bool(
+                    re.search(r'ثبت|احجز', clean_now)
+                    or (re.search(r'بشكد|شكد\s*سعر|سعر[هة]|كم\s*سعر', clean_now)
+                        and not re.search(r'صور|دز|ارسل|اشوف|وريني|شوفيني|راويني', clean_now))
+                )
+                if focus_product and disjoint_cats and (has_other_cat_match or explicit_negation) and wants_cat_photos and not is_price_only_switch:
+                    age_years = product_variants.child_age(text_now)
+                    if age_years is None:
+                        for msg in reversed(context['recent_messages'][-8:]):
+                            if msg.get('actor') == 'customer':
+                                age_years = product_variants.child_age(msg.get('text', ''))
+                                if age_years is not None:
+                                    break
+                    recent_cust_joined = '\n'.join(
+                        m.get('text', '') for m in context['recent_messages'][-8:] if m.get('actor') == 'customer'
+                    )
+                    asked_aud = catalog_profile.query_audience(text_now) or catalog_profile.query_audience(recent_cust_joined)
+                    if not state['cart']:
+                        def _clear_rejected_focus(cur_state):
+                            cur_state['focus_product_id'] = None
+                            cur_state.pop('focus_source', None)
+                            return {'cleared': True}
+                        self.store.apply(scope, f'clear-rejected-focus:{event_id}', snap['version'],
+                                         dict(event_id=event_id, switched_cat=disjoint_cats[0]), _clear_rejected_focus)
+                        snap = self.store.snapshot(scope)
                     return dict(
                         action='continue',
                         state_version=snap['version'],
                         browsing_photos=dict(
-                            category=switched_cat,
-                            length=skirt_length_request(text_now) if switched_cat == 'skirts' else None,
+                            category=disjoint_cats[0],
+                            categories=disjoint_cats,
+                            audience=asked_aud,
+                            length=skirt_length_request(text_now) if 'skirts' in disjoint_cats else None,
                             occasions=catalog_profile.query_occasions(text_now),
                             colors=product_variants.colors(text_now),
                             age_years=age_years,
                             include_caption=True,
+                            include_prices=True,
+                            exclude_product_id=focus,
                         ),
                     )
+                if not focus and catalog_photo_request(text_now) and not re.search(r'ثبت|احجز', clean_now):
+                    # No focus product yet (e.g. customer asked about "كيلووات", bot confirmed availability,
+                    # then customer asks "ممكن صورته"): send photos of the discussed category instead of empty text!
+                    inferred_cats = asked_cats[:]
+                    if not inferred_cats:
+                        for msg in reversed(context['recent_messages'][-6:]):
+                            inferred_cats = catalog_profile.query_types(msg.get('text', ''))
+                            if inferred_cats:
+                                break
+                    if inferred_cats:
+                        return dict(
+                            action='continue',
+                            state_version=snap['version'],
+                            browsing_photos=dict(
+                                category=inferred_cats[0],
+                                categories=inferred_cats,
+                                colors=product_variants.colors(text_now),
+                                include_caption=True,
+                                include_prices=True,
+                            ),
+                        )
             if (text_turn and market['browse'] and not decline
                     and not checkout.is_existing_order_followup(text_now)):
                 # Catalog browsing supplies a reply, never a different cart reference.
@@ -790,26 +927,69 @@ class Runtime:
                 return dict(action='continue', state_version=snap['version'], clearance_unavailable=True)
             if offered_option and text_turn and alternative_photo_request(text_now, True):
                 return dict(action='continue', state_version=snap['version'], catalog_option_photo=offered_option)
-            offered_alternatives = bool(
-                last_reply.get('photo_offer_product') == focus
-                or last_reply.get('offered_match_ids')
-                or last_reply.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
-                or re.search(
-                    r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك])',
-                    checkout.normalized(last_staff),
+            recent_pitched_ids = []
+            for rep in reversed(context['recent_replies'][-4:]):
+                if not isinstance(rep, dict):
+                    continue
+                for pid in (rep.get('pitched_product_ids') or []):
+                    if pid and pid != focus and pid not in recent_pitched_ids:
+                        recent_pitched_ids.append(pid)
+                for pid in (rep.get('offered_match_ids') or []):
+                    if pid and pid != focus and pid not in recent_pitched_ids:
+                        recent_pitched_ids.append(pid)
+                if (rep.get('clearance_addon') or {}).get('product_id'):
+                    cpid = rep['clearance_addon']['product_id']
+                    if cpid != focus and cpid not in recent_pitched_ids:
+                        recent_pitched_ids.append(cpid)
+                if recent_pitched_ids:
+                    break
+            last_staff_clean = checkout.normalized(last_staff)
+            staff_pitched_other = bool(
+                re.search(
+                    r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك]'
+                    r'|تصفي[هة].{0,25}بـ?\s*\d|اذا\s+ضفتي[هة]|تضيفين[هة]\s+ويا|قمصل[هة]\s+ثاني[هة])',
+                    last_staff_clean,
                 )
             )
+            alt_question_active = bool(
+                last_reply.get('photo_offer_product') == focus
+                or last_reply.get('question_field') in {'alternatives.photos', 'inventory.alternative'}
+            )
+            offered_alternatives = bool(
+                alt_question_active
+                or last_reply.get('offered_match_ids')
+                or recent_pitched_ids
+                or staff_pitched_other
+            )
             alt_filter_reply = bool(
-                offered_alternatives and not decline and not captured.get('fields')
+                alt_question_active and not decline and not captured.get('fields')
                 and (
                     skirt_length_request(text_now)
                     or product_variants.requested(text_now)['colors']
                     or product_variants.requested(text_now)['sizes']
-                    or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|دوريلي|دورلي|دوري|اشوف)', checkout.normalized(text_now))
+                    or re.search(
+                        r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|دوريلي|دورلي|دوري|اشوف)',
+                        checkout.normalized(text_now),
+                    )
+                )
+            )
+            pitched_photo_want = bool(
+                (recent_pitched_ids or staff_pitched_other)
+                and not decline and not captured.get('fields')
+                and re.search(
+                    r'(?<!\w)(?:وين[هة]|وينها|اشوف[هة]?|اشوفها|اريد\s+اشوف|ممكن\s+اشوف|(?:دز|دزي|دزيلي|دزلي|ارسل|ارسلي)\s+(?:ال)?صور[هة]?|وريني|راويني|شوفيني|الموديل\s+الثاني)(?!\w)',
+                    checkout.normalized(text_now),
                 )
             )
             alternatives_requested = bool(text_turn and focus and (
-                alternative_photo_request(text_now, offered_alternatives) or alt_filter_reply))
+                alternative_photo_request(text_now, offered_alternatives) or alt_filter_reply or pitched_photo_want))
+            if alternatives_requested and recent_pitched_ids and not decline and not captured.get('fields'):
+                return dict(
+                    action='continue',
+                    state_version=snap['version'],
+                    alternatives_requested=True,
+                    pitched_product_ids=recent_pitched_ids,
+                )
             if alternatives_requested:
                 photo_request = True
             explicit_photo = photo_request and bool(focus) and not (photo_text and other_text)

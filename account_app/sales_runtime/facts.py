@@ -160,32 +160,55 @@ def only_same_day_question(text):
             and set(requested_fields(text)) <= {'delivery_time'})
 
 
-def alternatives(catalog,focus,text, *, requested=False, limit=5):
+def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text=''):
     clean=customer_copy.normalized(text)
     if not requested and not re.search(r'بديل|موديل\s*ثاني|موديلات\s*اخر|غير\s*موديل',clean):return None
+    from .. import catalog_profile, product_variants
     from ..product_albums import stock_state
-    from ..product_links import _category
+    from ..product_links import _audience, _category
     source=catalog.get(focus) if focus else {}
-    from ..catalog_profile import query_type
-    category = _category(source) if source else query_type(text)
+    requested_cats = catalog_profile.query_types(text)
+    category = _category(source) if source else catalog_profile.query_type(text)
+    requested_aud = catalog_profile.query_audience(text) or catalog_profile.query_audience(history_text)
+    age_years = product_variants.child_age(text)
+    if age_years is None and history_text:
+        age_years = product_variants.child_age(history_text)
+    age_label = (f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
+                 if age_years is not None else '')
     wanted='صيف' if 'صيف' in clean else 'شتو' if 'شتو' in clean else None
     length=product_fact(source,'length') if 'الطول' in clean else None
-    def _scan(strict_cat):
+    def _scan(strict_cat, use_requested_cats=True):
         found = []
         for product in catalog.products.values():
             if product['product_id']==focus or product.get('status','active')!='active' or stock_state(product)!='available':continue
-            if strict_cat and category and _category(product) != category:continue
+            if strict_cat:
+                if use_requested_cats and requested_cats:
+                    cand_fam = catalog_profile.effective_family(product)
+                    if cand_fam not in requested_cats and _category(product) not in requested_cats:
+                        continue
+                elif category and _category(product) != category:
+                    continue
             if not strict_cat and source.get('selection_mode') and product.get('selection_mode') != source.get('selection_mode'):continue
-            if source.get('audience') and product.get('audience') not in (None, '', source['audience'], 'all', 'unisex'):continue
+            if requested_aud:
+                cand_aud = _audience(product)
+                if cand_aud and not catalog_profile.compatible_audience(cand_aud, requested_aud):
+                    continue
+            elif source.get('audience') and product.get('audience') not in (None, '', source['audience'], 'all', 'unisex', 'children'):
+                continue
+            if age_label and product.get('selection_mode') == 'age':
+                if product_variants.order_choice_error(product, 'size', age_label):
+                    continue
             season=product_fact(product,'season')
             if wanted and (not season or wanted not in season['value']):continue
             candidate_length=product_fact(product,'length')
             if length and (not candidate_length or candidate_length['value']!=length['value']):continue
             found.append({k:product.get(k) for k in ('product_id','reply_category','product_type_label','colors','sizes','price','offer')})
         return found
-    matches = _scan(strict_cat=True)
-    if not matches and source.get('selection_mode') == 'age':
-        matches = _scan(strict_cat=False)
+    matches = _scan(strict_cat=True, use_requested_cats=bool(requested_cats))
+    if not matches and requested_cats:
+        matches = _scan(strict_cat=True, use_requested_cats=False)
+    if not matches and (source.get('selection_mode') == 'age' or age_label) and not requested_cats:
+        matches = _scan(strict_cat=False, use_requested_cats=False)
     return dict(matches=matches if limit is None else matches[:limit],searched=True,requested_season=wanted,same_length=bool(length))
 
 

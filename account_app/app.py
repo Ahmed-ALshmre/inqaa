@@ -6217,7 +6217,78 @@ def _vision_catalog_fingerprint(candidates):
         (str(c.get("product_id") or ""), tuple(c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else [])))
         for c in sorted(candidates or [], key=lambda x: str(x.get("product_id") or ""))
     ]
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    return "v2:" + hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _verify_vision_match_pairwise(customer_image_url, matched_cand, *, verify_model, related_customer_images=()):
+    """Ultra-cheap 1-vs-1 structural verification on main_model to stop flash-lite from
+    force-matching old/deleted/stopped models onto the closest active item in the same category
+    (e.g. smooth-waistband deleted culotte vs P012 elastic-bow-belt culotte)."""
+    if not OPENROUTER_KEY or not matched_cand or not verify_model:
+        return True
+    ref_urls = list(matched_cand.get("image_urls") or ([matched_cand["image_url"]] if matched_cand.get("image_url") else []))[:3]
+    if not ref_urls:
+        return True
+    pid = str(matched_cand.get("product_id") or "")
+    pname = str(matched_cand.get("product_name") or "")
+    verify_prompt = (
+        f"مقارنة تدقيق بنيوية نهائية بين صورة الزبون وبين صور الموديل المرشّح ({pid} - {pname}) فقط.\n"
+        "تنبيه حاسم: كثير من الزبائن يرسلون لقطات شاشة لمنشورات قديمة لموديلات متوقفة أو محذوفة من نفس الفئة "
+        "(مثل كيلوت قديم بخصر سادة بدون حزام، بينما الموديل الحالي بخصر لاستيك مكشكش وفيونكة ربط؛ أو فستان/قمصلة بقصّة مختلفة).\n"
+        "افحص كل تفصيل بنيوي في القطعة بدقة:\n"
+        "1) شكل الخصر: سادة/مسطح أم لاستيك مكشكش (paperbag)؟\n"
+        "2) وجود حزام أو فيونكة ربط (bow/tie) أم عدم وجودها؟\n"
+        "3) الثنيات/الكسرات، الياقة، الأكمام، الجيوب، الأزرار، السحابات.\n"
+        "4) الشعار أو الطبعة أو التطريز أو فرو القبعة ونوع القماش.\n"
+        "إذا وُجد أي فرق تصميمي واضح (مثل وجود حزام/فيونكة أو لاستيك بالخصر في أحدهما وغيابه في الآخر) "
+        "فهما موديلان مختلفان تماماً ويجب إرجاع same_model=false.\n"
+        "اختلاف اللون أو الإضاءة أو زاوية التصوير وحده لا يمنع التطابق فقط إذا تطابقت كل التفاصيل التصميمية أعلاه 100%.\n"
+        'أجب JSON فقط بهذا الشكل: {"same_model": true, "diff": ""} أو {"same_model": false, "diff": "سبب الاختلاف باختصار"}.'
+    )
+    content = [{"type": "text", "text": f"صور الموديل المرشّح ({pid} - {pname}):"}]
+    for ref in ref_urls:
+        content.append({"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(ref), catalog_ref=True), "detail": "high"}})
+    content.append({"type": "text", "text": "صورة الزبون للمقارنة:"})
+    for cust_ref in [customer_image_url, *related_customer_images][:3]:
+        content.append({"type": "image_url", "image_url": {"url": vision_payload.image_url(_image_ref_for_openrouter(cust_ref)), "detail": "high"}})
+    content.append({"type": "text", "text": verify_prompt})
+    verify_body = {
+        "model": verify_model,
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 220,
+        "temperature": 0,
+    }
+    if "gemini" in str(verify_model).lower():
+        verify_body["reasoning"] = {"effort": "low", "exclude": True}
+    try:
+        resp = ai_transport.post(
+            OPENROUTER_URL,
+            headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
+            json=verify_body,
+            timeout=35,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(verify_model, verify_model)
+        record_response_usage(None, 'vision_verify', logged_model, data)
+        raw = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(raw, list):
+            raw = "".join(p.get("text", "") for p in raw if isinstance(p, dict))
+        raw = str(raw).strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+        match_obj = re.search(r"\{.*\}", raw, flags=re.S)
+        parsed = json.loads(match_obj.group(0) if match_obj else raw)
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("same_model"), bool):
+                if not parsed["same_model"]:
+                    print(f"[VisionVerify] REJECTED false match {pid}: {parsed.get('diff') or ''}", flush=True)
+                return parsed["same_model"]
+            if parsed.get("product_id"):
+                return str(parsed.get("product_id")).strip().upper() == pid.upper()
+    except Exception as exc:
+        print(f"[VisionVerify] skipped due to error on {pid}: {exc}", flush=True)
+    return True
 
 
 def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_model=None,
@@ -6275,17 +6346,21 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
 
         suffix_instructions = (
             "قارن صورة الزبون أعلاه مع صور المنتجات المرجعية في الكتالوج. "
-            "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح. "
-            "تنبيه مهم جداً: عدة موديلات مختلفة في نفس المتجر قد تُصوَّر على نفس خلفية الاستوديو بالضبط "
+            "اختر المنتج المطابق فقط إذا كانت صورة الزبون وصورة المنتج نفس القطعة بوضوح 100%. "
+            "تنبيه حاسم جداً: كثير من الزبائن يرسلون لقطات شاشة لمنشورات قديمة لموديلات متوقفة أو محذوفة لم تعد بالكتالوج الحالي! "
+            "ممنوع تماماً ربط صورة الزبون بأقرب موديل من نفس الفئة (مثلاً لا تربط كيلوت بخصر سادة بدون حزام بكيلوت آخر بخصر لاستيك مكشكش وفيونكة ربط، "
+            "ولا تربط فستاناً أو دشداشة أو قمصلة قديمة بموديل مختلف التصميم). "
+            "وكذلك عدة موديلات مختلفة في نفس المتجر قد تُصوَّر على نفس خلفية الاستوديو بالضبط "
             "(نفس الدبدوب الأبيض، السجادة الدائرية، العلاقة الخشبية، الإضاءة، الحائط، النبات الأخضر، أو وضعية البطانة المفتوحة). "
-            "لا تعتمد على الخلفية أو طريقة التصوير أو وجود بطانة فرو داخلية للتطابق أبداً! "
-            "طابق تفاصيل القطعة نفسها بدقة: الشعار أو الكتابة أو الرسمة على الصدر (مثل aimax أو alb أو MICKEY MOUSE أو شعار القرش)، "
+            "لا تعتمد على الخلفية أو طريقة التصوير أو مجرد تشابه الفئة للتطابق أبداً! "
+            "طابق كل تفاصيل القطعة البنيوية بدقة: شكل الخصر (سادة أم لاستيك مكشكش)، وجود حزام أو فيونكة ربط أم غيابها، "
+            "الكسرات والثنيات، الياقة والأكمام، الشعار أو الكتابة أو الرسمة أو التطريز (مثل aimax أو alb أو MICKEY MOUSE أو شعار القرش)، "
             "وجود فرو على حافة القبعة (الكبوس) أم لا، نوع القماش (جلد / نفخ مضرّب / قماش ناعم / صوف)، وشكل الجيوب والسحابات والأزرار. "
-            "إذا اختلف الشعار أو فرو القبعة أو القصة أو نوع القماش أو الجيوب فهما موديلان مختلفان تماماً وأجب NONE فوراً. "
-            "اختلاف اللون وحده لا يغيّر هوية الموديل فقط إذا تطابقت القصة والشعار والفرو والجيوب والقماش 100%؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
+            "إذا اختلف شكل الخصر أو وجود الحزام/الفيونكة أو الشعار أو فرو القبعة أو القصة أو نوع القماش أو الجيوب فهما موديلان مختلفان تماماً وأجب NONE فوراً. "
+            "اختلاف اللون وحده لا يغيّر هوية الموديل فقط إذا تطابقت القصة وتفاصيل الخصر والحزام والشعار والفرو والجيوب والقماش 100%؛ توفر اللون يُحسم من بيانات المنتج لاحقاً. "
             'أجب JSON فقط مثل {"product_id":"P001","observed_color":"وردي"}. '
             'عند عدم التطابق اجعل product_id="NONE". observed_color هو لون القطعة في صورة الزبون فقط، '
-            'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو تظهر عدة ألوان للموديل.'
+            'وليس لون الصورة المرجعية أو دليل توفره؛ اتركه فارغاً إذا كان غامضاً أو كانت صورة الزبون كولاج يعرض عدة ألوان للموديل.'
         )
         if related_customer_images:
             suffix_instructions += (
@@ -6301,9 +6376,11 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         ]
 
         system_prompt = render_setting_template(None, "prompt_vision_product_id", DEFAULT_VISION_PRODUCT_ID_PROMPT)
-        system_prompt += ('\nقاعدة هوية الموديل: تجاهل تشابه خلفية الاستوديو أو الدبدوب أو العلاقة أو البطانة المفتوحة؛ '
-                          'طابق القطعة نفسها فقط (الشعار/الكتابة، فرو القبعة، القماش، الجيوب، والخياطة). '
-                          'اللون وحده ليس سبب رفض التطابق فقط عند تطابق القصّة والشعار والفرو والتفاصيل الأساسية بدقة. '
+        system_prompt += ('\nقاعدة هوية الموديل: تجاهل تشابه خلفية الاستوديو أو الدبدوب أو العلاقة أو البطانة المفتوحة، '
+                          'ولا تربط موديلاً قديماً أو محذوفاً بأقرب موديل من نفس الفئة! '
+                          'طابق التفاصيل البنيوية للقطعة فقط (شكل الخصر سادة أم لاستيك مكشكش، وجود حزام/فيونكة ربط أم لا، '
+                          'الكسرات، الياقة/الأكمام، الشعار/الكتابة، فرو القبعة، القماش، الجيوب، والخياطة). '
+                          'اللون وحده ليس سبب رفض التطابق فقط عند تطابق القصّة وتفاصيل الخصر والحزام والشعار والفرو بدقة. '
                           'لا تستنتج توفر اللون من الصورة. صيغة الإخراج الحالية JSON بمفتاحي product_id وobserved_color فقط؛ '
                           'هذه الصيغة تتقدم على طلب معرف منفرد في القالب القديم.')
 
@@ -6392,6 +6469,28 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     _tiebreaker=False,
                     _escalated=True,
                 )
+        # Pairwise structural verification: when cheap flash-lite returns a match (and did not
+        # already escalate via color clash), run a tiny 1-vs-1 structural diff on main_model
+        # to catch old/deleted-model false matches (e.g. smooth-waist deleted culotte vs P012 bow culotte).
+        if (not _escalated and final.get('product_found') and final.get('product_id')
+                and 'lite' in str(payload.get('model') or '').lower()):
+            strong_model = get_ai_model(None, "main_model", MAIN_MODEL)
+            matched_cand = next((c for c in ordered_candidates if c.get('product_id') == final.get('product_id')), None)
+            if (strong_model and 'lite' not in str(strong_model).lower()
+                    and strong_model != payload.get('model') and matched_cand):
+                verified_ok = _verify_vision_match_pairwise(
+                    customer_image_url,
+                    matched_cand,
+                    verify_model=strong_model,
+                    related_customer_images=related_customer_images,
+                )
+                if not verified_ok:
+                    return {
+                        "product_found": False,
+                        "product_id": "",
+                        "confidence": 0,
+                        "reason": "Pairwise structural verification rejected mismatch",
+                    }
         return final
     except Exception as exc:
         return vision_service_failure(exc)

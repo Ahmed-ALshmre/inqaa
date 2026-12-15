@@ -35,21 +35,28 @@ def shoe(product):
     return family(product)=='shoes' or (product or {}).get('size_system')=='shoe'
 
 
-def query_type(text):
+def query_types(text):
     text=str(text or '').translate(str.maketrans('أإآة','اااه')).lower()
     patterns={'shoes':r'حذاء|احذيه|جوتي|قندر|نعال|صندل|\bshoes?\b|sneaker',
         'bags':r'حقيب|حقائب|جنط|شنط|\bbags?\b','tracksuits':r'تراك(?:ات)?|tracksuit',
-        'dishdasha':r'دشداش|دشاديش','dresses':r'فستان|فساتين|فساتن|فصاطين|\bdress',
-        'sets':r'سوت|طقم|اطقم|\bsets?\b','skirts':r'تنور|تنانير|\bskirt',
-        'trousers':r'بنطل|بنطر|شروال|ك[يو]لوت|\bculottes?\b|\bpants?\b','tops':r'قميص|قمصان|بلوز|\bshirt',
+        'dishdasha':r'دشداش|دشاديش','robes':r'(?<!\w)(?:ال)?روب(?:ات)?(?!\w)',
+        'dresses':r'فستان|فساتين|فساتن|فصاطين|\bdress',
+        'sets':r'سوت(?:ات)?|طقم|اطقم|بدل[هة]|بدلات|\bsets?\b','skirts':r'تنور|تنانير|\bskirt',
+        'trousers':r'بنطل|بنطر|شروال|ك[يو]لوت(?:ات)?|كيلووات|كلوت(?:ات)?|\bculottes?\b|\bpants?\b',
+        'tops':r'قميص|قمصان|بلوز|\bshirt',
         'abaya':r'عباي|عباء|\babaya','outerwear':r'قمصل[هة]?|قمصال[هة]?|كمصل[هة]?|قماصل|جاكيت|جكت|كوت|معطف|ترانشكوت|\bcoat'}
     hits=[]
     for kind,pattern in patterns.items():
         for hit in re.finditer(pattern,text):
             if not re.search(r'(?:ما\s*اريد|ماريد|مو|بدل|بغير|بدون|لا)\s*(?:ال)?$',text[max(0,hit.start()-20):hit.start()]):
                 hits.append((hit.start(),kind))
-    kinds={kind for _,kind in hits}
-    return next(iter(kinds)) if len(kinds)==1 else ''
+    hits.sort(key=lambda item: item[0])
+    return list(dict.fromkeys(kind for _, kind in hits))
+
+
+def query_type(text):
+    kinds=query_types(text)
+    return kinds[0] if len(kinds)==1 else ''
 
 
 def effective_family(product):
