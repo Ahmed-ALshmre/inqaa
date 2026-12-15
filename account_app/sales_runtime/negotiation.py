@@ -94,6 +94,19 @@ def binding_price(text):
         r'(?:بس\s+(?:ب\s*\d|احسب\w*\s+ب|سوي\w*\s+ب)|حدي|ميزانيتي|اكثر\s+شي)', value))
 
 
+def _accepts_quoted_price(text):
+    if is_confirmation(text):
+        return True
+    from ..checkout import explicit_purchase
+    clean = normalized(text)
+    if re.search(r'(?:لا|ما)\s*(?:تثبت|تحجز|يناسب|اريد)|الغ[يى]|غالي|ارخص|خصم', clean):
+        return False
+    if explicit_purchase(text):
+        return True
+    lines = [ln.strip() for ln in str(text or '').splitlines() if ln.strip()]
+    return bool(lines and any(is_confirmation(ln) or explicit_purchase(ln) for ln in lines))
+
+
 def settle(state, quote, recent_replies, text, event_id):
     if not state.get('price_request') or not quote:return
     pending=[c for c in state['conditions'] if c.get('kind')=='price']
@@ -105,7 +118,7 @@ def settle(state, quote, recent_replies, text, event_id):
     explicitly_accepted = (last_reply.get('question_field') == 'price.accept'
                            and last_reply.get('quote_total') == quote.get('total')
                            and last_reply.get('quote_key') in (None, offer_signature(quote))
-                           and is_confirmation(text))
+                           and _accepts_quoted_price(text))
     if (not quote.get('request_satisfied') and quote.get('total') is not None
             and (explicitly_accepted or delivery_accepts_offer(state, quote, recent_replies, text, event_id))):
         state['price_request']=dict(amount=quote['total'],basis='total',text=text)

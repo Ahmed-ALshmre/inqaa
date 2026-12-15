@@ -643,15 +643,17 @@ def schedule_live_followup(module, db, scope, entry, action):
             stage = 'selection'
         else:
             stage = 'conversation'
-        if stage in {'checkout', 'selection'}:
-            try:
-                db.execute(
-                    "UPDATE customers SET lead_score=MAX(COALESCE(lead_score,0), ?) WHERE sender_id=?",
-                    (80 if stage == 'checkout' else 60, scope.sender),
-                )
-            except Exception:
-                pass
-        delay_by_stage = {'checkout': 30, 'selection': 45, 'conversation': 90}
+        if stage in {'checkout', 'selection', 'conversation'}:
+            min_score = 80 if stage == 'checkout' else (60 if stage == 'selection' else 40)
+            if stage != 'conversation' or focus_id:
+                try:
+                    db.execute(
+                        "UPDATE customers SET lead_score=MAX(COALESCE(lead_score,0), ?) WHERE sender_id=?",
+                        (min_score, scope.sender),
+                    )
+                except Exception:
+                    pass
+        delay_by_stage = {'checkout': 20, 'selection': 60, 'conversation': 120}
         return scheduler(db, scope.sender, stage=stage, product=product,
                          delay_minutes=delay_by_stage.get(stage),
                          meta={'source': 'sales_runtime_v2', 'store_id': scope.store})
@@ -861,7 +863,20 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
                                sender_id=scope.sender, message_id=external_id, **event)
         if result['action'] == 'superseded':
             return dict(ok=True, reason='conversation_changed')
-        if result['action'] in {'human', 'needs_review', 'service_failure'}:
+        if result['action'] == 'service_failure' and result.get('retryable'):
+            # Transient model/provider outage must NEVER permanently freeze the customer's AI!
+            # Leave customer_ai_enabled=True so the next customer message resumes sales automatically.
+            with Store(db).transaction():
+                if not allowed(scope):
+                    return dict(ok=True, reason='conversation_changed')
+                review_id = module.create_human_review(
+                    db, dict(latest, sender_id=scope.sender),
+                    'تعذر مؤقت في نموذج الرد (سيُعاد تلقائياً مع رسالة الزبون التالية)',
+                    notify_telegram=False, commit=False,
+                )
+                mark_handled()
+            response = dict(ok=True, needs_human=True, retryable=True, human_review_id=review_id, reason='transient_service_failure')
+        elif result['action'] in {'human', 'needs_review', 'service_failure'}:
             response = review('محرك البيع يحتاج مراجعة الموظف', result)
         else:
             deliveries = drain(module, db, entry, scope, incoming_id, allowed)

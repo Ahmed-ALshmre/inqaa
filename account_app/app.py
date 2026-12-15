@@ -2340,10 +2340,18 @@ def send_due_followups(db=None, limit=25):
                     from account_app.checkout import normalized as _normalize_followup_text
                     from account_app.sales_runtime.intent import exchange_or_return_request
                     clean_fu = _normalize_followup_text(message)
-                    if re.search(
-                            r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
-                            r'|(?<!\w)(?:نبدل\w*|نستبدل\w*|نرجع\w*|نرتب\w*\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع))(?!\w)'
-                            r'|(?:يرجع|ترجع)\s+(?:مع|ويا|وياه|بدون\s*دفع)', clean_fu):
+                    has_forbidden_exchange_fu = bool(re.search(
+                        r'(?<!\w)(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
+                        r'|(?<!\w)(?:نبدل\w*|نستبدل\w*|نرجع\w*|نرتب\w*\s+(?:ال)?(?:تبديل|استبدال|ارجاع|استرجاع))(?!\w)',
+                        clean_fu,
+                    ))
+                    has_return_phrase_fu = bool(re.search(r'(?:يرجع|ترجع)\s+(?:مع|ويا|وياه|ويه|بدون\s*دفع)', clean_fu))
+                    is_approved_door_inspection_fu = bool(
+                        not has_forbidden_exchange_fu
+                        and re.search(r'فحص|تفحص|افحص', clean_fu)
+                        and re.search(r'قبل\s*(?:ال)?دفع|بحضور\s*(?:ال)?مندوب|كدام\s*(?:ال)?مندوب|قدام\s*(?:ال)?مندوب', clean_fu)
+                    )
+                    if has_forbidden_exchange_fu or (has_return_phrase_fu and not is_approved_door_inspection_fu):
                         reason = 'exchange_or_return_policy'
                     elif latest and exchange_or_return_request(latest['text'] or ''):
                         reason = 'exchange_or_return_policy'
@@ -3650,11 +3658,12 @@ def generate_ai_followup_message(db, sender_id, stage, product=None):
         'استخدم المعلومة الجديدة إن أصبحت متوفرة؛ إذا ما زالت مجهولة اترك reply فارغاً لتُحسم مراجعتها أولاً. '
         'لا تستخدم مجرد تذكير العميل بما اختاره كدليل أنك أضفت فائدة جديدة.\n'
         "استثناء التأجيل: إذا طلب الزبون صراحة تذكيراً بعد مدة محددة وقد حان الموعد، صغ التذكير المطلوب فقط. الرفض أو طلب إيقاف الرسائل يمنع الإرسال دائماً.\n"
-        "اكتب رسالة متابعة لا تشعر الزبون بالملاحقة. الرسالة قصيرة جداً (15 إلى 28 كلمة كحد أقصى)، مخصصة، وباللهجة العراقية الدافئة.\n"
-        "قواعد الإغلاق الذكية للمتابعة (لتحويل السلات المتروكة):\n"
-        "- إذا الزبون اختار الموديل والعمر/اللون وتوقف قبل الرقم والعنوان: ذكّره بلطف إن القياس باقية منه آخر قطع، وطمأنه بحق الفحص الرسمي (تفحص القطعة بحضور المندوب قبل الدفع وإذا لم تطابق ترجع مع المندوب بدون دفع)، واطلب الرقم والعنوان مباشرةً لإتمام التثبيت قبل النفاذ.\n"
-        "- إذا الزبون توقف بعد سؤال السعر فقط: أبرز له فائدة عرض القطعتين أو التوصيل الثابت (5 آلاف لكل الطلب) واختم بسؤال واحد سهل ومحايد (شكد عمر الطفل؟ وممنوع افتراض «بنوتة» إذا لم يذكر الزبون).\n"
-        "- ممنوع ذكر اسم الزبون، وممنوع وعد أي استبدال أو إرجاع بعد الاستلام، وممنوع تكرار نفس سؤال الرد السابق حرفياً.\n"
+        "اكتب رسالة متابعة عراقية دافئة وقصيرة جداً (10 إلى 20 كلمة كحد أقصى — فقاعة واحدة سريعة مثل موظفة المحل، مو نشرة طويلة!).\n"
+        "قواعد محرك المتابعة الذكي v2 حسب المرحلة:\n"
+        "- مرحلة checkout (الزبون اختار الموديل والعمر/اللون أو سأل عن التوصيل وتوقف قبل الرقم والعنوان): طمئنه بعفوية إن قياسه/لونه بعده متوفر حالياً، واطلب الرقم والعنوان أو اسأله سؤالاً سهلاً بكلمة واحدة مثل: «حياتي بس حبيت أطمنج قياسج بعده متوفر، تحبين أفرزه إلج قبل لا يخلص؟ 🌷».\n"
+        "- مرحلة selection (توقف بعد سؤال السعر أو القماش أو الصورة): أضف فائدة حقيقية جديدة ما انذكرت (مثل الخامة الدافية أو قاعدة الفحص المعتمدة: شرط عالفحص كدام المندوب قبل الدفع وإذا ما ناسب يرجع بدون دفع حتى التوصيل) ثم سؤال واحد سهل ومحايد (شكد عمر الطفل؟ / شنو قياسج؟ — وممنوع افتراض «بنوتة» إذا لم يذكرها الزبون).\n"
+        "- مرحلة conversation: تفقد لطيف ومختصر جداً مرتبط بالموديل أو الفئة اللي استفسر عنها.\n"
+        "- ممنوع تماماً تكرار كليشيه «وعليه عرض خاص والكمية محدودة»، وممنوع ذكر اسم الزبون، وممنوع وعد أي استبدال أو إرجاع بعد الاستلام، وممنوع تكرار نفس سؤال الرد السابق حرفياً.\n"
         "إذا ظهر رفض واضح أو عدم رغبة، اجعل reply فارغاً.\n"
         f"{FOLLOWUP_REVIEW_OUTPUT_PROMPT}"
     )
@@ -11862,6 +11871,19 @@ def requested_catalog_alternatives(db, ev, products, customer, customer_products
             if cand['product_id'] not in seen_cands:
                 seen_cands.add(cand['product_id'])
                 candidates.append(cand)
+    if not candidates and child and selected.get('age') is not None:
+        # Relax color & category filters when a parent asks for any available kids model for that age
+        # instead of falsely saying "ما لقيت موديل ثاني مطابق" when age-compatible items are in stock!
+        age_label = f"{int(selected['age']) if float(selected['age']).is_integer() else selected['age']} سنوات"
+        for p_alt in products:
+            pid_alt = p_alt.get('product_id')
+            if not pid_alt or pid_alt in seen_cands or _stock_state(p_alt) != 'available':
+                continue
+            if p_alt.get('status', 'active') != 'active':
+                continue
+            if not product_variants.order_choice_error(p_alt, 'size', age_label):
+                seen_cands.add(pid_alt)
+                candidates.append(p_alt)
     if candidates:
         return saved_catalog_page(db, ev, candidates, incoming_id, start=True)
     if re.search(r'اثخن|ثخين|شتوي|خريفي', fabric + request):

@@ -234,7 +234,7 @@ def choice_alternatives(catalog,feedback):
             if product['product_id']==source['product_id'] or product.get('status','active')!='active':continue
             if stock_state(product)!='available' or product.get('selection_mode')!=source.get('selection_mode'):continue
             if strict_type and source.get('product_type') and product.get('product_type')!=source['product_type']:continue
-            if source.get('audience') and product.get('audience') not in (source['audience'],'all','unisex'):continue
+            if source.get('audience') and product.get('audience') not in (source['audience'], 'all', 'unisex', 'children', '', None):continue
             line=dict(product_id=product['product_id'],size_system=product.get('size_system') or 'legacy',quantity=1,color='',size='')
             line[feedback['field']]=requested
             try:catalog.validate(line)

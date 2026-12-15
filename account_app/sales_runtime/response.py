@@ -1107,7 +1107,7 @@ class Responses:
             asked_other_category
             or re.search(r'ماستر|زين\s*كاش|بطاق[هة]|دفع|توصيل|عنوان|موقع|محل|الغ[يى]|ما\s*اريد|لا\s*اريد|شكرا|شكران', clean)
         )
-        if (scope.store == 'baraah-kids' and stage in {'fit-alternatives', 'stock-alternatives'}
+        if (stage in {'fit-alternatives', 'stock-alternatives'}
                 and question == 'alternatives.photos' and self.product_photos and not photo_prefix
                 and not unrelated_to_alt_dump
                 and recommendations and recommendations.get('matches')):
@@ -1201,7 +1201,27 @@ class Responses:
         if (question or '').endswith(('.color', '.size')) and 'availability' in sales_answers.topics(current):
             enquiry = product_variants.requested(current)
             if len(enquiry['colors'] if question.endswith('.color') else enquiry['sizes']) == 1:
-                question = None
+                # Instead of leaving a dead-end wall ("أي متوفر عمر 5" with ZERO next step!),
+                # advance to color choice (if multi-color) or purchase_intent (if single-color)!
+                avail_c_list = (
+                    list(dict.fromkeys(r['color'] for r in variant_inventory.choices(product) if r.get('color')))
+                    if (product and product.get('variant_stock'))
+                    else (product_variants.colors(product.get('colors')) if product else [])
+                )
+                asked_both_variants = bool(enquiry['colors'] and enquiry['sizes'] and len(avail_c_list) >= 2)
+                if (product and product_albums.stock_state(product) == 'available'
+                        and not state.get('order_id') and not feedback and not inventory_feedback
+                        and not asked_both_variants):
+                    if question.endswith('.size') and len(avail_c_list) >= 2 and not wanted_colors and not chosen_color:
+                        question = f'product.{focus}.color'
+                    elif not state.get('purchase_event'):
+                        question = 'purchase_intent'
+                    else:
+                        question = 'contact.details' if {'contact.phone', 'contact.address'} <= set(missing) else next(
+                            (f for f in ('contact.phone', 'contact.address', 'contact.province') if f in missing), None
+                        )
+                else:
+                    question = None
         if label_availability and label_availability['weight_compatible'] is False and not quote_turn:
             # An alphabetical label cannot make an out-of-range garment fit.
             if question and (question.startswith(('contact.', 'cart.', 'product.')) or question == 'purchase_intent'):
@@ -1217,17 +1237,33 @@ class Responses:
                 question = None
         if (question and question != 'product' and question not in outcome.get('invalid_fields', [])
                 and not (outcome.get('waiting_for_color') and question.endswith('.color'))):
-            previous = [p for p in question_records
-                        if (p.get('question_key') or question_key(p.get('question_field'))) == question_key(question)]
-            if question == 'purchase_intent':
-                cart_key = digest(lines)
-                previous = [p for p in previous if p.get('cart_key') == cart_key]
-            elif stage:
-                previous = [p for p in previous if p.get('question_stage') == stage]
-            if question == 'price.accept':
-                previous = [p for p in previous if p.get('quote_key') == offer_key]
-            if previous:
-                question = None
+            # Never turn a hot checkout lead (purchase_event active) into a dead-end wall when they ask
+            # a final reassurance question (ETA, delivery fee, inspection, fabric, fit, haggle)!
+            checkout_reassurance_bridge = bool(
+                question in {'contact.phone', 'contact.address', 'contact.province', 'contact.details'}
+                and state.get('purchase_event')
+                and not state.get('order_id')
+                and (requested or hybrid_playbook.is_size_hesitation_question(current)
+                     or hybrid_playbook.is_inspection_risk_question(current)
+                     or hybrid_playbook.BARGAINING_RE.search(clean))
+            )
+            if checkout_reassurance_bridge:
+                stage = 'checkout-bridge'
+            else:
+                previous = [p for p in question_records
+                            if (p.get('question_key') or question_key(p.get('question_field'))) == question_key(question)]
+                if question == 'purchase_intent':
+                    cart_key = digest(lines)
+                    previous = [p for p in previous if p.get('cart_key') == cart_key]
+                elif stage:
+                    previous = [p for p in previous if p.get('question_stage') == stage]
+                if question == 'price.accept':
+                    previous = [p for p in previous if p.get('quote_key') == offer_key]
+                if previous:
+                    question = None
+        if outcome.get('soft_delivery_deadline') and not state.get('order_id'):
+            question = 'delivery_deadline.accept'
+            stage = 'soft-deadline'
         if (question is None and product_unresolved and not state.get('order_id')
                 and not only_same_day_question(current)
                 and not (accepted and accepted[-1].get('question_field') == 'product')):
@@ -1325,6 +1361,19 @@ class Responses:
                     amounts = quote_amounts(requested_quote)
                 else:
                     amounts['unit_price'] = price
+            except ValueError:
+                pass
+        # Turn-1 Facebook Ad quick-reply buttons ("كيفية الدفع؟", "كم مدة التوصيل؟", "تكلفة التوصيل"):
+        # attach unit_price so cold ad clickers get a complete value hook instead of a dry policy wall!
+        if (product and not accepted and not lines and not quote_turn and not booked_order_amounts
+                and 'unit_price' not in amounts and 'total' not in amounts
+                and product_albums.stock_state(product) == 'available'
+                and not only_same_day_question(current)
+                and (set(requested) & {'payment', 'delivery_time', 'delivery_fee', 'inspection_policy'})):
+            try:
+                _, ad_unit_price, _ = pricing.terms(product)
+                if ad_unit_price:
+                    amounts['unit_price'] = ad_unit_price
             except ValueError:
                 pass
         if (product and not quote_turn and not promotion and not booked_order_amounts
@@ -1457,6 +1506,7 @@ class Responses:
                 feedback=feedback,
                 inventory_feedback=inventory_feedback,
                 suppress_cross_sell=bool(addon or not state.get('order_id')),
+                soft_delivery_deadline=bool(outcome.get('soft_delivery_deadline')),
             ),
             promotion_quantity=promotion[0] if promotion else None,
             free_delivery_min_quantity=free_quantity if free_quantity and free_quantity > 1 else None,
@@ -1919,9 +1969,11 @@ class Responses:
         if not product_id and wants_photos:
             if accepted and accepted[-1].get('question_stage') == 'palette-product':
                 return dict(action='skipped')
+            prev_stage = accepted[-1].get('question_stage') if accepted else None
             return self.ask_about_photo(scope, turn_id, outcome['state_version'], catalog, current, messages,
-                                        accepted, greeting, 'palette-product', multiple=bool(
-                                            accepted and accepted[-1].get('question_stage') == 'image-choice'))
+                                        accepted, greeting, 'photo-link' if prev_stage == 'product-detail' else 'palette-product',
+                                        multiple=bool(prev_stage == 'image-choice'),
+                                        unreadable=bool(prev_stage == 'product-detail'))
         if not product_id and not wants_purchase and set(requested) <= {'price', 'sizes', 'colors', 'stock'}:
             if requested and accepted and accepted[-1].get('question_stage') == 'product-detail':
                 return self.ask_about_photo(scope, turn_id, outcome['state_version'], catalog, current, messages,
@@ -2040,6 +2092,55 @@ class Responses:
 
     def ask_about_photo(self, scope, turn_id, version, catalog, current, messages, accepted, greeting,
                         stage, *, multiple=False, label='', unreadable=False, amounts=None, matched_product_ids=None):
+        # Rescue unresolved single-photo leads (82 lost buyers!) when customer gave a child age
+        # or garment category (and is NOT asking a multi-product quantity quote):
+        # immediately attach 2-3 matching available catalog photos with prices!
+        if (stage == 'product-detail' and not matched_product_ids and not unreadable
+                and self.product_photos and current.strip()
+                and not ('price' in requested_fields(current) and sales_playbook.requested_quantity(current))):
+            rescue_hits = []
+            if scope.store == 'baraah-kids' and product_variants.child_age(current) is not None:
+                rescue_hits = self._age_matched_photos(catalog, current, messages, limit=3)
+            else:
+                asked_fams = catalog_profile.query_types(current)
+                if asked_fams:
+                    seen_u = set()
+                    for p_cat in catalog.products.values():
+                        if p_cat.get('status', 'active') != 'active' or product_albums.stock_state(p_cat) != 'available':
+                            continue
+                        pf = catalog_profile.effective_family(p_cat)
+                        nf = catalog_profile.query_type(p_cat.get('product_name', ''))
+                        if not any(cat in {pf, nf} for cat in asked_fams):
+                            continue
+                        for ph in self.product_photos(p_cat, [])[:1]:
+                            if ph.get('url') and ph['url'] not in seen_u:
+                                seen_u.add(ph['url'])
+                                rescue_hits.append((p_cat, ph))
+                                break
+                        if len(rescue_hits) >= 3:
+                            break
+            if rescue_hits:
+                g_res = self._customer_gender(scope, current, messages)
+                bits = []
+                for p_h, _ in rescue_hits:
+                    nm = customer_copy.fact(p_h.get('product_name') or '')
+                    try:
+                        _, pr_h, _ = pricing.terms(p_h)
+                        bits.append(f'{nm} ({customer_copy.chat_amount(pr_h)})')
+                    except Exception:
+                        if nm:
+                            bits.append(nm)
+                summary = '، '.join(bits)
+                cap = (
+                    f'وصلت صورتك أخي، هالموديل ما متوفر حالياً بس شوّف هالموديلات القريبة والمتوفرة: {summary} 🌷 ياهو يعجبك أكثر؟'
+                    if g_res == 'male'
+                    else f'وصلت صورتج عيوني، هالموديل ما متوفر حالياً بس شوفي هالموديلات القريبة والمتوفرة: {summary} 🌷 ياهو يعجبج أكثر؟'
+                )
+                return [dict(ph, reference_clarification=True) for _, ph in rescue_hits] + [dict(
+                    type='text', text=cap, reference_clarification=True,
+                    question_field='product', question_key='product', question_stage=stage,
+                    offered_match_ids=[p['product_id'] for p, _ in rescue_hits],
+                )]
         matched_products = []
         for idx, pid in enumerate((matched_product_ids or [])[:4], start=1):
             prod = catalog.products.get(pid)

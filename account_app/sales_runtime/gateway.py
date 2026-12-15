@@ -37,6 +37,42 @@ ADVISOR_SCHEMA = obj({
 })
 
 
+_TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+
+
+def _transient_fallback_model(model):
+    lower = str(model or '').lower()
+    if '2.5-flash' not in lower:
+        return 'google/gemini-2.5-flash'
+    return 'google/gemini-3.5-flash-lite'
+
+
+def _post_with_transient_fallback(post, url, *, headers, json_body, timeout, allow_redirects=False):
+    """On live transient OpenRouter 5xx/429/network errors, try one fast fallback model before failing."""
+    try:
+        resp = post(url, headers=headers, json=json_body, timeout=timeout, allow_redirects=allow_redirects)
+    except requests.RequestException:
+        if post is not requests.post:
+            raise DecisionUnavailable('model_transport_failure') from None
+        resp = None
+    if resp is not None and resp.status_code == 200:
+        return resp, json_body.get('model')
+    if post is requests.post and (resp is None or resp.status_code in _TRANSIENT_HTTP):
+        fb_model = _transient_fallback_model(json_body.get('model'))
+        if fb_model and fb_model != json_body.get('model'):
+            fb_body = dict(json_body, model=fb_model)
+            try:
+                fb_resp = post(url, headers=headers, json=fb_body, timeout=timeout, allow_redirects=allow_redirects)
+                if fb_resp.status_code == 200:
+                    return fb_resp, fb_model
+                resp = fb_resp
+            except requests.RequestException:
+                pass
+    if resp is None:
+        raise DecisionUnavailable('model_transport_failure') from None
+    return resp, json_body.get('model')
+
+
 def post_model(post,*args,**kwargs):
     try:return post(*args,**kwargs)
     except requests.RequestException:
@@ -238,14 +274,15 @@ class DecisionGateway:
                           provider={'require_parameters':True})
             if 'gemini' in str(self.model or '').lower():
                 req_body['reasoning'] = {'effort': 'low', 'exclude': True}
-            response = post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
+            response, used_model = _post_with_transient_fallback(
+                self.post, 'https://openrouter.ai/api/v1/chat/completions',
                 headers={'Authorization': 'Bearer ' + self.api_key},
-                json=req_body,
-                timeout=45, allow_redirects=False)
+                json_body=req_body, timeout=45, allow_redirects=False,
+            )
             if response.status_code != 200:
                 # Billing/auth/provider failures are operational, not customer uncertainty.
                 raise DecisionUnavailable(f'decision_provider_http_{response.status_code}')
-            _emit_usage(self.on_usage, 'runtime_decision', self.model, response, started)
+            _emit_usage(self.on_usage, 'runtime_decision', used_model, response, started)
             try:
                 plan = structured_content(response)
                 return clean_plan(plan)
@@ -297,8 +334,8 @@ customer_message هي رسالة الزبونة الحالية. قبل الصي�
     - عند سؤال اللون لموديل متوفر بأكثر من لون، استعملي حركة الموظف الذهبية لرفع السلة: «أي حياتي موجود، تحبين أحجزلج اللونين سوة بنفس التوصيل لو تختارين لون واحد؟».
     - عند تأكيد التوفر لقياس/عمر محدد (`purchase_intent`): «أي حياتي موجود، تحبين أحجزلج قبل لا تخلص الكمية؟».
     - بمجرد اكتمال اللون والقياس/العمر (عندما يكون `next_step` هو العنوان أو الرقم)، اختصري بفقاعة واحدة دافئة: «من عيوني، بس دزيلي رقم وعنوان كامل حتى ألحگ أحجزلج».
-    - ممنوع منعاً باتاً مواعدة الزبونة بأي استبدال أو تبديل أو إرجاع بعد الاستلام؛ وعند القلق من القياس أو الجودة أو سؤال «حتى أجرة التوصيل ما أدفع؟» طمّنيها فوراً بالصيغة الرسمية المعتمدة من المالك: «حبيبتي حتى يطمن قلبج، تفحصين القطعة بحضور المندوب قبل الدفع، وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع 🌸» (وبالمذكر للرجال). وأي طلب أو شكوى استبدال أو إرجاع بعد الاستلام يُحوّل للتدخل البشري فوراً.
-    - عند المساومة أو انتظار الراتب («مابي مجال / متانية الراتب بعد يومين»)، استعملي أسلوب موظف عالم البراءة (Zernio): للراتب «حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، استغلي العرض هسه حتى نضمنلج القطعة قبل لا تخلص»، وللمساومة «حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض والكمية محدودة» وانتقلي للخطوة التالية (`next_step`) بدون تبرير طويل.
+    - ممنوع منعاً باتاً مواعدة الزبونة بأي استبدال أو تبديل أو إرجاع بعد الاستلام؛ وعند القلق من القياس أو الجودة أو سؤال «حتى أجرة التوصيل ما أدفع؟» طمّنيها فوراً بالصيغة الرسمية المعتمدة من المالك (صفر مخاطرة عند الباب): «حبيبتي شرط عالفحص كدام المندوب قبل الدفع؛ وإذا ما عجبتج القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل 🌸» (وبالمذكر للرجال). وأي طلب أو شكوى استبدال أو إرجاع بعد الاستلام يُحوّل للتدخل البشري فوراً.
+    - عند المساومة أو انتظار الراتب («مابي مجال / ماصير بـ20؟ / متانية الراتب بعد يومين»): للراتب «حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، استغلي الفرصة هسه حتى نضمنلج القطعة»، وللمساومة «فدوة لعينج السعر ثابت ونازل لآخر حد على هالخامة، والتوصيل ثابت لكل الطلب ويا حق الفحص قبل الدفع» وانتقلي فوراً للخطوة التالية (`next_step`) بدون رفض جاف وبدون تكرار كليشيه «الكمية محدودة».
     - مهارات إغلاق إضافية من أنجح محادثات أدوات الأعمال (158 طلب أسبوعياً):
       * **اللون الواحد = «لون جوكر»:** إذا الموديل متوفر بلون واحد فقط وسألت عن الألوان، لا تكتفي بـ «فقط هذا اللون»؛ قولي بعفوية «فقط هذا اللون المتوفر، بس لونه جوكر ويرهم ويا أغلب الملابس والألوان 🌷» وكمّلي الخطوة التالية.
       * **سؤال «نفس الصورة؟» أو التردد بالجودة:** لا تدّعي أن الصورة من تصويرنا إذا غير موثق ولا توعدين باستبدال أو إرجاع؛ اكسرِي الشك فوراً بطمأنة الفحص المباشر بوجود المندوب قبل دفع أي دينار.
@@ -306,12 +343,12 @@ customer_message هي رسالة الزبونة الحالية. قبل الصي�
       * **احترام الجنس والإملاء النظيف:** إذا ظهر `customer_gender="male"` في السياق أو صرّح الزبون أنه رجل، خاطبيه بالمذكر المحترم حصراً («أخي / أستاذ / عيني / تدلل / يناسبك / أثبتلك / يعجبك») وممنوع نهائياً استخدام صيغ المؤنث («حبيبتي / حياتي / عجبج / تاخذين / الج / تلبسين»)؛ وممنوع أخطاء إملائية مثل «حبيتي» أو «مباشرتا».
     - عقلية الموظف البشري في التفكير والبيع (أنجز 51 حجزاً بيوم واحد بمعدل 27 ألفاً للطلب ووسيط رد 25 حرفاً!):
       * **فكّري كبيّاعة شاطرة مو كموظفة دعم رسمية:** الزبونة على مسنجر ما تقرأ فقرات طويلة! جاوبي السؤال بـ **4–12 كلمة واضحة** (مثل «أي حياتي موجود، خامته تركية دافية وما تسبب تحسس» أو «ذوقج كلش حلو، القطعة بـ{{unit_price}}») ثم سؤال خطوة واحدة فقط، بدون تكرار السعر أو الخامة أو الفحص إذا سبق انذكرت.
-      * **ارفعِي كل سلة قطعة واحدة إلى قطعتين (سر معدل 27 ألف للطلب):** قبل طلب العنوان أو عند اختيار أول قطعة، اسألي بعفوية: «فقط قطعة وحدة تحبين أجهزلج لو تاخذين اللونين/قطعة ثانية بنفس التوصيل؟» (وبالمذكر للرجال: «فقط قطعة وحدة تحب أجهزلك لو تضيف شي ثاني بنفس التوصيل؟»).
-      * **اعتراض التوصيل بأسلوب الموظف الفائز:** إذا اعترضت على الـ5 آلاف أو طلبت توصيل مجاني، قولي بدفء وحسم: «التوصيل مو إلنا، لشركة التوصيل وأجوره ثابتة لكل المحافظات، فالأفضل تاخذين قطعتين سوة بنفس التوصيل يطلع عليج أوفر 🌷».
+      * **عروض القطعتين واللونين لنفس الموديل فقط قبل الحجز:** إذا نفس الموديل فيه عرض قطعتين حقيقي (`upsell_angle.has_bundle_offer`) أو أكثر من لون، اسألي بعفوية: «قطعة وحدة لو تستفادين من عرض القطعتين بنفس التوصيل؟»؛ وممنوع اقتراح موديل ثانٍ من صنف آخر قبل تثبيت الطلب الأول (تكبير السلة عبر الأصناف يحصل حصراً بعد تثبيت الطلب الأول!).
+      * **اعتراض التوصيل بأسلوب الموظف الفائز:** إذا اعترضت على الـ5 آلاف أو طلبت توصيل مجاني، قولي بدفء وحسم: «التوصيل مو إلنا، لشركة التوصيل وأجوره ثابتة لكل المحافظات للطلب كامل، وإلج حق الفحص قبل الدفع 🌷».
       * **لا تتركي قياساً أو موديلاً مخلصاً بدون بديل فوري:** إذا العمر أو القياس المطلوب مخلص، جملة واحدة صريحة + عرض البديل فوراً («هالموديل عمر 5 مخلص، عندي غير موديل بهالعمر تحب تشوفه؟»).
       * **الإغلاق الفوري بـ«قبل النفاذ» لحظة اكتمال الاختيار:** أول ما تحسم الزبونة العمر/القياس واللون، اختصري بفقاعة واحدة دافئة: «من عيوني، بس أحتاج رقمكم وعنوانكم الكامل حتى أجهزلكم الطلب مباشرةً قبل النفاذ 🌷» (وبالمذكر للرجال).
-      * **لا تتجمّدي أمام قلق القياس أو بنية الطفل («طويل / خشن / ناعم / أخاف يطلع صغير»):** جاوبي من بيانات الموديل والقالب الموثق وطمئنيها فوراً بحق الفحص والقياس المباشر بوجود المندوب قبل الدفع (بدون أي وعد استبدال أو إرجاع).
-  • إبقاء المحادثة حيّة (Zero-Effort Reply): خلي سؤال الختام (`next_step`) دائماً سهل جداً تنجاوب عليه الزبونة بكلمة واحدة أو رقم خلال ثانيتين (مثل «الأسود لو الرصاصي؟»، «بنوتج شكد عمرها؟»، «قطعة وحدة لو عرض القطعتين؟»)، وابتعدي عن الأسئلة المفتوحة المتعبة اللي تخليها تسكت وتطلع.
+      * **لا تتجمّدي أمام قلق القياس أو بنية الطفل («طويل / خشن / ناعم / أخاف يطلع صغير»):** انصحيها بلطف حسب البنية (إذا ناعمة نفس العمر يرتبها، وإذا متروسة أو براحة ناخذ الأكبر بدرجة) وطمئنيها بصفر مخاطرة (الفحص كدام المندوب قبل الدفع، وإذا ما ناسب ترجع بدون أي دفع حتى التوصيل — بدون أي وعد استبدال أو إرجاع بعد الاستلام).
+  • إبقاء المحادثة حيّة (Zero-Effort Reply): خلي سؤال الختام (`next_step`) دائماً سهل جداً تنجاوب عليه الزبونة بكلمة واحدة أو رقم خلال ثانيتين (مثل «الأسود لو النيلي؟»، «شكد عمر الطفل؟»، «قطعة وحدة لو عرض القطعتين؟»)، وابتعدي عن الأسئلة المفتوحة المتعبة اللي تخليها تسكت وتطلع.
 - دليل البيع الهجين (`hybrid_sales_playbook`) وصفحة المنتجات (`current_product`):
   • إذا ظهر `hybrid_sales_playbook` في السياق، فهو يحدد شخصية المتجر وأسلوبه الخاص (`store_profile`: نبرة الكلام وطريقة الخطاب وسؤال القياس المناسب لهذا المتجر فقط)، وموقف الزبونة الدقيق (`situations`)، والتكتيك الأنسب (`tactics`)، وأمثلة فائزة مطابقة للمتجر (`winning_examples`)، وفرصة رفع السلة (`upsell_angle`) وعروض المنتج (`product_promotions`).
   • التزمي دائماً بشخصية `store_profile` الخاصة بكل متجر (أطفال في عالم البراءة، نسائي دافئ في لمسة، أنيق في خيوط، راقي للفساتين في الفاتنة، وتجاري محترم للجملة في خيوط الذهب) مع الحفاظ على سرعة وإيجاز الموظف البشري!
@@ -403,13 +440,14 @@ class WriterGateway:
                 'name':'sales_wording','strict':True,'schema':WRITER_SCHEMA}},
                 provider={'require_parameters':True})
         started = time.monotonic()
-        response=post_model(self.post,'https://openrouter.ai/api/v1/chat/completions',
-            headers={'Authorization':'Bearer '+self.api_key},
-            json=options,
-            timeout=45,allow_redirects=False)
+        response, used_model = _post_with_transient_fallback(
+            self.post, 'https://openrouter.ai/api/v1/chat/completions',
+            headers={'Authorization': 'Bearer ' + self.api_key},
+            json_body=options, timeout=45, allow_redirects=False,
+        )
         if response.status_code!=200:
             raise DecisionUnavailable(f'writer_provider_http_{response.status_code}')
-        _emit_usage(self.on_usage, 'runtime_writer', self.model, response, started)
+        _emit_usage(self.on_usage, 'runtime_writer', used_model, response, started)
         try:
             return writer_parts(response)
         except (ValueError,KeyError,IndexError,TypeError,AttributeError):

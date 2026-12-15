@@ -154,6 +154,14 @@ def constraint(text):
     # Politeness, fit questions and inspection questions do not suspend consent.
     if re.search(r'(?:اذا|لو)\s*(?:امكن|ممكن)|اذا\s+(?:انطي|وزن)|(?:اذا|لو)\s+(?:ما\s*)?(?:رهم|طلع|عجب)',value):
         return None
+    # Pure hypothetical ETA questions ("اذا اطلبه اليوم يوصل باجر؟") without a hard ultimatum or booking command
+    # should be answered honestly with the 24h-2d window instead of pausing the whole conversation!
+    is_hypothetical_eta_q = bool(
+        re.search(r'(?:اذا|لو)\s+(?:اطلب\w*|اوص[يى]\w*|طلبت\w*|وصيت\w*|احجز\w*).{0,30}(?:يوصل\w*|توصل\w*)', value)
+        and not re.search(r'ضروري|لازم|بشرط|ما\s*اريد|ماريد|الغ[يى]|حجز(?:يلي|لي|ي)|ثبت(?:يلي|لي|ي)|الصبح|قبل\s+الظهر', value)
+    )
+    if is_hypothetical_eta_q:
+        return None
     if re.search(r'(?:اريد[هة]|لازم|بشرط|ضروري|اذا|لو).{0,30}(?:باجر|باچر|غدا|الصبح|الخميس|الجمعه|السبت)',value):
         return dict(kind='delivery_deadline',text=text,status='pending')
     if re.search(r'(?:لازم|بشرط|ضروري|اذا|لو)\s+.{0,24}(?:يوصل\w*|توصل\w*|التوصيل)\s+اليوم(?!\w)', value):
@@ -259,7 +267,10 @@ def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, con
     if pending:
         pending['event_id']=event_id
         state['conditions']=[c for c in state['conditions'] if c['kind']!=pending['kind']]+[pending]
-    if re.search(r'مو\s*شرط|ما\s*يحتاج|عادي\s+اي\s+وقت',value):
+    if re.search(r'مو\s*شرط|ما\s*يحتاج|عادي\s+اي\s+وقت|ما\s*يخالف|ميخالف|عادي\s+(?:ثبت|احجز)',value):
+        state['conditions']=[c for c in state['conditions'] if c['kind']!='delivery_deadline']
+    elif (any(c.get('kind')=='delivery_deadline' for c in state['conditions'])
+          and not pending and (explicit_purchase(text) or re.search(r'اريد\s+احجز|اشلون\s+احجز|شلون\s+احجز', value))):
         state['conditions']=[c for c in state['conditions'] if c['kind']!='delivery_deadline']
     contacts=state.get('contact_events',{})
     contextual=state.get('checkout_prompt') and bool(state['cart']) and any(
@@ -288,7 +299,27 @@ def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, con
         and not price_enquiry
         and not purchase_declined(value)
     )
+    # Also commit when phone+address+province were already sent earlier in this purchase
+    # and the customer now answers the final missing cart choice (e.g. color "اسود") or confirms ("تمام").
+    asked_final_choice = bool(
+        str(reply.get('question_field') or '').startswith(('cart.', 'product.'))
+        or reply.get('question_field') in {'purchase_intent', 'price.accept'}
+        or state.get('checkout_prompt')
+    )
+    completed_after_contacts = bool(
+        state['cart']
+        and not state.get('order_id')
+        and complete_choice(state)
+        and all(state['contact'].get(f) for f in ('phone', 'address', 'province'))
+        and contacts.get('phone') and contacts.get('address')
+        and asked_final_choice
+        and (selection or is_confirmation(text) or plan.get('intent') == 'buy')
+        and not pending
+        and not price_enquiry
+        and not purchase_declined(value)
+        and not re.search(r'متوفر|موجود|اكو|قماش|خام[هة]|صور|الوان|طول', value)
+    )
     if (confirmed_color_correction or purchase_selected(text) or contextual or declared
-            or confirmed_purchase or answered_with_details or full_details_booking):
+            or confirmed_purchase or answered_with_details or full_details_booking or completed_after_contacts):
         state['purchase_event']=event_id
     return False

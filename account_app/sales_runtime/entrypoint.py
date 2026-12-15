@@ -4,6 +4,7 @@ Channel adapters determine actor/account/store from trusted routing metadata,
 never from customer text. Existing webhook processing is not enabled by import.
 """
 import json
+import re
 
 from .cart import Catalog
 from .backup import BackupFailed, BackupSuperseded, failure_code
@@ -15,7 +16,7 @@ from .orders import Orders, migrate_tasks, CONFIRMATION
 from .runtime import Runtime
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
-from .. import variant_inventory
+from .. import checkout, variant_inventory
 
 
 class Entrypoint:
@@ -343,12 +344,15 @@ class Entrypoint:
                     (previous_image, event['id'], scope.key, f'clarify-image:{previous_image}')).fetchone()
                 multiple_imgs = isinstance(media_ref, list) and len(media_ref) > 1
                 matched_ids = list(dict.fromkeys(observed.get('product_ids') or []))
+                asked_stage = json.loads(asked[0]).get('question_stage') if asked else None
                 if asked and not matched_ids:
+                    if asked_stage == 'product-detail':
+                        return self.clarify_image(scope, event['id'], stage='photo-link', unreadable=True)
                     return self.handoff_service(scope, event['id'], 'product_image_unresolved')
                 if media_kind in {'file', 'video'}:
                     return self.clarify_image(scope, event['id'], stage='photo-link', unreadable=True)
                 if media_kind == 'image' and not multiple_imgs and observed.get('status') == 'unknown':
-                    return self.handoff_service(scope, event['id'], 'product_image_unresolved')
+                    return self.clarify_image(scope, event['id'], stage='product-detail', unreadable=False)
                 return self.clarify_image(
                     scope, event['id'], multiple=multiple_imgs or len(matched_ids) >= 2,
                     matched_product_ids=matched_ids or None,
@@ -357,8 +361,18 @@ class Entrypoint:
 
     def finish_turn(self, scope, event_id):
         outcome = self.runtime.turn(scope, event_id)
-        if any(c.get('kind')=='delivery_deadline' for c in self.store.snapshot(scope)['data']['conditions']):
-            return self.handoff_service(scope,event_id,'delivery_deadline')
+        deadlines = [c for c in self.store.snapshot(scope)['data']['conditions'] if c.get('kind') == 'delivery_deadline']
+        if deadlines:
+            hard_deadline = (
+                self.responses is None
+                or any(re.search(r'ضروري|لازم|بشرط|الصبح|قبل\s+الظهر|بعد\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d|قبل\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d',
+                                 checkout.normalized(c.get('text') or '')) for c in deadlines)
+            )
+            if hard_deadline:
+                return self.handoff_service(scope, event_id, 'delivery_deadline')
+            # Soft occasion/tomorrow request (e.g. "عندي مناسبة وأريده باجر"): reply honestly with the 24h-2d window
+            # while keeping the condition active so auto-booking stays blocked until customer confirms!
+            outcome = dict(outcome, soft_delivery_deadline=True)
         if self.responses:
             reply=self.responses.prepare(scope,event_id,outcome)
             if reply['action']=='missing_fact':
@@ -366,7 +380,6 @@ class Entrypoint:
             if reply['action'] == 'photo_review':
                 return self.handoff_service(scope, event_id, 'product_image_unresolved')
             if reply['action'] == 'skipped' and outcome.get('photo_pending'):
-                from .. import checkout
                 from .contact import contact_only
                 text = self.store.evidence(scope, event_id)['payload'].get('text', '')
                 if text.strip() and not checkout.is_confirmation(text) and not contact_only(text):

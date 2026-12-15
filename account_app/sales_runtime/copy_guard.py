@@ -39,10 +39,10 @@ def validate_fulfillment(parts, proof):
         raise ValueError('reply.parts: expected valid text/image parts')
     text = normalized('\n'.join(part.get('text', '') for part in parts if part.get('type') == 'text'))
     if not proof.get('order_saved') and re.search(
-            r'(?<!\w)تم\s+(?:تثبيت|تسجيل|تاكيد|حجز)\s+(?:الطلب|الحجز|قطعتين|قطع|معلومات|بيانات)|'
-            r'(?<!\w)(?:اتثبت|تثبت|انحجز)\s+(?:ال)?(?:حجز|طلب|قطعتين|قطع)|'
+            r'(?<!\w)تم\s+(?:تثبيت|تسجيل|تاكيد|حجز)\s+(?:ال)?(?:طلب(?:ج|چ|ك|كم)?|حجز(?:ج|چ|ك|كم)?|قطعتين|قطع|معلومات|بيانات)|'
+            r'(?<!\w)(?:اتثبت|تثبت|انحجز)\s+(?:ال)?(?:حجز(?:ج|چ|ك|كم)?|طلب(?:ج|چ|ك|كم)?|قطعتين|قطع)|'
             r'(?:طلب[جچك]|حجز[جچك]|الطلب|الحجز)\s+(?:مثبت|محجوز|مسجل|تثبت)|'
-            r'ثبتت\s+(?:الطلب|الحجز|معلومات[جچك]|بيانات[جچك]|يم[يى]|القياسات|الالوان|العنوان|(?:ال)?(?:اسود|نيلي|وردي|احمر|بني|بيج|رصاصي|ابيض|جوزي|اخضر|ماروني|قياس|عمر))|'
+            r'ثبتت\s+(?:الطلب|الحجز|طلب[جچك]|حجز[جچك]|معلومات[جچك]|بيانات[جچك]|يم[يى]|القياسات|الالوان|العنوان|(?:ال)?(?:اسود|نيلي|وردي|احمر|بني|بيج|رصاصي|ابيض|جوزي|اخضر|ماروني|قياس|عمر))|'
             r'(?:تثبت|انحجز)\s+(?:القياس|العمر|اللون|عند[جچك]|يم[جچك]|ا?ل[جچ]|لك)(?!\w)|'
             r'مثبت[هة]?\s+يم[يى]|'
             r'(?:باشرنا|جاري)\s+(?:بتجهيز|تجهيز|بشحن|شحن)\s+(?:طلب[جچك]|الطلب)?|'
@@ -50,7 +50,7 @@ def validate_fulfillment(parts, proof):
             r'(?:ضفت|اضفت)(?:ل[جچك]|لك)?\s+[^.؟!\n]{0,35}(?:ويا|مع|على)\s+(?:ال)?(?:طلب[جچك]?|حجز[جچك]?)|'
             r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ا?ل[جچ]|لك|لكم|عند[جچك]|يم[جچك])(?!\w)|'
             r'(?:راح|هسه)\s+(?:نجهز|نرتب|نشحن)\w*\s+(?:ال?ج|لچ|لك)(?!\w)|'
-            r'اعتمدت(?:لج|لچ|لك)?\s+(?:الطلب|الحجز)|'
+            r'اعتمدت(?:لج|لچ|لك)?\s+(?:ال)?(?:طلب(?:ج|چ|ك)?|حجز(?:ج|چ|ك)?)|'
             r'اعتمدت\s+[^.؟!\n]{0,35}لتثبيت\s+(?:ال)?(?:حجز|طلب)|'
             r'(?:يوصلج|يوصلچ|يوصلك)\s+نفس\s+الموديل', text):
         raise ValueError('reply.booking: saving a selection is not a committed order')
@@ -66,7 +66,7 @@ def validate_fulfillment(parts, proof):
             r'(?:يوصل[جچك]|توصل[جچك]|راح\s+يجي[جچك])\s+(?:ال)?'
             r'(?:كيلوت|قميص|سوت|تراك|فستان|تنور[هة]|قطع[هة]|طلبج|طلبك|نفس\s+(?:ال)?موديل)|'
             r'راح\s+نجهز[ها]?\s+(?:الج|الك|لج|لك|الچ)|'
-            r'(?:تتهنين\s+بي[ها]?|تلبسين[ها]?\s+بالف\s+عافي[هة]|ملبوس\s+(?:العافي[هة]|الهنا))', text):
+            r'(?:تتهنين\s+بي[ها]?|تلبس(?:ين|يه|يها|يهم|يهن|ه|ها|هم|هن)?\s+ب?الف\s+عافي[هة]|ملبوس\s+(?:العافي[هة]|الهنا))', text):
         raise ValueError('reply.action: shipment of a selected item requires a saved order')
     window = normalized(proof.get('delivery_time'))
     if re.search(r'24\s*ساع[هة].{0,25}يومين', window) and re.search(
@@ -91,6 +91,9 @@ def validate_copy(parts,question,action_results=None):
         if part['type']=='text':
             if not isinstance(part.get('text'),str) or not part['text'].strip():
                 raise ValueError('reply.text: expected nonempty text')
+            stripped_part = part['text'].strip()
+            if re.search(r'(?:[،,]\s*|\s+(?:بس|حتى|عشان|على|من|في|إلى|الى|و)\s+)[\u0621-\u064a]$|(?:[،,]\s*|\s+)(?:بس|حتى)$', stripped_part):
+                raise ValueError('reply.text: truncated incomplete sentence detected')
             texts.append(part['text'])
     text=normalized('\n'.join(texts))
     validate_fulfillment(parts, proof)
@@ -121,7 +124,7 @@ def validate_copy(parts,question,action_results=None):
             permitted=question==field or question=='contact.details' or field=='contact.address' and question=='contact.province'
             if not permitted:
                 raise ValueError('reply.question: do not request '+field+'; allowed field is '+str(question))
-    booking=(r'تم\s+(?:تثبيت|تسجيل|تاكيد)\s+(?:الطلب|الحجز)|ثبتنالج\s+(?:الطلب|الحجز)|'
+    booking=(r'تم\s+(?:تثبيت|تسجيل|تاكيد)\s+(?:ال)?(?:طلب(?:ج|چ|ك|كم)?|حجز(?:ج|چ|ك|كم)?)|ثبتنالج\s+(?:الطلب|الحجز)|'
              r'(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هم|هن)?\s*(?:ا?ل[جچ]|لك|لكم|عند[جچك]|يم[جچك])|'
              r'طلب(?:ج|ك|كم)\s+(?:مثبت|محجوز|تثبت)|'
              r'(?:تثبت|انحجز)\s+(?:طلبج|طلبك|الطلب|الحجز|عند[جچك]|يم[جچك]|ا?ل[جچ]|لك)|'
@@ -188,7 +191,11 @@ def validate_copy(parts,question,action_results=None):
             not has_forbidden_exchange
             and re.search(r'فحص|تفحص|افحص', text)
             and re.search(r'قبل\s*(?:ال)?دفع|قبل\s*(?:ما|لا)\s*تدفع|بحضور\s*(?:ال)?مندوب|كدام\s*(?:ال)?مندوب|قدام\s*(?:ال)?مندوب', text)
-            and re.search(r'(?:لم\s*يطابق|لم\s*تطابق|ما\s*(?:طابق|يطابق|تطابق|رهم|ناسب))\s*.{0,24}(?:يرجع|ترجع)\s+(?:مع|ويا)\s+(?:ال)?مندوب\s+بدون\s*دفع', text)
+            and re.search(
+                r'(?:لم\s*يطابق|لم\s*تطابق|ما\s*(?:طابق\w*|يطابق\w*|تطابق\w*|رهم\w*|ناسب\w*|عجب\w*)|ما\s*عجب\w*|ميعجب\w*|متعجب\w*)'
+                r'\s*.{0,42}(?:يرجع|ترجع)\s+(?:مع|ويا|وياه|ويه)\s+(?:ال)?مندوب\s*(?:مباشر[ةه]?\s*)?(?:بدون|بلا)\s*(?:ما\s*تدفع\w*|دفع)',
+                text,
+            )
         )
         if not official_door_inspection:
             raise ValueError('reply.exchange_return: never promise exchange or return; route to human review')

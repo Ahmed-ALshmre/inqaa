@@ -143,34 +143,33 @@ SITUATION_PLAYBOOK = {
     },
     'objection_inspection_risk': {
         'tactic': (
-            'تكتيك كسر الخوف المعتمد من المالك (حق الفحص الرسمي): طمّنيها فوراً بالصيغة الرسمية المعتمدة: '
-            '«تفحصين القطعة بحضور المندوب قبل الدفع، وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع»، '
-            'وممنوع منعاً باتاً أي وعد بالاستبدال أو الإرجاع بعد الاستلام.'
+            'تكتيك كسر الخوف المعتمد من المالك (القرار الرسمي أ — صفر مخاطرة عند الباب): طمّنيها فوراً بوضوح وحسم: '
+            '«حياتي شرط عالفحص كدام المندوب قبل الدفع؛ إذا ما عجبتج القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل 🌸»، '
+            'وممنوع منعاً باتاً أي وعد بالاستبدال أو الإرجاع بعد الاستلام والدفع.'
         ),
         'example': (
-            'حبيبتي حتى يطمن قلبج، إلج الفحص المباشر بحضور المندوب قبل الدفع، '
-            'وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع 🌸'
+            'حبيبتي شرط الفحص المباشر كدام المندوب قبل الدفع؛ وإذا ما عجبتج أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى التوصيل 🌸'
         ),
     },
     'objection_delivery_fee': {
         'tactic': (
             'تكتيك موظف عالم البراءة (أغلق 51 طلباً اليوم): وضحي بلطف وحسم أن «التوصيل مو إلنا، '
-            'لشركة التوصيل وأجوره محددة وثابتة لكل المحافظات»، وذوّبي الكلفة فوراً باقتراح قطعتين أو أكثر '
-            'سوة بنفس أجور التوصيل حتى يطلع عليها أوفر.'
+            'لشركة التوصيل وأجوره محددة وثابتة لكل المحافظات للطلب كامل مهما كان عدد القطع»، '
+            'وطمئنيها بالفحص المباشر قبل الدفع، ثم انتقلي مباشرة لخطوة الاختيار أو التثبيت بدون تردد.'
         ),
         'example': (
-            'حياتي التوصيل مو إلنا، لشركة التوصيل وأجوره ثابتة لكل المحافظات، '
-            'فالأفضل تاخذين قطعتين سوة بنفس التوصيل يطلع عليج أوفر هواية 🌷'
+            'حياتي التوصيل مو إلنا، لشركة التوصيل وأجوره ثابتة لكل المحافظات للطلب كامل، وإلج حق الفحص كدام المندوب قبل الدفع 🌷'
         ),
     },
     'objection_bargaining': {
         'tactic': (
-            'عند المساومة على السعر: كوني لطيفة وحاسمة باختصار (الأسعار ثابتة/بالمعرض)، '
-            'ولا تخترعين خصم شخصي؛ وجّهيها لعرض القطعتين أو بديل أوفر إن وجد.'
+            'تكتيك المفاوضة المعتمد من المالك (القرار أ): المفاوض مشتري جاهز يريد شعوراً بالقيمة! '
+            'تقبّلي كلامه بلطف وذكّريه إن السعر ثابت ونازل لآخر حد على هالخامة، وأجور التوصيل ثابتة لكل الطلب '
+            '(وبعد تثبيت الطلب الأول تكدرين تستفادين من عروض التصفية بخصم إضافي على نفس التوصيل إن وجدت) — '
+            'ولا تخترعين خصم شخصي على القطعة الفردية؛ اختمي بسؤال خطوة سهلة يقوده للتثبيت فوراً.'
         ),
         'example': (
-            'حياتي الأسعار ثابتة لأن القطع بسعر العرض، وإذا تاخذين قطعتين يطلع عليج أوفر '
-            'وبنفس التوصيل 🌷'
+            'فدوة لعينج السعر ثابت ونازل لآخر حد على هالخامة، والتوصيل ثابت لكل الطلب ويا حق الفحص قبل الدفع 🌷'
         ),
     },
     'objection_postpone': {
@@ -224,14 +223,38 @@ SITUATION_PLAYBOOK = {
     },
     'size_fit_reassurance': {
         'tactic': (
-            'عند القلق من القياس أو القصة ("بنتي ناعمة / ابني متروس / طويل / خشن"): لا تضمنين ملاءمة القياس بكلمات مثل '
-            '«يجي مضبوط»؛ طمأنيها بنطاق قياسات الموديل وبالصيغة الرسمية لحق الفحص: '
-            '«تفحصين القطعة بحضور المندوب قبل الدفع، وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع» '
-            '(وممنوع أي وعد استبدال أو إرجاع بعد الاستلام).'
+            'تكتيك قلق القياس وبنية الطفل («بنتي ناعمة / ضعيفة / ابني متروس / طويل / أخاف يطلع صغير»): '
+            'كوني مستشارة أم عراقية ذكية! لا تضمنين بكلمة «يجي مضبوط» ولا تردين برد آلي بارد؛ '
+            'انصحيها عملياً حسب البنية (إذا ناعمة/ضعيفة نفس العمر يرتّبها، وإذا متروسة أو تحبين براحة للسنة الجاية ناخذ عمر أكبر درجة)، '
+            'وطمّنيها بصفر مخاطرة (الفحص كدام المندوب قبل الدفع، وإذا ما ناسب القياس يرجع بدون ما تدفعين ولا دينار حتى التوصيل) '
+            'وممنوع أي وعد استبدال/إرجاع بعد الاستلام.'
         ),
         'example': (
-            'لا تشيلين هم عيوني، إلج الفحص المباشر بحضور المندوب قبل الدفع، '
-            'وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع 🌸'
+            'لا تشيلين هم عيوني، إذا ناعمة نفس العمر يرتبها وإذا تحبين براحة ناخذ الأكبر بدرجة؛ '
+            'وإلج الفحص المباشر كدام المندوب قبل الدفع وإذا ما ناسب يرجع بدون دفع حتى التوصيل 🌸'
+        ),
+    },
+    'ad_click_value_hook': {
+        'tactic': (
+            'افتتاحية إعلان فيسبوك الذهبية (لأزرار «كيفية الدفع / مدة التوصيل / تكلفة التوصيل»): '
+            'ممنوع الاكتفاء بجواب إداري جاف! جاوبي سؤاله أولاً بجملة قصيرة، اربطيها فوراً بسعر القطعة ({{unit_price}}) '
+            'وميزة حقيقية من الخامة/الدفء + طمأنة الفحص قبل الدفع بدون أي مخاطرة، ثم اختمي بسؤال واحد سهل ومحايد '
+            '(شكد عمر الطفل حياتي؟ / شنو قياسج؟) وممنوع تماماً كليشيه «وعليه عرض خاص والكمية محدودة».'
+        ),
+        'example': (
+            'هلا بيج عيوني 🌷 الدفع عند الاستلام بعد ما تفحصين القطعة كدام المندوب (وإذا ما عجبتج ترجع بدون أي دفع)، '
+            'وسعر القطعة {{unit_price}}.'
+        ),
+    },
+    'soft_delivery_deadline': {
+        'tactic': (
+            'الزبون عنده مناسبة ويسأل عن الوصول باجر: كوني صادقة ودافئة ومطمئنة! '
+            'وضّحي أن التوصيل الرسمي خلال 24 ساعة إلى يومين (ما نكدر نضمن وصول باجر بالضبط)، '
+            'بس إذا نثبته هسه يطلع بأقرب وجبة شحن — واسأليه بلطف إذا يناسبه هالوقت حتى نثبته إله.'
+        ),
+        'example': (
+            'حياتي التوصيل الرسمي خلال 24 ساعة ليومين وما نكدر نضمن وصول باجر بالضبط، '
+            'بس إذا نثبته هسه يطلع بأقرب وجبة؛ إذا يناسبج هالوقت نثبته إلج؟ 🌷'
         ),
     },
     'single_color_joker_reframe': {
@@ -246,11 +269,11 @@ SITUATION_PLAYBOOK = {
     'photo_match_trust': {
         'tactic': (
             'تكتيك كسر الشك («نفس الصورة؟ / حقيقية لو ذكاء؟»): لا تدّعين أن الصورة من تصويرنا إذا غير موثق ولا توعدين باستبدال أو إرجاع بعد الاستلام؛ '
-            'اكسرِي الشك فوراً بحق الفحص الرسمي: «تفحصين القطعة بحضور المندوب قبل الدفع، وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع».'
+            'اكسرِي الشك فوراً بقاعدة المالك المعتمدة: «شرط عالفحص كدام المندوب قبل الدفع، وإذا ما عجبتج أو ما طابقت ترجع بدون ما تدفعين ولا دينار حتى التوصيل».'
         ),
         'example': (
-            'حتى يطمن قلبج عيوني، إلج الفحص المباشر بحضور المندوب قبل الدفع، '
-            'وإذا لم تطابق الطلب ترجع مع المندوب بدون دفع 🌸'
+            'حتى يطمن قلبج عيوني، شرط الفحص المباشر كدام المندوب قبل الدفع، '
+            'وإذا ما عجبتج أو ما طابقت ترجع بدون ما تدفعين ولا دينار حتى التوصيل 🌸'
         ),
     },
     'multi_child_family_bundle': {
@@ -365,18 +388,30 @@ def is_total_with_delivery_question(text: str) -> bool:
     return bool(TOTAL_WITH_DELIVERY_RE.search(checkout.normalized(text or '')))
 
 
+_GENERIC_OFFER_CLICHE_RE = re.compile(
+    r'^(?:عرض\s+خاص(?:\s+و?)?\s*(?:ال)?كمي[هة]\s+محدود[هة]|عرض\s+خاص|(?:ال)?كمي[هة]\s+محدود[هة])$'
+)
+
+
 def extract_product_promotions(product):
     """Read verified clearance, discount, offer, free-delivery, and cue signals from a product card."""
     if not product or product_albums.stock_state(product) != 'available':
         return None
     offer_raw = customer_copy.fact(product.get('offer')).strip()
-    if re.search(r'لا يوجد|ماكو|ما اكو|بدون عرض|منتهي|انتهى|ملغي', checkout.normalized(offer_raw)):
+    clean_offer = checkout.normalized(offer_raw)
+    if re.search(r'لا يوجد|ماكو|ما اكو|بدون عرض|منتهي|انتهى|ملغي', clean_offer):
         offer_raw = ''
+        clean_offer = ''
+    # Suppress repetitive generic boilerplate ("عرض خاص الكمية محدودة") that makes the bot sound robotic on Turn 1.
+    is_generic_cliche = bool(clean_offer and _GENERIC_OFFER_CLICHE_RE.fullmatch(clean_offer))
+    if is_generic_cliche:
+        offer_raw = ''
+        clean_offer = ''
     is_warehouse = bool((product.get('_warehouse_live') or {}).get('enabled'))
     is_clearance = bool(
         product.get('clearance') is True
         or is_warehouse
-        or re.search(r'تصفي[هة]', checkout.normalized(offer_raw))
+        or re.search(r'تصفي[هة]', clean_offer)
     )
     has_discount = False
     discount_iqd = 0
@@ -387,7 +422,7 @@ def extract_product_promotions(product):
         has_discount = bool(discount_iqd > 0 or eff_price < base_price)
     except (TypeError, ValueError):
         pass
-    if not has_discount and re.search(r'تخفيض|خصم|بدل\s+\d+', checkout.normalized(offer_raw)):
+    if not has_discount and re.search(r'تخفيض|خصم|بدل\s+\d+|قطعتين\s+ب', clean_offer):
         has_discount = True
     free_at = None
     try:
@@ -400,7 +435,7 @@ def extract_product_promotions(product):
         is_clearance
         or 'limited_stock' in cues
         or (qty_raw.isdecimal() and 1 <= int(qty_raw) <= 5)
-        or re.search(r'اخر\s*(?:ال)?(?:قطع|كمي[هة])|كمي[هة]\s*(?:قليل[هة]|محدود[هة])', checkout.normalized(offer_raw))
+        or (clean_offer and re.search(r'اخر\s*(?:ال)?(?:قطع|كمي[هة])|كمي[هة]\s*قليل[هة]', clean_offer))
     )
     if not (is_clearance or has_discount or offer_raw or free_at or cues or low_stock):
         return None
@@ -458,10 +493,24 @@ def detect_situations(
     photo_clarification=None,
     market=None,
     recent_messages=None,
+    soft_delivery_deadline=False,
 ):
     """Deterministically detect active sales situations for the current turn."""
     clean = checkout.normalized(customer_message or '')
     situations = []
+
+    if soft_delivery_deadline:
+        situations.append('soft_delivery_deadline')
+
+    if (
+        not (state or {}).get('order_id')
+        and not (state or {}).get('cart')
+        and product
+        and catalog_stock == 'available'
+        and (amounts or {}).get('unit_price') is not None
+        and re.search(r'كيفي[هة]\s+الدفع|طرق\s+الدفع|المد[هة]\s+الزمني[هة]|تكلف[هة]\s+التوصيل|هل\s+هناك\s+اي\s+خصومات|هل\s+يمكنني\s+اجراء\s+عملي[هة]\s+شراء', clean)
+    ):
+        situations.append('ad_click_value_hook')
 
     if photo_clarification and (
         photo_clarification.get('multiple')
@@ -846,6 +895,7 @@ def build_playbook(
     feedback=None,
     inventory_feedback=None,
     suppress_cross_sell=False,
+    soft_delivery_deadline=False,
 ):
     """Build the compact situation-aware Hybrid Sales Playbook for writer context."""
     profile = store_profile(store_id)
@@ -860,6 +910,7 @@ def build_playbook(
         photo_clarification=photo_clarification,
         market=market,
         recent_messages=recent_messages,
+        soft_delivery_deadline=soft_delivery_deadline,
     )
     smart_alts = find_smart_alternatives(
         catalog, product, customer_message, state=state, feedback=feedback, inventory_feedback=inventory_feedback,

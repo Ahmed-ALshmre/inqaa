@@ -62,9 +62,10 @@ def checkout_followup(line, *, quoted_total=None):
     return bool(re.fullmatch(
         r'(?:(?:دزيت|ارسلت|بعثت)\s+(?:(?:ال)?رقم\s+و\s*(?:ال)?عنوان|(?:ال)?بيانات)'
         r'|' + TOTAL_QUESTION +
-        r'|(?:و\s*)?(?:باجر|باچر|اليوم|غدا|شوكت|اشوكت|متى|كم\s+يوم|شكد\s+يوم)\s+'
-        r'(?:يوصل(?:ني|نا)?|توصل|تجي|يجي)(?:\s+(?:الطلب|المندوب))?'
-        r'|(?:يوصل|توصل)\s+(?:باجر|باچر|اليوم|غدا))', clean))
+        r'|(?:و\s*)?(?:باجر|باچر|اليوم|غدا|شوكت|اشوكت|يمت[هةى]|امتى|متى|اي\s+يوم|كم\s+يوم|شكد\s+يوم)\s+'
+        r'(?:يوصل(?:ني|نا|ن)?|توصل(?:ني|نا)?|تجي|يجي)(?:\s+(?:الطلب|المندوب))?'
+        r'|(?:يوصل(?:ن)?|توصل)\s+(?:باجر|باچر|اليوم|غدا))'
+        r'(?:\s+(?:بلا|بدون)\s+زحم[هة]|\s+(?:عفي[هة]|عيون[يى]|حبيبت[يى]|خوي[هة]|اخي))?', clean))
 
 
 def _zone_unit(line, address):
@@ -86,7 +87,7 @@ def shipping_selection(line):
 
 def delivery_line(line):
     """A trailing delivery-time question is independent of the address."""
-    parts = re.split(r'\s+(?=(?:و?كم\s+يوم|و?شكد\s+يوم|و?شوكت|و?يمتى|و?متى)\s+)', line, maxsplit=1)
+    parts = re.split(r'\s+(?=(?:و?كم\s+يوم|و?شكد\s+يوم|و?شوكت|و?اشوكت|و?يمت[هةى]|و?امتى|و?متى)\s+)', line, maxsplit=1)
     return parts[0] if len(parts) == 2 and checkout_followup(parts[1]) else line
 
 
