@@ -6463,12 +6463,18 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
             cand_colors = product_variants.colors((matched_cand or {}).get('colors'))
             if obs_color and cand_colors and obs_color not in cand_colors:
                 color_clash_escalation = True
-        if (not _escalated and not final.get('service_error')
-                and (not final.get('product_found') or color_clash_escalation)
+        if (not _escalated
+                and (
+                    (not final.get('service_error') and (not final.get('product_found') or color_clash_escalation))
+                    or final.get('error_code') == 'invalid_vision_response'
+                )
                 and 'lite' in str(payload.get('model') or '').lower()):
             strong_model = get_ai_model(None, "main_model", MAIN_MODEL)
             if strong_model and 'lite' not in str(strong_model).lower() and strong_model != payload.get('model'):
-                reason_tag = f"color clash ({final.get('product_id')}/{final.get('observed_color')})" if color_clash_escalation else "returned NONE"
+                reason_tag = (
+                    'invalid_vision_response' if final.get('error_code') == 'invalid_vision_response'
+                    else (f"color clash ({final.get('product_id')}/{final.get('observed_color')})" if color_clash_escalation else "returned NONE")
+                )
                 print(f"[VisionCascade] {payload.get('model')} {reason_tag}; escalating once to {strong_model}", flush=True)
                 return confirm_with_vision(
                     customer_image_url,
@@ -6481,6 +6487,8 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         # Pairwise structural verification: when cheap flash-lite returns a match (and did not
         # already escalate via color clash), run a tiny 1-vs-1 structural diff on main_model
         # to catch old/deleted-model false matches (e.g. smooth-waist deleted culotte vs P012 bow culotte).
+        # If pairwise rejects a wrong guess (e.g. P029 instead of P034), escalate ONCE to strong_model
+        # over the remaining candidates so a real catalog item is still found instead of going unresolved!
         if (not _escalated and final.get('product_found') and final.get('product_id')
                 and 'lite' in str(payload.get('model') or '').lower()):
             strong_model = get_ai_model(None, "main_model", MAIN_MODEL)
@@ -6494,6 +6502,22 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     related_customer_images=related_customer_images,
                 )
                 if not verified_ok:
+                    matched_fam = catalog_profile.effective_family(matched_cand)
+                    remaining_same_fam = [
+                        c for c in ordered_candidates
+                        if c.get('product_id') != final.get('product_id')
+                        and matched_fam and catalog_profile.effective_family(c) == matched_fam
+                    ]
+                    if remaining_same_fam:
+                        print(f"[VisionCascade] Pairwise rejected {final.get('product_id')}; escalating once to {strong_model} on {len(remaining_same_fam)} same-family candidates", flush=True)
+                        return confirm_with_vision(
+                            customer_image_url,
+                            remaining_same_fam,
+                            catalog_model=strong_model,
+                            related_customer_images=related_customer_images,
+                            _tiebreaker=False,
+                            _escalated=True,
+                        )
                     return {
                         "product_found": False,
                         "product_id": "",

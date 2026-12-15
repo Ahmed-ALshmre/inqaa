@@ -629,6 +629,7 @@ class Runtime:
             if pending and reference['status'] != 'known' and len(pair) != 2 and not album_ids and not decline:
                 return dict(action='continue', state_version=snap['version'], photo_pending=pending_id,
                             provisional_product=reference.get('product_id') if reference['status']=='provisional' else None,
+                            pending_matched_ids=list(dict.fromkeys(pending.get('product_ids') or [])),
                             latest_verified_image=reference.get('source') == 'latest_verified_image',
                             active_cart=bool(state['cart']))
             photo_choice = self.photo_choice(scope, event_id, text_now, media, reference, state, catalog)
@@ -681,6 +682,58 @@ class Runtime:
                         raise ServiceRequired('cart_catalog_changed') from None
                 else:
                     raise
+            # Post-booking cross-category upsell response (CONV #39 Dec 15):
+            # When the bot offered a cross-category add-on right after booking ("تحب نضيفه ويا طلبك؟")
+            # and the customer replies positively or gives age/size/color (e.g. "عمر 6" / "اي ضيفه"),
+            # handle it cleanly WITHOUT crashing CartService on booked_cart_requires_order_change_service!
+            if (state.get('order_id') and not media and text_now
+                    and str(state.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}
+                    and not explicit_cancellation(text_now)
+                    and not checkout.is_existing_order_followup(text_now)):
+                upsell_rows = self.store.db.execute(
+                    "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 6",
+                    (scope.key,),
+                ).fetchall()
+                active_upsell = None
+                for (raw_u,) in upsell_rows:
+                    try:
+                        pu = json.loads(raw_u)
+                    except Exception:
+                        continue
+                    u_meta = pu.get('post_booking_upsell')
+                    if isinstance(u_meta, dict) and u_meta.get('order_id') == state.get('order_id') and u_meta.get('product_id'):
+                        active_upsell = u_meta
+                        break
+                    if pu.get('post_booking_upsell_done_order_id') == state.get('order_id'):
+                        active_upsell = None
+                        break
+                if active_upsell and active_upsell['product_id'] in catalog.products:
+                    clean_u = checkout.normalized(text_now)
+                    declines_u = bool(re.search(
+                        r'^(?:لا|لا\s*شكراً?|لا\s*حبيبتي|لا\s*عيني|ما\s*اريد|ماريد|كافي|يكفي|بس\s*هذا|بس\s*الطلب)',
+                        clean_u,
+                    ))
+                    gives_choice_u = bool(
+                        product_variants.child_age(text_now) is not None
+                        or direct_color(text_now)
+                        or direct_clothing_size(text_now)
+                        or product_variants.weight_answer(text_now)
+                        or product_variants.requested(text_now)['colors']
+                        or product_variants.requested(text_now)['sizes']
+                        or checkout.is_confirmation(text_now)
+                        or re.search(r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|نعم|اي|اوكي?|تمام)', clean_u)
+                    )
+                    if declines_u or gives_choice_u:
+                        return dict(
+                            action='continue',
+                            state_version=snap['version'],
+                            post_booking_upsell_reply=dict(
+                                order_id=state['order_id'],
+                                product_id=active_upsell['product_id'],
+                                price_iqd=active_upsell.get('price_iqd'),
+                                declined=declines_u,
+                            ),
+                        )
             # Zero-risk post-booking pure courtesy/thanks fast-path (skips DecisionGateway -> 0 tokens!)
             if (state.get('order_id') and not media and text_now
                     and str(state.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}
@@ -823,15 +876,34 @@ class Runtime:
             context['learned_sales_tactics'] = sales_intelligence.learned_tactics(
                 self.store.db, scope.store, text_now, bool(market['matches']))
             text_turn = evidence['payload'].get('media_kind', 'text') == 'text'
-            last_staff = next((m.get('text', '') for m in reversed(context['recent_messages'][:-1])
-                               if m['actor'] in {'assistant', 'staff'}), '')
-            accepted_alternatives = bool(text_turn and checkout.is_confirmation(text_now) and re.search(
+            # Collect ALL consecutive trailing assistant/staff bubbles from the last bot turn
+            # (e.g. bubble 1 "عندي موديلات ثانية..." + bubble 2 "تحبين تشوفيهن عيوني؟").
+            trailing_staff_parts = []
+            for m in reversed(context['recent_messages'][:-1]):
+                if m['actor'] in {'assistant', 'staff'}:
+                    if m.get('text'):
+                        trailing_staff_parts.append(m['text'])
+                elif trailing_staff_parts:
+                    break
+            trailing_staff_parts.reverse()
+            last_staff = '\n'.join(trailing_staff_parts)
+            clean_confirm_now = checkout.normalized(text_now).strip(' .،!؟?')
+            iraqi_alt_yes = bool(
+                checkout.is_confirmation(text_now)
+                or re.fullmatch(
+                    r'(?:اي|ايه|أي|أيه|نعم|بلي|طيب|تمام|اوكي?|ماشي)'
+                    r'(?:\s+(?:كلبي|قلبي|گلبي|حبيبتي|حياتي|عيوني|عمري|عيني|اخي|اختي|والله|عادي|يلا|دز(?:ي|يلي)?|ارسل(?:ي|يلي)?|شوف(?:ي|يني|يلي)?|وريني)){0,3}',
+                    clean_confirm_now,
+                )
+            )
+            accepted_alternatives = bool(text_turn and iraqi_alt_yes and re.search(
                 r'(?:اقترح|أقترح|دز|ارسل|أرسل|اور[يی]|أور[يی]).{0,45}(?:موديل|بديل)|'
-                r'(?:موديل|موديلات).{0,18}(?:ثاني|بديل|مشابه)', last_staff))
+                r'(?:موديل|موديلات).{0,18}(?:ثاني|بديل|مشابه)|'
+                r'تحب(?:ين)?\s+تشوف(?:ين|يه|يها|يهم|يهن|ه|ها|هم|هن)', last_staff))
             all_models = bool(text_turn and re.search(r'(?<!\w)(?:كل|جميع)(?!\w).{0,20}(?:موديل|تناني|تنانير)', text_now))
             if accepted_alternatives or all_models:
                 return dict(action='continue', state_version=snap['version'], alternatives_requested=True,
-                            all_models_requested=True)
+                            all_models_requested=all_models)
             # Explicit category switch / multi-category photo browse (e.g. "اريد تراك مو كوت",
             # "روب اسود قديفه ممكن صوره اله", "سنه بناتي فستان أو بدله دز صور وسعر", "اريد السوت"):
             # route to matching products in the requested category instead of sending stale focus photos!
@@ -845,6 +917,16 @@ class Runtime:
                 explicit_negation = bool(re.search(r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+', clean_now))
                 if not explicit_negation and focus_cats & {'sets', 'tracksuits'}:
                     focus_cats |= {'sets', 'tracksuits'}
+                    # Asking about a component/lining/fabric of a 2-piece set (e.g. "هو الجاكيت كلة فرو واكدر اشوف البطانة مالتة"
+                    # on طقم جنز) is a question about the current set, NEVER a request to switch to coats/trousers!
+                    asking_set_component = bool(re.search(
+                        r'(?:(?:ال)?(?:جاكيت|بنطرون|بنطلون|بلوز|قميص).{0,28}(?:فرو|مبطن|بطان[هة]|قماش|خام[هة]|كل[هة]|مالت[هة]|بي[هة]|شلون|نوع))'
+                        r'|(?:(?:بطان[هة]|فرو|قماش|خام[هة]).{0,28}(?:الجاكيت|البنطرون|البلوز|مالت[هة]))'
+                        r'|(?:هو\s+الجاكيت|الجاكيت\s+مالت[هة])',
+                        clean_now,
+                    ))
+                    if asking_set_component:
+                        focus_cats |= {'outerwear', 'trousers', 'tops'}
                 disjoint_cats = [c for c in asked_cats if c not in focus_cats]
                 has_other_cat_match = bool(
                     disjoint_cats and any(
@@ -1134,6 +1216,25 @@ class Runtime:
                 sizes = product_variants.requested(text_now)['sizes']
                 if len(sizes) == 1:
                     explicit_size = sizes[0]
+            # Deterministic single child-age extraction for age-mode products (CONV #26 Kirkuk 1-msg booking):
+            # When the buyer gives a single clear age alongside purchase/contact (e.g. "دزلي نفس هاي عمرها 3 سنوات عنوان كركوك ... 077..."),
+            # ensure age_months is captured into the cart even if the decision model forgot to emit changes!
+            explicit_age_months = None
+            has_age_bounds = (
+                focus_product.get('size_system') != 'age'
+                or (focus_product.get('age_min_months') is not None and focus_product.get('age_max_months') is not None)
+            )
+            if (size_mode == 'age' and has_age_bounds and focus and same_product and not state.get('order_id')
+                    and not re.search(r'(?:من\s+\d+\s+(?:الى|إلى|لـ?|ل)\s*\d+|\d+\s*[-–]\s*\d+)', text_now)
+                    and len(re.findall(r'(?:عمر[هها]?\s*)?\d+\s*(?:سن[هة]|سنوات|سنين|شهر|اشهر|أشهر)', text_now)) <= 1):
+                parsed_age = product_variants.child_age(text_now)
+                if parsed_age is not None and (
+                        purchase_selected(text_now)
+                        or bool(captured.get('fields'))
+                        or bool(state.get('purchase_event'))
+                        or bool(state['cart'])
+                ):
+                    explicit_age_months = round(float(parsed_age) * 12)
             for attempt in range(45):  # Bounded local stripping of unavailable choices, never 45 model calls.
                 try:
                     plan=clean_plan(raw)
@@ -1229,6 +1330,15 @@ class Runtime:
                               and changes[0]['values'].get('product_id') in (None, focus)):
                             changes[0]['values'].pop('size', None)
                             changes[0]['values']['weight_kg'] = float(weight)
+                    if explicit_age_months is not None and same_product and not business_feedback and not state.get('order_id'):
+                        changes = plan.setdefault('changes', [])
+                        if not changes:
+                            changes.append(dict(values=dict(product_id=focus, age_months=explicit_age_months)))
+                        elif (len(changes) == 1 and not changes[0].get('remove')
+                              and changes[0]['values'].get('product_id') in (None, focus)
+                              and changes[0]['values'].get('age_months') is None
+                              and not changes[0]['values'].get('size')):
+                            changes[0]['values']['age_months'] = explicit_age_months
                     if correction and not separate_product and not business_feedback and not state.get('order_id') and len(state['cart']) == 1:
                         line = state['cart'][0]
                         if product_variants.single_color(line.get('color')) == correction[1]:

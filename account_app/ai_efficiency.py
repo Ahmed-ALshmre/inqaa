@@ -142,6 +142,11 @@ def vision_choice(payload, products):
         if choice.get('finish_reason') in {'length', 'error', 'content_filter'} or not isinstance(raw, str) or not raw.strip():
             raise ValueError('incomplete')
         text = raw.strip().removeprefix('```json').removeprefix('```').removesuffix('```').strip()
+        if not text.startswith('{'):
+            start_idx = text.find('{')
+            end_idx = text.rfind('}')
+            if start_idx != -1 and end_idx > start_idx:
+                text = text[start_idx:end_idx + 1]
         if text.startswith('{'):
             parsed = json.loads(text)
             value = parsed['product_id']

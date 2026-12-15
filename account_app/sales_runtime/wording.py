@@ -95,6 +95,9 @@ def render_amounts(parts, amounts):
 
         has_free_fee = amounts.get('delivery_fee') == 0 and '{{delivery_fee}}' in text
         text = SLOT.sub(replace, text)
+        # Prevent LLM prose like "{{unit_price}} ألف" from rendering as "17 ألف ألف".
+        text = re.sub(r'(?<!\w)(ألف|الف|آلاف|الاف)\s+(?:ألف|الف|آلاف|الاف)(?!\w)', r'\1', text)
+        text = re.sub(r'(?<!\w)دينار\s+دينار(?!\w)', 'دينار', text)
         if has_free_fee:
             free = r'(?:مجان(?:اً|ًا|ا)|مجاني[هة]?)'
             text = re.sub(rf'(?<!\w)({free})\s+{free}(?!\w)', r'\1', text)

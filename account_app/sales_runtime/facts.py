@@ -187,6 +187,16 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
                  if age_years is not None else '')
     wanted='صيف' if 'صيف' in clean else 'شتو' if 'شتو' in clean else None
     length=product_fact(source,'length') if 'الطول' in clean else None
+    def _effective_source_aud(prod):
+        aud = prod.get('audience')
+        # Kids age-mode items (e.g. P038 فستان كروهات 2-6 سنوات) mistakenly tagged 'women'
+        # must search 'girls' alternatives instead of returning zero kids alternatives!
+        if aud == 'women' and prod.get('selection_mode') == 'age':
+            return 'girls'
+        return aud
+
+    source_aud = _effective_source_aud(source)
+
     def _scan(strict_cat, use_requested_cats=True):
         found = []
         for product in catalog.products.values():
@@ -203,7 +213,7 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
                 cand_aud = _audience(product)
                 if cand_aud and not catalog_profile.compatible_audience(cand_aud, requested_aud):
                     continue
-            elif source.get('audience') and product.get('audience') not in (None, '', source['audience'], 'all', 'unisex', 'children'):
+            elif source_aud and product.get('audience') not in (None, '', source_aud, 'all', 'unisex', 'children'):
                 continue
             if age_label and product.get('selection_mode') == 'age':
                 if product_variants.order_choice_error(product, 'size', age_label):
@@ -228,13 +238,15 @@ def choice_alternatives(catalog,feedback):
     source=catalog.get(feedback['product_id']);matches=[]
     requested=feedback.get('requested')
     if requested is None:return dict(matches=[],searched=False)
+    source_aud = 'girls' if (source.get('audience') == 'women' and source.get('selection_mode') == 'age') else source.get('audience')
+
     def _collect(strict_type):
         found = []
         for product in catalog.products.values():
             if product['product_id']==source['product_id'] or product.get('status','active')!='active':continue
             if stock_state(product)!='available' or product.get('selection_mode')!=source.get('selection_mode'):continue
             if strict_type and source.get('product_type') and product.get('product_type')!=source['product_type']:continue
-            if source.get('audience') and product.get('audience') not in (source['audience'], 'all', 'unisex', 'children', '', None):continue
+            if source_aud and product.get('audience') not in (source_aud, 'all', 'unisex', 'children', '', None):continue
             line=dict(product_id=product['product_id'],size_system=product.get('size_system') or 'legacy',quantity=1,color='',size='')
             line[feedback['field']]=requested
             try:catalog.validate(line)

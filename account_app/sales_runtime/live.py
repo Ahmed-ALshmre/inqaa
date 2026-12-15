@@ -277,6 +277,18 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         AND id>=? AND id>? AND id<=? ORDER BY id''',
         (row['sender_id'], row['store_id'], row['first_incoming_id'],
          max(row['handled_id'], staff_reply_id), incoming_id)).fetchall()
+    # Guard against stale unhandled messages (e.g. a 7-day-old photo sent while AI was paused)
+    # polluting a brand-new conversation turn or overriding a fresh ad click (CONV #43 Dec 15).
+    if len(rows) > 1 and hasattr(module, 'sales_engagement'):
+        latest_stamp = module.sales_engagement.timestamp(rows[-1]['created_at'])
+        if latest_stamp is not None:
+            fresh_rows = []
+            for m_row in rows:
+                m_stamp = module.sales_engagement.timestamp(m_row['created_at'])
+                if m_stamp is None or (latest_stamp - m_stamp) <= timedelta(minutes=30):
+                    fresh_rows.append(m_row)
+            if fresh_rows:
+                rows = fresh_rows
     texts, attachments, seen = [], [], set()
     image_sizes, adjacent_image = {}, None
     ad = {}
@@ -285,14 +297,17 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         text = (message['text'] or '').strip()
         shared_post_caption = (row['channel'] == 'chatwoot' and message['image_url']
                                and text.casefold() == 'shared post')
-        if text and text != message['image_url'] and not shared_post_caption:
-            texts.append(text)
         extracted_ad = ad_attribution.extract(delivery_state.metadata(message['raw_payload']))
         if not extracted_ad:
             fallback_ad = ad_attribution.normalize({'ad_id': message['ad_id'], 'ref': message['ref']})
             if fallback_ad:
                 extracted_ad = fallback_ad
+        if extracted_ad and extracted_ad.get('ad_id') and extracted_ad.get('ad_id') != (ad or {}).get('ad_id') and attachments:
+            # A brand-new ad click supersedes any older unlinked attachment queued earlier in the batch.
+            attachments, seen, image_sizes, adjacent_image = [], set(), {}, None
         ad = extracted_ad or ad
+        if text and text != message['image_url'] and not shared_post_caption:
+            texts.append(text)
         incoming_media = module.message_media(message)
         photos = [item['url'] for item in incoming_media if item['type'] == 'image']
         if photos:
@@ -434,8 +449,8 @@ def notify_orders(module, db, scope):
 
 def make_entry(module, db, scope, allow_write):
     model = module.get_ai_model(db, 'main_model', module.MAIN_MODEL)
-    # The runtime owns its attempt budget, including one Sol consultation.
-    post = partial(module.ai_transport.post, max_attempts=1, budget_seconds=48)
+    # Allow 2 fast attempts + automatic multi-model fallback chain on transient 429/502/503 blips.
+    post = partial(module.ai_transport.post, max_attempts=2, budget_seconds=55)
     from .. import image_contact
     ocr_model = module.get_ai_model(db, 'catalog_match_model', module.CATALOG_MATCH_MODEL)
     extract_contact = partial(

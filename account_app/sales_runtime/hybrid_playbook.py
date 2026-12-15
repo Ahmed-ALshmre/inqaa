@@ -59,7 +59,7 @@ SIZE_HESITATION_RE = re.compile(
     r'|(?:اخذ|اختار)\s+(?:نفس\s+العمر|اكبر)|نفس\s+العمر\s+لو\s+اكبر'
 )
 FABRIC_SAFETY_RE = re.compile(
-    r'قماش|خام[ةه]|مبطن|مطر[ييةه]|و?وتر\s*بروف|شتائ[يى]|شتو[يى]|خفيف|ثخين|تحسس|(?:ال)?ظهر.{0,14}(?:ساد[ةه]|شي|رسم|مطعم)'
+    r'قماش|خام[ةه]|مبطن|بطان[هة]|فرو|مطر[ييةه]|و?وتر\s*بروف|شتائ[يى]|شتو[يى]|خفيف|ثخين|تحسس|(?:ال)?ظهر.{0,14}(?:ساد[ةه]|شي|رسم|مطعم)'
 )
 BUDGET_PIVOT_RE = re.compile(
     r'(?:ام|بـ?)\s*(?:5|6|7|8|9|10|11|12|13|14|15)\b|ارخص|اقل\s+سعر|سعر\s+(?:اقل|ارخص|مناسب)'
@@ -767,8 +767,8 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, state
         available.append((p, price_iqd))
 
     result = {}
-    # 1) Cheaper / budget pivot ("ام 10", "ارخص", etc.) — NEVER emit equal/more expensive items!
-    if BUDGET_PIVOT_RE.search(clean) and available:
+    # 1) Cheaper / budget pivot ("ام 10", "ارخص", "غالي", "يصير بـ20") — NEVER emit equal/more expensive items!
+    if (BUDGET_PIVOT_RE.search(clean) or BARGAINING_RE.search(clean)) and available:
         target_ceiling = _budget_ceiling_iqd(clean)
         priced = [(p, pr) for p, pr in available if pr is not None]
         if cur_price is not None:

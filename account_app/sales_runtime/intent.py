@@ -195,7 +195,15 @@ def purchase_selected(text):
     if (re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value)
             or re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value)):
         return False
-    return explicit_purchase(text) or bool(explicit_color_order(text) and
+    iraqi_ship_order = bool(
+        re.search(
+            r'(?<!\w)(?:دز(?:لي|يلي|لنا|يها|ه|ها)|ارسل(?:لي|يلي|لنا)|ابعث(?:لي|يلي))\s+'
+            r'(?:نفس\s+(?:هاي|هذا|هذي|الموديل|الصور[هة])|هذي|هاي|هذا|من[هها]|قطع[هة]|قطعتين|واحد[هة]?)(?!\w)',
+            value,
+        )
+        and not re.search(r'صور[هة]|صورت[هها]|صوره[ما]|فيديو', value)
+    )
+    return explicit_purchase(text) or iraqi_ship_order or bool(explicit_color_order(text) and
         re.search(r'(?<!\w)(?:ممكن\s+)?(?:ترسلي|ارسلي|دزي|اخذ)(?!\w)', value)) or bool(
         re.search(r'(?<!\w)اريد(?:ه|ها|هم|هن)?(?!\w)',value)) and not bool(
         re.search(r'اريد\s+(?:اعرف|استفسر|اسال|اشوف|خصم|تخفيض|تخيض|(?:ال)?(?:سعر|صور|فيديو|تفاصيل|قياسات|الوان))'

@@ -59,7 +59,7 @@ class Responses:
         return owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
 
     def _age_matched_photos(self, catalog, text, messages, *, exclude_id=None, limit=3):
-        """Find up to `limit` available catalog items with real photos matching the child's age & gender."""
+        """Find up to `limit` available catalog items with real photos matching the child's age, category, color, and live warehouse stock."""
         if not self.product_photos:
             return []
         joined = '\n'.join([text or ''] + [m.get('text', '') for m in messages[-6:] if m.get('actor') == 'customer'])
@@ -73,8 +73,11 @@ class Responses:
         if age_years is None:
             return []
         audience = catalog_profile.query_audience(text) or catalog_profile.query_audience(joined)
+        asked_cats = catalog_profile.query_types(text or '')
+        asked_colors = product_variants.requested(text or '')['colors']
+        age_months = round(float(age_years) * 12)
         age_label = f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
-        picked = []
+        scored = []
         seen_urls = set()
         for pid, prod in catalog.products.items():
             if pid == exclude_id or prod.get('status', 'active') != 'active':
@@ -83,18 +86,40 @@ class Responses:
                 continue
             if prod.get('selection_mode') != 'age':
                 continue
+            if asked_cats:
+                pf = catalog_profile.effective_family(prod)
+                nf = catalog_profile.query_type(prod.get('product_name', ''))
+                # Iraqi shoppers treat سوت and تراك interchangeably, otherwise strictly honor the asked garment category!
+                allowed_fams = set(asked_cats)
+                if allowed_fams & {'sets', 'tracksuits'}:
+                    allowed_fams |= {'sets', 'tracksuits'}
+                if pf not in allowed_fams and nf not in allowed_fams:
+                    continue
             if audience and not catalog_profile.compatible_audience(product_links._audience(prod), audience):
                 continue
-            if product_variants.order_choice_error(prod, 'size', age_label):
+            if prod.get('variant_stock'):
+                inv_sz = variant_inventory.size_key(prod, age_months=age_months)
+                if not variant_inventory.choices(prod, size=inv_sz):
+                    continue
+            elif product_variants.order_choice_error(prod, 'size', age_label):
                 continue
-            photos = self.product_photos(prod, [])[:1]
+            color_hit = False
+            if asked_colors:
+                if prod.get('variant_stock'):
+                    inv_sz = variant_inventory.size_key(prod, age_months=age_months)
+                    avail_c = {r['color'] for r in variant_inventory.choices(prod, size=inv_sz) if r.get('color')}
+                else:
+                    avail_c = set(product_variants.colors(prod.get('colors')))
+                color_hit = bool(avail_c and any(c in avail_c for c in asked_colors))
+            photos = self.product_photos(prod, asked_colors if color_hit else [])[:1]
             if not photos or photos[0].get('url') in seen_urls:
                 continue
             seen_urls.add(photos[0]['url'])
-            picked.append((prod, photos[0]))
-            if len(picked) >= limit:
-                break
-        return picked
+            # Prefer exact category + requested color matches first!
+            exact_cat = 0 if (not asked_cats or catalog_profile.effective_family(prod) in asked_cats) else 1
+            scored.append(((0 if (asked_colors and color_hit) else 1, exact_cat), prod, photos[0]))
+        scored.sort(key=lambda item: item[0])
+        return [(prod, ph) for _, prod, ph in scored[:limit]]
 
     def _post_booking_cross_category_upsell(self, scope, snap, turn_id):
         """Strictly POST-BOOKING visual upsell from a STRICTLY DIFFERENT product category
@@ -132,6 +157,8 @@ class Responses:
         recent_msgs = [dict(actor=row[0], **message_context(json.loads(row[1]))) for row in reversed(recent_rows)]
         cust_blob = '\n'.join(m.get('text', '') for m in recent_msgs if m.get('actor') == 'customer' and m.get('text'))
         target_aud = catalog_profile.query_audience(cust_blob) or product_links._audience(ordered_prod)
+        if target_aud == 'women' and ordered_mode == 'age':
+            target_aud = 'girls'
         # Fit constraints from the booked line
         req_size = ordered_line.get('size') or ''
         req_age_months = ordered_line.get('age_months')
@@ -314,6 +341,111 @@ class Responses:
             text = (f'{format_delivery_time(window, suffix=salutation)} 🌷' if window
                     else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
+        # Post-booking cross-category upsell reply handler (CONV #39 Dec 15):
+        # Never crash or pause silently when a booked customer accepts our own upsell!
+        if mode == 'continue' and outcome.get('post_booking_upsell_reply'):
+            up = outcome['post_booking_upsell_reply']
+            catalog_u = self.catalog_loader(scope.store)
+            ev_payload = self.store.evidence(scope, turn_id)['payload']
+            raw_u_txt = (ev_payload.get('text') or '').strip()
+            g_u = self._customer_gender(scope, raw_u_txt)
+            up_prod = catalog_u.products.get(up['product_id']) or {}
+            up_name = customer_copy.fact(up_prod.get('product_name') or '') or 'الموديل'
+            if up.get('declined'):
+                txt = ('ولا يهمك أخي، طلبك الأول مثبت كما هو وبالعافية مقدماً 🌷'
+                       if g_u == 'male'
+                       else 'ولا يهمج حبيبتي، طلبج الأول مثبت كما هو وبالعافية مقدماً 🌷')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [
+                    dict(type='text', text=txt, post_booking_upsell_done_order_id=up['order_id'])
+                ])
+            req_age = product_variants.child_age(raw_u_txt)
+            req_sizes = product_variants.requested(raw_u_txt)['sizes']
+            req_colors = product_variants.requested(raw_u_txt)['colors']
+            chosen_color = req_colors[0] if req_colors else ''
+            avail_colors = (
+                list(dict.fromkeys(r['color'] for r in variant_inventory.choices(up_prod) if r.get('color')))
+                if up_prod.get('variant_stock')
+                else product_variants.colors(up_prod.get('colors'))
+            )
+            if not chosen_color and len(avail_colors) == 1:
+                chosen_color = avail_colors[0]
+            # Infer default size/age from the booked order's line if customer simply replied "اي ضيفه"
+            booked_line = (snap['data'].get('cart') or [{}])[0]
+            chosen_size = ''
+            if up_prod.get('selection_mode') == 'age':
+                if req_age is not None:
+                    chosen_size = f'{int(req_age) if float(req_age).is_integer() else req_age} سنوات'
+                elif booked_line.get('age_months') is not None:
+                    yr = booked_line['age_months'] / 12.0
+                    chosen_size = f'{int(yr) if float(yr).is_integer() else yr} سنوات'
+                elif booked_line.get('size'):
+                    chosen_size = booked_line['size']
+            elif req_sizes:
+                chosen_size = req_sizes[0]
+            elif booked_line.get('size'):
+                chosen_size = booked_line['size']
+            # Validate requested size/color against the upsell product
+            size_err = False
+            if chosen_size:
+                if up_prod.get('variant_stock'):
+                    inv_sz = (variant_inventory.size_key(up_prod, age_months=round(float(req_age) * 12))
+                              if (up_prod.get('selection_mode') == 'age' and req_age is not None)
+                              else variant_inventory.size_key(up_prod, chosen_size))
+                    if not variant_inventory.choices(up_prod, color=chosen_color, size=inv_sz):
+                        size_err = True
+                elif product_variants.order_choice_error(up_prod, 'size', chosen_size):
+                    size_err = True
+            if size_err:
+                txt = (f'حبيبي قياس {chosen_size} ما متوفر حالياً بـ{up_name}، وطلبك الأول باقي مثبت كما هو 🌷'
+                       if g_u == 'male'
+                       else f'حبيبتي قياس {chosen_size} ما متوفر حالياً بـ{up_name}، وطلبج الأول باقي مثبت كما هو 🌷')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [
+                    dict(type='text', text=txt, post_booking_upsell_done_order_id=up['order_id'])
+                ])
+            if not chosen_size and up_prod.get('size_system') != 'none':
+                ask_sz = (f'من عيوني أخي، بس گوللي شكد العمر أو القياس المطلوب لـ{up_name} حتى أضيفه ويا طلبك؟ 🌷'
+                          if g_u == 'male'
+                          else f'من عيوني حياتي، بس گوليلي شكد العمر أو القياس المطلوب لـ{up_name} حتى أضيفه ويا طلبج؟ 🌷')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [
+                    dict(type='text', text=ask_sz, post_booking_upsell=dict(
+                        order_id=up['order_id'], product_id=up['product_id'], price_iqd=up.get('price_iqd'),
+                    ))
+                ])
+            if not chosen_color and len(avail_colors) >= 2:
+                cols_txt = ' لو '.join(avail_colors[:3])
+                ask_c = (f'من عيوني أخي، يا لون تختار لـ{up_name} ({cols_txt})؟ 🌷'
+                         if g_u == 'male'
+                         else f'من عيوني حياتي، يا لون تختارين لـ{up_name} ({cols_txt})؟ 🌷')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [
+                    dict(type='text', text=ask_c, post_booking_upsell=dict(
+                        order_id=up['order_id'], product_id=up['product_id'], price_iqd=up.get('price_iqd'),
+                    ))
+                ])
+            # Save the reply FIRST (store.apply requires no open transaction), then log the staff add-on note!
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            details_bits = [b for b in (chosen_color, chosen_size) if b]
+            details_str = ' / '.join(details_bits)
+            note_reason = f"طلب إضافة بعد الحجز للطلب #{up['order_id']}: {up_name} ({up['product_id']}) - {details_str}"
+            detail_phrase = f' ({details_str})' if details_str else ''
+            reply_txt = (
+                f'من عيوني أخي، سجلت رغبتك بإضافة {up_name}{detail_phrase} على نفس التوصيل بدون أجرة إضافية، وراح يدمجها القسم المختص ويا شحنتك 🌷'
+                if g_u == 'male'
+                else f'من عيوني حياتي، سجلت رغبتج بإضافة {up_name}{detail_phrase} على نفس التوصيل بدون أجرة إضافية، وراح يدمجها القسم المختص ويا شحنتج 🌷'
+            )
+            saved_up = self.save(scope, key, reply_key, turn_id, snap['version'], [
+                dict(type='text', text=reply_txt, post_booking_upsell_done_order_id=up['order_id'])
+            ])
+            try:
+                with self.store.db:
+                    self.store.db.execute(
+                        '''INSERT INTO human_reviews (sender_id, store_id, message_text, reason, status, created_at)
+                           VALUES (?, ?, ?, ?, 'pending', ?)''',
+                        (scope.sender, scope.store, raw_u_txt, note_reason, datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()),
+                    )
+            except Exception:
+                pass
+            return saved_up
         # Zero-risk post-booking pure courtesy/thanks fast-path (0 tokens, authentic Iraqi warmth)
         state_snap = snap['data']
         if (mode == 'continue' and state_snap.get('order_id')
@@ -375,6 +507,50 @@ class Responses:
                 and snap['data'].get('media_observations', {}).get(str(turn_id), {}).get('status') == 'matched'):
             current = question_before_photo(messages)
         clean = checkout.normalized(current).strip(' .،!؟?')
+        # Pre-purchase Meta Ad FAQ button ("هل يمكنني إرجاع المنتج؟") when customer has NO existing order:
+        # answer directly with the owner's zero-risk door-inspection policy (no post-delivery return/exchange)
+        # plus focus product price & next step instead of pausing silently (CONV #5 Dec 15).
+        if (mode == 'continue' and not snap['data'].get('order_id')
+                and re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
+                and not re.search(r'اجاني|وصلني|جاني|جتني|غلط|مبدلين|تالف|مشكوك|طلبي|حجزي|اشتريت|استلمت|رجعيلي|رجعولي', clean)):
+            g_faq = self._customer_gender(scope, current, messages)
+            focus_faq_id = snap['data'].get('focus_product_id')
+            focus_faq_prod = catalog.products.get(focus_faq_id) if focus_faq_id else None
+            if g_faq == 'male':
+                policy_line = (
+                    'هلا بيك أخي 🌷 ماكو استبدال أو إرجاع بعد الاستلام، لكن إلك حق الفحص كدام المندوب قبل الدفع؛ '
+                    'وإذا ما عجبتك القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفع ولا دينار حتى أجور التوصيل.'
+                )
+            else:
+                policy_line = (
+                    'هلا بيج عيوني 🌷 ماكو استبدال أو إرجاع بعد الاستلام، لكن إلج حق الفحص كدام المندوب قبل الدفع؛ '
+                    'وإذا ما عجبتج القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل.'
+                )
+            faq_parts = [dict(type='text', text=policy_line)]
+            if focus_faq_prod and product_albums.stock_state(focus_faq_prod) == 'available':
+                nm_faq = customer_copy.fact(focus_faq_prod.get('product_name') or '') or 'الموديل'
+                try:
+                    _, pr_faq, _ = pricing.terms(focus_faq_prod)
+                    pr_faq_txt = customer_copy.chat_amount(pr_faq)
+                except Exception:
+                    pr_faq_txt = ''
+                price_bit = f'سعر {nm_faq} {pr_faq_txt} والدفع عند الاستلام. ' if pr_faq_txt else 'والدفع عند الاستلام. '
+                if focus_faq_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
+                    q_txt = f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟'
+                    q_f = f'product.{focus_faq_id}.size'
+                elif focus_faq_prod.get('size_system') != 'none':
+                    q_txt = f'{price_bit}شنو القياس اللي يناسب{"ك أخي" if g_faq == "male" else "ج حياتي"}؟'
+                    q_f = f'product.{focus_faq_id}.size'
+                else:
+                    q_txt = f'{price_bit}تحب{"ين" if g_faq != "male" else ""} نثبت{"لج" if g_faq != "male" else "لك"} الطلب؟'
+                    q_f = 'purchase_intent'
+                faq_parts.append(dict(type='text', text=q_txt, question_field=q_f, question_key=q_f))
+            else:
+                q_txt = ('والدفع عند الاستلام 🌷 دزّلي صورة الموديل اللي عجبك حتى أشوفلك سعره وتوفره فوراً؟'
+                         if g_faq == 'male'
+                         else 'والدفع عند الاستلام 🌷 دزّيلي صورة الموديل اللي عجبج حتى أشوفلج سعره وتوفره فوراً؟')
+                faq_parts.append(dict(type='text', text=q_txt, question_field='product', question_key='product'))
+            return self.save(scope, key, reply_key, turn_id, snap['version'], faq_parts)
         new_salam = bool(re.match(r'(?:ال)?سلام\s+عليكم(?!\w)|(?:و\s*)?عليكم\s+السلام(?!\w)', clean))
         new_welcome = bool(re.match(r'(?:هلو|هلا|اهلا|مرحبا|صباح الخير|مساء الخير)(?!\w)', clean))
         greeting = dict(
@@ -513,6 +689,7 @@ class Responses:
         asked_second_model = bool(
             re.search(r'(?:ال|هال)?موديل\s+الثاني|البديل|(?:سوت|طقم|تراك|موديل).{0,18}تصفي[هة]', clean)
         )
+        turn1_no_ad_photo_match = False
         if self.product_photos and product and photo_text and other_text and not wants_real_photo and not asked_other_category:
             colors = product_variants.requested(photo_text)['colors']
             photo_prefix = self.product_photos(product, colors)[:1] or [self.no_photo(colors)]
@@ -542,6 +719,18 @@ class Responses:
                             and not wanted_c and not any(line.get('color') for line in lines)
                             and not state.get('order_id')):
                         question = f'product.{focus}.color'
+            # No-ad, no-photo Turn 1 where DecisionGateway inferred a catalog product by text
+            # (e.g. "أريد اثنين تراكات عمر ثلاث سنوات لون وردي"): attach its photo so the buyer SEES it!
+            elif (not accepted and not state.get('order_id') and not sent_image_urls
+                  and not state.get('focus_source')
+                  and messages and len(messages) == 1
+                  and messages[-1].get('media_kind', 'text') == 'text'
+                  and not messages[-1].get('ad')):
+                wanted_c = product_variants.requested(current)['colors']
+                attached = self.product_photos(product, wanted_c)[:1]
+                if attached:
+                    photo_prefix = attached
+                    turn1_no_ad_photo_match = True
         selected_size = direct_clothing_size(current)
         if not selected_size and purchase_selected(current) and not re.search(r'[؟?]|موجود|متوفر|يناسب|يرهم', current):
             sizes = product_variants.requested(current)['sizes']
@@ -708,10 +897,11 @@ class Responses:
         if photo_choice and photo_choice['product_id'] != focus:
             photo_choice = None
         product_unresolved = not focus and not lines
-        # Instant visual selling on Turn-1 no-ad age inquiry (e.g. "شلون السعر عمر خمس سنوات"):
+        # Instant visual selling on Turn-1 no-ad age inquiry (e.g. "شلون السعر عمر خمس سنوات",
+        # "متوفره قمصله عمر ٥", "أريد اثنين تراكات عمر ثلاث سنوات لون وردي"):
         # send up to 3 matching in-stock photos + prices directly instead of asking "دز صورة"!
         if (product_unresolved and scope.store == 'baraah-kids' and self.product_photos
-                and not photo_prefix and not market['matches'] and not state.get('order_id')
+                and not photo_prefix and not state.get('order_id')
                 and product_variants.child_age(current) is not None):
             age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
             if age_hits:
@@ -802,6 +992,8 @@ class Responses:
                 requested = list(dict.fromkeys([*fields, *requested]))
         if matched_photo_only and not requested and not lines:
             requested.extend(['price', 'sizes'])
+        if turn1_no_ad_photo_match and 'price' not in requested:
+            requested.append('price')
         offer_question = bool(re.fullmatch(r'(?:شنو|شني|ما هو|ماهو)\s+(?:ال)?عرض(?:كم|ه)?', clean))
         if offer_question and 'price' not in requested:
             requested.append('price')
@@ -1023,6 +1215,14 @@ class Responses:
         if feedback:
             question=('alternative.'+feedback['product_id']) if recommendations['matches'] else None
         stage = photo_stage
+        if (feedback and product and product.get('selection_mode') == 'age'
+                and feedback.get('field') in {'size', 'age_months'}
+                and not state.get('order_id') and not photo_prefix
+                and recommendations and recommendations.get('matches')
+                and self.product_photos
+                and any(self.product_photos(catalog.get(m['product_id']), []) for m in recommendations['matches'])):
+            stage = 'fit-alternatives'
+            question = 'alternatives.photos'
         if not state.get('order_id') and not feedback and (contact_turn or purchase_turn or selected or fit or one_piece):
             stage = 'contact' if contact_turn else 'selection' if purchase_turn or selected else 'fit'
             if contact_cue and not received:
@@ -1080,6 +1280,33 @@ class Responses:
                 stage = 'fit-alternatives'
             else:
                 question = None
+        # Mirror instant visual rescue for kids age-mode items (CONV #2 "سنة ونص" on 3-7y,
+        # CONV #29 "عمر 7 سنوات" on 2-6y): when the buyer's child age is outside this model's range
+        # (or out of warehouse stock), immediately attach 2-3 real photos of in-stock models for that exact age!
+        if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
+                and not feedback and not photo_prefix and not quote_turn and not contact_turn):
+            asked_age_y = product_variants.child_age(current)
+            if asked_age_y is not None:
+                asked_age_m = round(float(asked_age_y) * 12)
+                asked_age_lbl = f'{int(asked_age_y) if float(asked_age_y).is_integer() else asked_age_y} سنوات'
+                age_out = False
+                if product.get('variant_stock'):
+                    inv_sz = variant_inventory.size_key(product, age_months=asked_age_m)
+                    if not variant_inventory.choices(product, size=inv_sz):
+                        age_out = True
+                elif product_variants.order_choice_error(product, 'size', asked_age_lbl):
+                    age_out = True
+                if age_out:
+                    age_fb = dict(product_id=focus, field='age_months', requested=asked_age_m)
+                    alt_recs = choice_alternatives(catalog, age_fb)
+                    can_send_alt = bool(self.product_photos and any(
+                        self.product_photos(catalog.get(match['product_id']), [])
+                        for match in alt_recs.get('matches', [])
+                    ))
+                    if can_send_alt:
+                        recommendations = alt_recs
+                        question = 'alternatives.photos'
+                        stage = 'fit-alternatives'
         if (product and product.get('selection_mode') == 'weight' and question
                 and (question == f'product.{focus}.size'
                      or any(question == f"cart.{line['line_id']}.size" for line in lines if line['product_id'] == focus))):
@@ -1237,18 +1464,37 @@ class Responses:
                 question = None
         if (question and question != 'product' and question not in outcome.get('invalid_fields', [])
                 and not (outcome.get('waiting_for_color') and question.endswith('.color'))):
-            # Never turn a hot checkout lead (purchase_event active) into a dead-end wall when they ask
-            # a final reassurance question (ETA, delivery fee, inspection, fabric, fit, haggle)!
+            # Never turn a hot buyer into a dead-end wall when they ask a reassurance,
+            # objection, delivery-fee, fabric/lining, or real-photo trust question!
+            is_sales_objection_or_trust = bool(
+                hybrid_playbook.is_size_hesitation_question(current)
+                or hybrid_playbook.is_inspection_risk_question(current)
+                or hybrid_playbook.BARGAINING_RE.search(clean)
+                or hybrid_playbook.DELIVERY_OBJECTION_RE.search(clean)
+                or hybrid_playbook.PHOTO_TRUST_RE.search(clean)
+                or hybrid_playbook.FABRIC_SAFETY_RE.search(clean)
+                or wants_real_photo
+            )
             checkout_reassurance_bridge = bool(
                 question in {'contact.phone', 'contact.address', 'contact.province', 'contact.details'}
                 and state.get('purchase_event')
                 and not state.get('order_id')
-                and (requested or hybrid_playbook.is_size_hesitation_question(current)
-                     or hybrid_playbook.is_inspection_risk_question(current)
-                     or hybrid_playbook.BARGAINING_RE.search(clean))
+                and (requested or is_sales_objection_or_trust)
+            )
+            last_was_objection_bridge = bool(accepted and accepted[-1].get('question_stage') == 'objection-bridge')
+            sales_objection_bridge = bool(
+                not checkout_reassurance_bridge
+                and not last_was_objection_bridge
+                and not state.get('order_id')
+                and product and product_albums.stock_state(product) == 'available'
+                and is_sales_objection_or_trust
+                and (question in {'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
+                     or question.startswith(f'product.{focus}.'))
             )
             if checkout_reassurance_bridge:
                 stage = 'checkout-bridge'
+            elif sales_objection_bridge:
+                stage = 'objection-bridge'
             else:
                 previous = [p for p in question_records
                             if (p.get('question_key') or question_key(p.get('question_field'))) == question_key(question)]
@@ -1945,16 +2191,72 @@ class Responses:
                 age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
                 if age_hits:
                     g_res = self._customer_gender(scope, current, messages)
-                    caption = (
-                        'وصلت صورتك أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصده أو يعجبك؟'
-                        if g_res == 'male'
-                        else 'وصلت صورتج عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصدينه أو يعجبج؟'
-                    )
+                    sent_img_now = bool(messages and messages[-1].get('media_kind') == 'image')
+                    if sent_img_now:
+                        caption = (
+                            'وصلت صورتك أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصده أو يعجبك؟'
+                            if g_res == 'male'
+                            else 'وصلت صورتج عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصدينه أو يعجبج؟'
+                        )
+                    else:
+                        caption = (
+                            'تدلل أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم يعجبك أكثر؟'
+                            if g_res == 'male'
+                            else 'تدللين عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم يعجبج أكثر؟'
+                        )
                     return [ph for _, ph in age_hits] + [dict(
                         type='text', text=caption, question_field='product', question_key='product',
                         question_stage='photo-age-rescue',
                         offered_match_ids=[p['product_id'] for p, _ in age_hits],
                     )]
+        # Answer comparison/advice/quality questions about 2+ already-matched photos (CONV #25 Dec 15:
+        # "أي موديل أحسن برأيج؟ / أي واحد قماشه أحسن وأنوعيته أجود؟") instead of pausing on product_image_unresolved!
+        pending_ids = [
+            pid for pid in (outcome.get('pending_matched_ids') or [])
+            if pid in catalog.products and catalog.products[pid].get('status', 'active') == 'active'
+        ]
+        if (not product_id and len(pending_ids) >= 2 and current.strip()
+                and messages and messages[-1].get('media_kind', 'text') == 'text'
+                and re.search(
+                    r'احسن|افضل|اجود|انصح|براي[جك]|الفرق|مقارن|اي\s+(?:واحد|موديل)|ياهو\s+(?:احسن|افضل|اجود)|قماش|نوعي[هة]|خام[هة]',
+                    checkout.normalized(current),
+                )):
+            g_cmp = self._customer_gender(scope, current, messages)
+            summaries = []
+            for pid in pending_ids[:3]:
+                p_cmp = catalog.products[pid]
+                nm = customer_copy.fact(p_cmp.get('product_name') or '') or 'الموديل'
+                fab = customer_copy.fact(p_cmp.get('fabric') or '')
+                sz = customer_copy.fact(p_cmp.get('sizes') or '')
+                try:
+                    _, pr_c, _ = pricing.terms(p_cmp)
+                    pr_s = customer_copy.chat_amount(pr_c)
+                except Exception:
+                    pr_s = ''
+                bits = [nm]
+                if fab:
+                    bits.append(f'قماشه {fab}')
+                if pr_s:
+                    bits.append(f'بـ{pr_s}')
+                if sz:
+                    bits.append(f'({sz})')
+                summaries.append(' '.join(bits))
+            cmp_lead = (
+                'اثنينهم مرتبين وخامتهم حلوة باللبس أخي 🌷 '
+                if g_cmp == 'male'
+                else 'اثنينهم مرتبين وخامتهم حلوة باللبس حياتي 🌷 '
+            )
+            cmp_tail = (
+                ' وإلك حق الفحص كدام المندوب قبل الدفع. ياهو يعجبك نثبته إلك؟'
+                if g_cmp == 'male'
+                else ' وإلج حق الفحص كدام المندوب قبل الدفع. ياهو يعجبج نثبته إلج؟'
+            )
+            return [dict(
+                type='text',
+                text=cmp_lead + '؛ '.join(summaries) + '.' + cmp_tail,
+                question_field='product', question_key='product', question_stage='photo-compare',
+                offered_match_ids=pending_ids[:3],
+            )]
         if not product_id and 'price' in requested and sales_playbook.requested_quantity(current):
             fees = policy.get('delivery_fee') or {}
             province = destination(current) or contact.get('province')
