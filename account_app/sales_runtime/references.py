@@ -67,7 +67,7 @@ class References:
             return dict(status='ambiguous' if matches else 'unknown', source='ad')
         if direct_links:
             return dict(status='unknown', source='product_link')
-        keyword_match = self.match_keywords(text)
+        keyword_match = self.match_keywords(text) or self.match_unique_product_name(text)
         if keyword_match:
             return keyword_match
         return dict(status='none')
@@ -98,6 +98,43 @@ class References:
         top_ids = list(dict.fromkeys(pid for length, pid in matches if length == top_len))
         if len(top_ids) == 1:
             return dict(status='known', source='keyword', product_id=top_ids[0])
+        return None
+
+    def match_unique_product_name(self, text):
+        """Match an unambiguous exact product_name when only ONE active product in the store has it
+        and it is the ONLY active product in its family (e.g. 'كيلوت' P012 in khuyoot)."""
+        from .. import catalog_profile
+        clean_text = checkout.normalized(text or '').strip()
+        if len(clean_text) < 4:
+            return None
+        # Never force-bind a single item during multi-category browsing (e.g. "فستان أو بدله دز صور")
+        if len(catalog_profile.query_types(clean_text)) >= 2:
+            return None
+        name_hits = []
+        for product in self.catalog.products.values():
+            if product.get('status', 'active') != 'active':
+                continue
+            pname = checkout.normalized(product.get('product_name') or '').strip()
+            if len(pname) < 4:
+                continue
+            if re.search(rf'(?<!\w)(?:ال)?{re.escape(pname)}(?!\w)', clean_text):
+                name_hits.append((len(pname), product['product_id']))
+        if not name_hits:
+            return None
+        top_len = max(item[0] for item in name_hits)
+        top_ids = list(dict.fromkeys(pid for length, pid in name_hits if length == top_len))
+        if len(top_ids) == 1:
+            matched_prod = self.catalog.products[top_ids[0]]
+            matched_name = checkout.normalized(matched_prod.get('product_name') or '').strip()
+            matched_fam = catalog_profile.effective_family(matched_prod)
+            siblings = [
+                p['product_id'] for p in self.catalog.products.values()
+                if p.get('status', 'active') == 'active'
+                and (matched_name in checkout.normalized(p.get('product_name') or '')
+                     or (matched_fam and catalog_profile.effective_family(p) == matched_fam))
+            ]
+            if len(siblings) == 1:
+                return dict(status='known', source='keyword', product_id=top_ids[0])
         return None
 
     def match_links(self, links):

@@ -789,35 +789,42 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, state
                 for p, pr in matching_color[:2]
             ]
 
-    # 3) Basket-enlargement cross-sell — prioritize warehouse-linked & clearance liquidation items!
+    # 3) Basket-enlargement cross-sell: strictly DIFFERENT category (never jacket->jacket),
+    # prioritized by warehouse/clearance first, used post-booking (suppressed pre-booking in response.py).
     if current_product and available and len(cart_lines) >= 1 and (
-        (state or {}).get('purchase_event') or (state or {}).get('checkout_prompt')
+        (state or {}).get('purchase_event') or (state or {}).get('checkout_prompt') or (state or {}).get('order_id')
     ):
-        from .. import variant_inventory as _vi
-        def cross_score(item):
-            p, pr = item
-            is_wh = 0 if (p.get('_warehouse_live') or {}).get('enabled') else 1
-            is_clear = 0 if p.get('clearance') is True else 1
-            same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
-            return (min(is_wh, is_clear), is_wh, same_group, pr or 999999)
-        best_p, best_pr = min(available, key=cross_score)
-        addon_disc = pricing.clearance_addon_discount(best_p)
-        addon_pr = max(0, best_pr - addon_disc) if (best_pr and addon_disc) else best_pr
-        size_probe = req_size or (f'{int(req_age_months)} شهر' if req_age_months is not None else '')
-        avail_colors = list(dict.fromkeys(
-            r['color'] for r in _vi.choices(best_p, size=size_probe) if r.get('color')
-        )) if best_p.get('variant_stock') else []
-        result['basket_cross_sell'] = {
-            'product_id': best_p['product_id'],
-            'name': customer_copy.fact(best_p.get('product_name'))[:55],
-            'price_text': customer_copy.chat_amount(best_pr) if best_pr else customer_copy.fact(str(best_p.get('price') or ''))[:35],
-            'clearance': bool(best_p.get('clearance') or (best_p.get('_warehouse_live') or {}).get('enabled')),
-            'warehouse_clearance': bool((best_p.get('_warehouse_live') or {}).get('enabled')),
-            **({'addon_discount_iqd': addon_disc,
-                'addon_discount_text': customer_copy.chat_amount(addon_disc),
-                'addon_price_text': customer_copy.chat_amount(addon_pr)} if addon_disc and best_pr else {}),
-            **({'available_colors': avail_colors[:4]} if avail_colors else {}),
-        }
+        from .. import catalog_profile as _cp, variant_inventory as _vi
+        cur_fam = _cp.effective_family(current_product)
+        cross_pool = [
+            (p, pr) for p, pr in available
+            if not cur_fam or _cp.effective_family(p) != cur_fam
+        ]
+        if cross_pool:
+            def cross_score(item):
+                p, pr = item
+                is_wh = 0 if (p.get('_warehouse_live') or {}).get('enabled') else 1
+                is_clear = 0 if p.get('clearance') is True else 1
+                same_group = 0 if (cur_groups and cur_groups.intersection(p.get('recommendation_groups') or [])) else 1
+                return (min(is_wh, is_clear), is_wh, same_group, pr or 999999)
+            best_p, best_pr = min(cross_pool, key=cross_score)
+            addon_disc = pricing.clearance_addon_discount(best_p)
+            addon_pr = max(0, best_pr - addon_disc) if (best_pr and addon_disc) else best_pr
+            size_probe = req_size or (f'{int(req_age_months)} شهر' if req_age_months is not None else '')
+            avail_colors = list(dict.fromkeys(
+                r['color'] for r in _vi.choices(best_p, size=size_probe) if r.get('color')
+            )) if best_p.get('variant_stock') else []
+            result['basket_cross_sell'] = {
+                'product_id': best_p['product_id'],
+                'name': customer_copy.fact(best_p.get('product_name'))[:55],
+                'price_text': customer_copy.chat_amount(best_pr) if best_pr else customer_copy.fact(str(best_p.get('price') or ''))[:35],
+                'clearance': bool(best_p.get('clearance') or (best_p.get('_warehouse_live') or {}).get('enabled')),
+                'warehouse_clearance': bool((best_p.get('_warehouse_live') or {}).get('enabled')),
+                **({'addon_discount_iqd': addon_disc,
+                    'addon_discount_text': customer_copy.chat_amount(addon_disc),
+                    'addon_price_text': customer_copy.chat_amount(addon_pr)} if addon_disc and best_pr else {}),
+                **({'available_colors': avail_colors[:4]} if avail_colors else {}),
+            }
     return result
 
 

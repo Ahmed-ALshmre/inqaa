@@ -170,8 +170,20 @@ def constraint(text):
     return None
 
 
+def _iraqi_affirmative_la_arid(value):
+    """In Iraqi chat without a comma, 'لا اريد القمصله النيليه' means 'No [to other], I WANT the navy jacket!'."""
+    return bool(re.match(
+        r'^لا\s+اريد\s+(?:ال)?(?:قمصل|قنصلي|تراك|سوت|طقم|فستان|دشداش|روب|كيلوت|تنور|حذاء|جاكيت|كوت|'
+        r'اسود|نيلي|وردي|احمر|بني|بيج|رصاصي|ابيض|جوزي|اخضر|ماروني|كريمي|سمائي|اصفر|بنفسجي|'
+        r'هال|هذا|هاي|هذي|قياس|عمر|وحد[هة]|قطعتين|نفس)',
+        value,
+    ))
+
+
 def purchase_selected(text):
     value=normalized(text)
+    if _iraqi_affirmative_la_arid(value):
+        return True
     if (re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value)
             or re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value)):
         return False
@@ -184,6 +196,8 @@ def purchase_selected(text):
 
 def purchase_declined(text):
     value = normalized(text)
+    if _iraqi_affirmative_la_arid(value):
+        return False
     if re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value):
         return True
     if re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value):

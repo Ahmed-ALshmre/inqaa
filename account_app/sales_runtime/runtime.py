@@ -18,7 +18,7 @@ from .references import References
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
-from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, direct_clothing_size, direct_color, explicit_color_order,
+from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, photo_replaces_selection, preferred_clothing_size, purchase_declined, purchase_selected,
                      referred_photo_color)
 from .orders import only_color_missing
@@ -751,6 +751,48 @@ class Runtime:
                 and (captured.get('fields') and contact_only(text_now, quoted_total=quoted_total)
                      or initial_readiness['ready'] and text_lines
                      and all(checkout_followup(line, quoted_total=quoted_total) for line in text_lines)))
+            # Clear stale delivery_deadline conditions once a staff member already replied
+            # after the deadline was raised (e.g. khuyoot::cw-184605-25039), so customer can book!
+            if (not state.get('order_id') and not constraint(text_now)
+                    and any(c.get('kind') == 'delivery_deadline' for c in (state.get('conditions') or []))):
+                had_staff_reply = any(m.get('actor') == 'staff' for m in context['recent_messages'][-6:-1])
+                if not had_staff_reply:
+                    had_staff_reply = bool(self.store.db.execute(
+                        "SELECT 1 FROM sales_v2_events WHERE scope=? AND actor='staff' AND id<? ORDER BY id DESC LIMIT 1",
+                        (scope.key, event_id),
+                    ).fetchone())
+                if had_staff_reply:
+                    def _clear_resolved_deadline(cur_state):
+                        cur_state['conditions'] = [c for c in (cur_state.get('conditions') or []) if c.get('kind') != 'delivery_deadline']
+                        return {'cleared_deadline': True}
+                    self.store.apply(scope, f'clear-deadline:{event_id}', snap['version'],
+                                     dict(event_id=event_id), _clear_resolved_deadline)
+                    snap = self.store.snapshot(scope)
+                    state = snap['data']
+                    context['state'] = state
+            # If the bot just showed a SINGLE alternative model photo and asked for its age/size
+            # (e.g. "هذا هو قمصلة بـ15 ألف... شكد العمر؟"), switch focus to THAT offered product when
+            # the customer replies with an age/size/color instead of applying it to the old focus!
+            offered_single_pid = last_reply.get('offered_single_product')
+            is_text_payload = evidence['payload'].get('media_kind', 'text') == 'text'
+            if (offered_single_pid and offered_single_pid != state.get('focus_product_id')
+                    and offered_single_pid in catalog.products
+                    and not state.get('order_id') and is_text_payload and not decline
+                    and not reference.get('product_id')
+                    and (product_variants.child_age(text_now) is not None
+                         or direct_color(text_now) or direct_clothing_size(text_now)
+                         or product_variants.requested(text_now)['sizes'])):
+                def _focus_offered_single(cur_state):
+                    cur_state['focus_product_id'] = offered_single_pid
+                    cur_state['focus_source'] = 'presentation'
+                    return {'product_id': offered_single_pid}
+                self.store.apply(scope, f'offered-single-focus:{event_id}', snap['version'],
+                                 dict(product_id=offered_single_pid), _focus_offered_single)
+                snap = self.store.snapshot(scope)
+                state = snap['data']
+                context['state'] = state
+                reference = dict(status='known', source='presentation', product_id=offered_single_pid)
+                context['reference'] = reference
             focus = reference.get('product_id') or state.get('focus_product_id') or (
                 state['cart'][0]['product_id'] if len({line['product_id'] for line in state['cart']}) == 1 else None)
             focus_product = catalog.products.get(focus) or {}

@@ -841,7 +841,8 @@ class HybridSalesEngineTests(unittest.TestCase):
             policy=full_policy, catalog_stock='available', catalog=cat,
         )
         self.assertIn('basket_cross_sell', pb_upsell)
-        self.assertEqual(pb_upsell['basket_cross_sell']['product_id'], 'P020')
+        # Strictly cross-category: buying P019 dishdasha suggests P017 tracksuit, NEVER another dishdasha (P020)!
+        self.assertEqual(pb_upsell['basket_cross_sell']['product_id'], 'P017')
 
     def test_15_independent_review_all_9_edge_cases_fixed(self):
         """Regression guard for every single edge case raised in the Dec-5 independent review."""
@@ -2995,7 +2996,7 @@ class HybridSalesEngineTests(unittest.TestCase):
         entry2.migrate()
         sc2 = Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_ordinal')
         # Seed a bot reply batch that sent [P036, P034]
-        entry2.store.enqueue_reply_batches(sc2, 0, [('answer:1', [
+        entry2.store.enqueue_reply_batches(sc2, 0, [('answer:seed', [
             {'type': 'image', 'url': 'https://ex.test/p036.jpg', 'product_id': 'P036'},
             {'type': 'image', 'url': 'https://ex.test/p034.jpg', 'product_id': 'P034'},
             {'type': 'text', 'text': 'يا موديل عجبج أكثر؟'},
@@ -3122,11 +3123,15 @@ class HybridSalesEngineTests(unittest.TestCase):
                 {'attached_alternative_photos': True, 'catalog_stock': 'out'},
             )
 
-    def test_34_dec15_proactive_visual_basket_enlargement(self):
-        """Proactive visual basket enlargement suggests a matching model photo + auto-adds on 'اي ضيفيه' across all stores."""
+    def test_34_dec15_post_booking_cross_category_upsell_and_closing_fixes(self):
+        """Post-booking cross-category upsell (NEVER before booking, NEVER same category) + Dec 15 afternoon fixes."""
         import sqlite3
         from unittest.mock import Mock
+        from account_app.sales_runtime.cart import Catalog
+        from account_app.sales_runtime.copy_guard import validate_copy, validate_material
         from account_app.sales_runtime.entrypoint import Entrypoint
+        from account_app.sales_runtime.facts import requested_fields, resolve as resolve_fact
+        from account_app.sales_runtime.intent import purchase_declined, purchase_selected
         from account_app.sales_runtime.store import Scope
 
         def make_db():
@@ -3159,114 +3164,95 @@ class HybridSalesEngineTests(unittest.TestCase):
             first_color = (prod.get('colors') or '').split()[0] if prod.get('colors') else ''
             return [{'type': 'image', 'url': prod['image_url'], 'product_id': prod['product_id'], 'color': first_color}]
 
-        # 1. baraah-kids with ZERO clearance products: selecting P034 (age 7, black) triggers 1 visual cross-sell photo
-        #    for matching P039 (same audience/age), and replying "اي عجبني ضيفيه ويا الاول" auto-adds it to the cart!
-        prods_no_clearance = [
+        # 1. Pre-booking: selecting P034 (outerwear, age 7) sends ZERO upsell photos (no distraction before booking!).
+        #    Post-booking: immediately after booking P034 (outerwear), suggests P028 (tracksuits), NEVER P026 (outerwear)!
+        prods = [
             {'store_id': 'baraah-kids', 'product_id': 'P034', 'product_name': 'قمصلة مدرسة', 'product_type': 'outerwear',
              'audience': 'children', 'price': '17000', 'colors': 'اسود نيلي', 'sizes': 'من 5 الى 10 سنوات',
              'size_system': 'age', 'age_min_months': 60, 'age_max_months': 120, 'status': 'active', 'stock': 'available',
              'image_url': 'https://ex.test/p034.jpg', 'ad_ids': ['AD34']},
-            {'store_id': 'baraah-kids', 'product_id': 'P039', 'product_name': 'طقم جنز اطفال', 'product_type': 'sets',
-             'audience': 'children', 'price': '22000', 'colors': 'ازرق', 'sizes': 'من 5 الى 10 سنوات',
+            {'store_id': 'baraah-kids', 'product_id': 'P026', 'product_name': 'قمصلة', 'product_type': 'other',
+             'audience': 'children', 'price': '15000', 'colors': 'بني', 'sizes': 'من 5 الى 10 سنوات',
              'size_system': 'age', 'age_min_months': 60, 'age_max_months': 120, 'status': 'active', 'stock': 'available',
-             'image_url': 'https://ex.test/p039.jpg'},
+             'clearance': True, 'image_url': 'https://ex.test/p026.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P028', 'product_name': 'تراك ولادي بناتي', 'product_type': 'tracksuits',
+             'audience': 'children', 'price': '12000', 'colors': 'رصاصي', 'sizes': 'من 5 الى 10 سنوات',
+             'size_system': 'age', 'age_min_months': 60, 'age_max_months': 120, 'status': 'active', 'stock': 'available',
+             'image_url': 'https://ex.test/p028.jpg'},
+            {'store_id': 'baraah-kids', 'product_id': 'P038', 'product_name': 'فستان كروهات', 'product_type': 'dresses',
+             'audience': 'girls', 'price': '12000', 'colors': 'اسود', 'sizes': 'من 2 الى 8 سنوات',
+             'size_system': 'age', 'age_min_months': 24, 'age_max_months': 96, 'status': 'active', 'stock': 'available',
+             'image_url': 'https://ex.test/p038.jpg', 'ad_ids': ['AD38']},
+            {'store_id': 'baraah-kids', 'product_id': 'P024', 'product_name': 'تراك بناتي سحاب', 'product_type': 'tracksuits',
+             'audience': 'girls', 'price': '12000', 'colors': 'وردي', 'sizes': 'من 2 الى 8 سنوات',
+             'size_system': 'age', 'age_min_months': 24, 'age_max_months': 96, 'status': 'active', 'stock': 'available',
+             'image_url': 'https://ex.test/p024.jpg'},
         ]
         db1 = make_db()
         decide1 = Mock(side_effect=[
             {'intent': 'buy', 'changes': [{'values': {'product_id': 'P034', 'color': 'اسود', 'age_months': 84, 'quantity': 1}}]},
-            {'intent': 'continue'},
-            {'intent': 'continue'},
+            {'intent': 'buy'},
         ])
-        entry1 = Entrypoint(db1, lambda s: prods_no_clearance, lambda s, p: 5000, decide1,
+        entry1 = Entrypoint(db1, lambda s: prods, lambda s, p: 5000, decide1,
                             writer=lambda ctx: [{'type': 'text', 'text': 'من عيوني، بس دزيلي رقم الموبايل والعنوان الكامل حتى أثبتلج الحجز 🌷'}],
+                            policy_loader=lambda s: {'delivery_time': 'من 24 ساعة إلى يومين', 'delivery_fee': {'بغداد': 5000}},
                             product_photos=fake_photos)
         entry1.migrate()
-        sc1 = Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_basket_1')
+        sc1 = Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_post_upsell')
+        # Turn 1 (pre-booking): ZERO upsell images!
         entry1.receive(store_id='baraah-kids', channel='zernio', account_id='a',
-                       sender_id='baraah-kids::u_basket_1', message_id='m1',
+                       sender_id='baraah-kids::u_post_upsell', message_id='m1',
                        text='اريد اسود عمر 7 سنوات', ad={'ad_id': 'AD34'})
         p1 = drain_outbox(entry1, sc1)
-        imgs1 = [p['product_id'] for p in p1 if p.get('type') == 'image']
-        texts1 = ' '.join(p.get('text', '') for p in p1 if p.get('type') == 'text')
-        self.assertEqual(['P039'], imgs1, 'Must attach matching complementary model photo even without clearance flag')
-        self.assertIn('نفس التوصيل', texts1)
-        self.assertTrue(any(p.get('clearance_addon', {}).get('product_id') == 'P039' for p in p1))
+        self.assertEqual([], [p for p in p1 if p.get('type') == 'image'],
+                         'MUST NOT suggest extra models BEFORE booking!')
 
-        # Customer accepts: "اي عجبني ضيفيه ويا الاول" -> cart automatically grows to 2 items!
+        # Turn 2 (books order + asks "يمته توصل"): sends ETA + post-booking cross-category photo for P028 (tracksuits),
+        # NEVER P026 (outerwear — same category as P034 even though P026 has clearance=True)!
         entry1.receive(store_id='baraah-kids', channel='zernio', account_id='a',
-                       sender_id='baraah-kids::u_basket_1', message_id='m2',
-                       text='اي عجبني ضيفيه ويا الاول')
-        drain_outbox(entry1, sc1)
-        cart_pids = [line['product_id'] for line in entry1.store.snapshot(sc1)['data']['cart']]
-        self.assertEqual(['P034', 'P039'], cart_pids, 'Accepting visual basket addon must auto-add 2nd model to cart!')
+                       sender_id='baraah-kids::u_post_upsell', message_id='m2',
+                       text='07701234567 بغداد المنصور يمته توصل')
+        p2 = drain_outbox(entry1, sc1)
+        self.assertTrue(entry1.store.snapshot(sc1)['data'].get('order_id'), 'Order must be booked')
+        imgs2 = [p['product_id'] for p in p2 if p.get('type') == 'image']
+        texts2 = ' '.join(p.get('text', '') for p in p2 if p.get('type') == 'text')
+        self.assertEqual(['P028'], imgs2, 'Post-booking upsell must pick different category P028 tracksuit, NEVER jacket P026!')
+        self.assertIn('24', texts2, 'Booking turn asking "يمته توصل" must also answer delivery ETA')
+        self.assertIn('نفس التوصيل', texts2)
 
-        # 2. Clearance item ALWAYS beats regular item as Priority #1
-        prods_with_clearance = [
-            {'store_id': 'baraah-kids', 'product_id': 'P035', 'product_name': 'قمصلة بيبي', 'product_type': 'outerwear',
-             'audience': 'boys', 'price': '15000', 'colors': 'اسود', 'sizes': 'من 2 الى 8 سنوات',
-             'size_system': 'age', 'age_min_months': 24, 'age_max_months': 96, 'status': 'active', 'stock': 'available',
-             'image_url': 'https://ex.test/p035.jpg', 'ad_ids': ['AD35']},
-            {'store_id': 'baraah-kids', 'product_id': 'P014', 'product_name': 'طقم ولادي', 'product_type': 'sets',
-             'audience': 'boys', 'price': '15000', 'colors': 'ازرق', 'sizes': 'من 2 الى 8 سنوات',
-             'size_system': 'age', 'age_min_months': 24, 'age_max_months': 96, 'status': 'active', 'stock': 'available',
-             'image_url': 'https://ex.test/p014.jpg'},
-            {'store_id': 'baraah-kids', 'product_id': 'P016', 'product_name': 'تراك ولادي تطعيم', 'product_type': 'sets',
-             'audience': 'boys', 'price': '7000', 'colors': 'رصاصي', 'sizes': 'من 2 الى 8 سنوات',
-             'size_system': 'age', 'age_min_months': 24, 'age_max_months': 96, 'status': 'active', 'stock': 'available',
-             'clearance': True, 'image_url': 'https://ex.test/p016.jpg'},
-        ]
+        # 2. Single-color product P038: Turn 1 "شكد سعره" asks SIZE (age), NEVER wastes turn asking color!
         db2 = make_db()
-        decide2 = Mock(return_value={'intent': 'continue', 'changes': [{'values': {'product_id': 'P035', 'color': 'اسود', 'age_months': 48, 'quantity': 1}}]})
-        entry2 = Entrypoint(db2, lambda s: prods_with_clearance, lambda s, p: 5000, decide2,
-                            writer=lambda ctx: [{'type': 'text', 'text': 'أي حياتي متوفر لعمر 4 سنوات، تحبين نثبتلج إياه؟'}],
+        seen_q = []
+        entry2 = Entrypoint(db2, lambda s: prods, lambda s, p: 5000,
+                            Mock(return_value={'intent': 'continue', 'answer': {'facts': [{'product_id': 'P038', 'field': 'price'}], 'question_field': 'product.P038.color'}}),
+                            writer=lambda ctx: (seen_q.append(ctx.get('question_field')), [{'type': 'text', 'text': 'سعره 12 ألف عيوني 🌷 شكد عمر الطفل؟'}])[1],
                             product_photos=fake_photos)
         entry2.migrate()
-        sc2 = Scope('baraah-kids', 'zernio', 'a', 'baraah-kids::u_basket_clear')
         entry2.receive(store_id='baraah-kids', channel='zernio', account_id='a',
-                       sender_id='baraah-kids::u_basket_clear', message_id='m_c1',
-                       text='عمر 4 سنوات', ad={'ad_id': 'AD35'})
-        pc1 = drain_outbox(entry2, sc2)
-        self.assertEqual(['P016'], [p['product_id'] for p in pc1 if p.get('type') == 'image'],
-                         'Clearance item P016 must win Priority #1 over regular item P014!')
+                       sender_id='baraah-kids::u_single_c', message_id='m_sc1',
+                       text='شكد سعره', ad={'ad_id': 'AD38'})
+        self.assertEqual(['product.P038.size'], seen_q, 'Single-color product must ask age/size, NEVER color!')
 
-        # Turn 2: NEVER spams the same basket addon photo twice!
-        entry2.receive(store_id='baraah-kids', channel='zernio', account_id='a',
-                       sender_id='baraah-kids::u_basket_clear', message_id='m_c2',
-                       text='شكد التوصيل؟')
-        pc2 = drain_outbox(entry2, sc2)
-        self.assertEqual([], [p for p in pc2 if p.get('type') == 'image'], 'Must NOT repeat basket addon offer twice!')
+        # 3. Iraqi "لا اريد القمصله النيليه" is AFFIRMATIVE (NOT withdrawal!)
+        self.assertFalse(purchase_declined('لا اريد القمصله النيليه'))
+        self.assertTrue(purchase_selected('لا اريد القمصله النيليه'))
+        self.assertTrue(purchase_declined('ما اريد اشتري'))
 
-        # 3. Weight-based women store (khuyoot): selecting weight 75 triggers matching weight-75 model photo & auto-adds!
-        khuyoot_prods = [
-            {'store_id': 'khuyoot', 'product_id': 'P010', 'product_name': 'كيلوت تركي', 'product_type': 'trousers',
-             'audience': 'women', 'price': '15000', 'colors': 'اسود', 'sizes': 'وزن 60 إلى 100 كيلو',
-             'size_system': 'weight', 'weight_min_kg': 60, 'weight_max_kg': 100,
-             'status': 'active', 'stock': 'available', 'image_url': 'https://ex.test/p010.jpg', 'ad_ids': ['AD10']},
-            {'store_id': 'khuyoot', 'product_id': 'P019', 'product_name': 'سوت قطعتين', 'product_type': 'sets',
-             'audience': 'women', 'price': '18000', 'colors': 'بيجي', 'sizes': 'وزن 60 إلى 95 كيلو',
-             'size_system': 'weight', 'weight_min_kg': 60, 'weight_max_kg': 95,
-             'status': 'active', 'stock': 'available', 'image_url': 'https://ex.test/p019.jpg'},
-        ]
-        db3 = make_db()
-        decide3 = Mock(side_effect=[
-            {'intent': 'buy', 'changes': [{'values': {'product_id': 'P010', 'color': 'اسود', 'weight_kg': 75.0, 'quantity': 1}}]},
-            {'intent': 'continue'},
-        ])
-        entry3 = Entrypoint(db3, lambda s: khuyoot_prods, lambda s, p: 5000, decide3,
-                            writer=lambda ctx: [{'type': 'text', 'text': 'من عيوني حبيبتي، بس دزيلي رقم الموبايل والعنوان الكامل 🌷'}],
-                            product_photos=fake_photos)
-        entry3.migrate()
-        sc3 = Scope('khuyoot', 'zernio', 'a', 'khuyoot::u_basket_w')
-        entry3.receive(store_id='khuyoot', channel='zernio', account_id='a',
-                       sender_id='khuyoot::u_basket_w', message_id='m_w1',
-                       text='وزني 75 اريد اسود', ad={'ad_id': 'AD10'})
-        pw1 = drain_outbox(entry3, sc3)
-        self.assertEqual(['P019'], [p['product_id'] for p in pw1 if p.get('type') == 'image'])
-        entry3.receive(store_id='khuyoot', channel='zernio', account_id='a',
-                       sender_id='khuyoot::u_basket_w', message_id='m_w2',
-                       text='اي ضيفيه ويا الطلب')
-        drain_outbox(entry3, sc3)
-        self.assertEqual(['P010', 'P019'], [line['product_id'] for line in entry3.store.snapshot(sc3)['data']['cart']])
+        # 4. Closure inferred from product_name ("تراك بناتي سحاب") & "يمته توصل" recognized as delivery_time
+        cat = Catalog('baraah-kids', prods)
+        self.assertEqual('سحاب', (resolve_fact(cat, 'P024', 'closure', {}) or {}).get('value'))
+        self.assertIn('delivery_time', requested_fields('07765689231 يمته توصل'))
+
+        # 5. Material guard catches "جنز" when fabric is "دبل ايطالي" & copy_guard catches false booking variants
+        with self.assertRaises(ValueError):
+            validate_material('حبيبتي خامته جنز شتوي', 'دبل ايطالي', requested=True)
+        for bad in (
+            'تدللين حياتي، ثبتت الأسود لعمر 5 سنوات.',
+            'من عيوني أجهزلج الطلب سوة بنفس التوصيل قبل النفاذ 🌷',
+            'صار تدللين، تثبت القياس لعمر 8 سنين على اللون الرصاصي 🌸',
+        ):
+            with self.assertRaises(ValueError):
+                validate_copy([{'type': 'text', 'text': bad}], None, {'order_saved': False})
 
     def test_35_dec15_pairwise_vision_rejects_deleted_model_mismatch(self):
         """Reproduces khuyoot Doaa Al Hoor: flash-lite mis-matches old deleted culotte onto P012,
