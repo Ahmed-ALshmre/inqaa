@@ -448,8 +448,14 @@ class Runtime:
         return dict(candidate, status='provisional', photo_event=pending_id)
 
     def requested_photo_pair(self, scope, event_id, state, text):
-        if not purchase_selected(text) or not re.search(
-                r'(?<!\w)(?:الموديلين|الموديلان|(?:هذن|هذني|هذول|هاي)\s*(?:ال)?(?:ثنين|اثنين|تنين)(?:هن|هم)?)(?!\w)', text):
+        clean_p = checkout.normalized(text or '').strip(' .،!؟?')
+        bare_both = bool(re.fullmatch(
+            r'(?:(?:اي|أي|نعم|اريد|نريد|اخذ|ناخذ|ثبت(?:ي|يلي)?|احجز(?:ي|يلي)?)\s+)*'
+            r'(?:ال)?(?:ثنينهم|اثنينهم|تنينهم|ثنتينهم|اثنتينهم|اثنينهن|ثنينهن|كلاهما|كلهم|كلهن)',
+            clean_p,
+        ))
+        if not bare_both and (not purchase_selected(text) or not re.search(
+                r'(?<!\w)(?:الموديلين|الموديلان|(?:هذن|هذني|هذول|هاي)\s*(?:ال)?(?:ثنين|اثنين|تنين)(?:هن|هم)?)(?!\w)', text)):
             return ()
         recent = self.store.db.execute("""SELECT photo.id FROM sales_v2_events AS photo
             JOIN sales_v2_events AS current ON current.scope=photo.scope AND current.id=?
@@ -691,7 +697,7 @@ class Runtime:
                     and not explicit_cancellation(text_now)
                     and not checkout.is_existing_order_followup(text_now)):
                 upsell_rows = self.store.db.execute(
-                    "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 6",
+                    "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
                     (scope.key,),
                 ).fetchall()
                 active_upsell = None
@@ -721,7 +727,7 @@ class Runtime:
                         or product_variants.requested(text_now)['colors']
                         or product_variants.requested(text_now)['sizes']
                         or checkout.is_confirmation(text_now)
-                        or re.search(r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|نعم|اي|اوكي?|تمام)', clean_u)
+                        or re.search(r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها)|وي[اه]?\s+(?:ال)?طلب|نعم|اي|اوكي?|تمام)', clean_u)
                     )
                     if declines_u or gives_choice_u:
                         return dict(
@@ -905,11 +911,12 @@ class Runtime:
                 return dict(action='continue', state_version=snap['version'], alternatives_requested=True,
                             all_models_requested=all_models)
             # Explicit category switch / multi-category photo browse (e.g. "اريد تراك مو كوت",
-            # "روب اسود قديفه ممكن صوره اله", "سنه بناتي فستان أو بدله دز صور وسعر", "اريد السوت"):
+            # "روب اسود قديفه ممكن صوره اله", "سنه بناتي فستان أو بدله دز صور وسعر", "اريد السوت", "الاتراكات"):
             # route to matching products in the requested category instead of sending stale focus photos!
             if text_turn and not state.get('order_id') and not ({'phone', 'address'} & set(captured.get('fields') or ())):
-                clean_now = checkout.normalized(text_now)
-                asked_cats = catalog_profile.query_types(text_now)
+                clean_now = checkout.normalized(text_now).replace('ؤ', 'و')
+                clean_now_cat = re.sub(r'(?<!\w)الاتراك', 'التراك', clean_now)
+                asked_cats = catalog_profile.query_types(clean_now_cat)
                 focus_cat = catalog_profile.effective_family(focus_product) if focus_product else ''
                 focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', '')) if focus_product else ''
                 focus_cats = {c for c in (focus_cat, focus_name_cat) if c}
@@ -938,12 +945,13 @@ class Runtime:
                     )
                 )
                 wants_cat_photos = bool(
-                    catalog_photo_request(text_now)
+                    catalog_photo_request(clean_now_cat)
                     or re.search(
                         r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+'
-                        r'|(?:دز(?:ي|يلي|لي)?|ارسل(?:ي|يلي)?|شوف(?:ي|يني|يلي)?|وريني|راويني|اشوف|وين[هة]?|ممكن\s+صور|صور[هة]?\s+(?:ال[هة]|وسعر))'
-                        r'|(?:اريد|رايد[هة]?|عدكم|عندكم|اكو)\s+(?:ال)?(?:تراك|فستان|دشداش|روب|سوت|طقم|بدل[هة]|قمصل|كوت|جاكيت|تنور|كيلوت|كيلووات|عباي|عباء|بنطرون|قميص)',
-                        clean_now,
+                        r'|(?:دز(?:ي|يلي|لي|هم|يهم)?|ارسل(?:ي|يلي|هم)?|شوف(?:ي|يني|يلي|و|وا)?|وريني|راويني|اشوف|وين(?:ه|ها|هم)?|ممكن\s+صور|صور[هة]?\s+(?:ال[هة]|وسعر)|صورهم)'
+                        r'|(?:اريد|رايد[هة]?|عدكم|عندكم|اكو)\s+(?:ال)?(?:تراك|فستان|دشداش|روب|سوت|طقم|بدل[هة]|قمصل|كوت|جاكيت|تنور|كيلوت|كيلووات|عباي|عباء|بنطرون|قميص)'
+                        r'|^(?:ال)?(?:تراكات|فساتين|قماصل|اطقم|سوتات|بدلات|تنانير|كيلوتات)$',
+                        clean_now_cat,
                     )
                 )
                 is_price_only_switch = bool(
@@ -1067,11 +1075,41 @@ class Runtime:
                         recent_pitched_ids.append(cpid)
                 if recent_pitched_ids:
                     break
-            last_staff_clean = checkout.normalized(last_staff)
+            last_staff_clean = checkout.normalized(last_staff).replace('ؤ', 'و')
+            text_now_norm_w = checkout.normalized(text_now).replace('ؤ', 'و')
+            # Bind focus when buyer confirms ("اي نعم" / "اوك") a single model the bot just explicitly named
+            # (CONV #10: bot asked "قصدج تراك الطباقات الأحمر؟" -> customer "اي نعم" -> must NOT ask for photo again!)
+            if (not focus and not state.get('order_id') and text_turn and not decline
+                    and (checkout.is_confirmation(text_now) or iraqi_alt_yes) and last_staff_clean):
+                named_in_staff = []
+                for pid_c, p_c in catalog.products.items():
+                    if p_c.get('status', 'active') != 'active' or product_albums.stock_state(p_c) != 'available':
+                        continue
+                    pn = checkout.normalized(p_c.get('product_name') or '').strip()
+                    if len(pn) >= 5 and (pn in last_staff_clean or any(
+                        tok in last_staff_clean for tok in (pn.replace('بناتي ', ''), pn.replace('ولادي ', '')) if len(tok) >= 6
+                    )):
+                        named_in_staff.append(pid_c)
+                if len(named_in_staff) == 1:
+                    confirmed_pid = named_in_staff[0]
+                    def _focus_confirmed_named(cur_state):
+                        cur_state['focus_product_id'] = confirmed_pid
+                        cur_state['focus_source'] = 'presentation'
+                        return {'product_id': confirmed_pid}
+                    self.store.apply(scope, f'confirmed-named-focus:{event_id}', snap['version'],
+                                     dict(product_id=confirmed_pid), _focus_confirmed_named)
+                    snap = self.store.snapshot(scope)
+                    state = snap['data']
+                    context['state'] = state
+                    focus = confirmed_pid
+                    focus_product = catalog.products.get(focus) or {}
+                    reference = dict(status='known', source='presentation', product_id=confirmed_pid)
+                    context['reference'] = reference
             staff_pitched_other = bool(
                 re.search(
-                    r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+اشوف|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك]'
-                    r'|تصفي[هة].{0,25}بـ?\s*\d|اذا\s+ضفتي[هة]|تضيفين[هة]\s+ويا|قمصل[هة]\s+ثاني[هة])',
+                    r'(?:موديل(?:ات)?\s+(?:ثاني|بديل|غير)|اشوفل[جك]\s+موديل|تحب(?:ين)?\s+(?:اشوف|تشوف)|ادزل[جك]\s+(?:صور|موديل)|اعرضل[جك]'
+                    r'|تصفي[هة].{0,25}بـ?\s*\d|اذا\s+ضفتي[هة]|تضيفين[هة]\s+ويا|قمصل[هة]\s+ثاني[هة]'
+                    r'|(?:عندي|عندنا|عدنا|متوفر[هة]?\s+(?:عندنا|عدنا))\s+(?:تراك|اطقم|طقم|فستان|فساتين|قماصل|قمصل|موديل))',
                     last_staff_clean,
                 )
             )
@@ -1092,8 +1130,8 @@ class Runtime:
                     or product_variants.requested(text_now)['colors']
                     or product_variants.requested(text_now)['sizes']
                     or re.search(
-                        r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|دوريلي|دورلي|دوري|اشوف)',
-                        checkout.normalized(text_now),
+                        r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|شوفو|دوريلي|دورلي|دوري|اشوف|وينهم|صورهم)',
+                        text_now_norm_w,
                     )
                 )
             )
@@ -1101,8 +1139,8 @@ class Runtime:
                 (recent_pitched_ids or staff_pitched_other)
                 and not decline and not captured.get('fields')
                 and re.search(
-                    r'(?<!\w)(?:وين[هة]|وينها|اشوف[هة]?|اشوفها|اريد\s+اشوف|ممكن\s+اشوف|(?:دز|دزي|دزيلي|دزلي|ارسل|ارسلي)\s+(?:ال)?صور[هة]?|وريني|راويني|شوفيني|الموديل\s+الثاني)(?!\w)',
-                    checkout.normalized(text_now),
+                    r'(?<!\w)(?:وين[هة]|وينها|وينهم|اشوف[هة]?|اشوفها|اشوفهم|شوفو|شوفوا|اريد\s+اشوف|ممكن\s+اشوف|صورهم|(?:دز|دزي|دزيلي|دزلي|دزهم|دزيهم|ارسل|ارسلي|ارسلهم)\s*(?:ال)?صور[هة]?|ممكن\s+صورهم|وريني|راويني|شوفيني|الموديل\s+الثاني)(?!\w)',
+                    text_now_norm_w,
                 )
             )
             alternatives_requested = bool(text_turn and focus and (

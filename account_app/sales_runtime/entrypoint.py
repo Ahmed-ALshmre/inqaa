@@ -144,10 +144,17 @@ class Entrypoint:
             return self.handoff_service(scope,event['id'],'customer_requested_human')
         meta_prepurchase_return_faq = bool(
             not state.get('order_id')
-            and re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
             and not re.search(
                 r'اجاني|وصلني|جاني|جتني|غلط|مبدلين|تالف|مشكوك|طلبي|حجزي|اشتريت|استلمت|رجعيلي|رجعولي',
                 clean,
+            )
+            and (
+                re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
+                or (
+                    re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
+                    and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|صغير|كبير|فحص|قيس|قياس', clean)
+                    and not re.search(r'استبدال|تبديل|نبدل|ابدل|تبدل', clean)
+                )
             )
         )
         if exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq:

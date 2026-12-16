@@ -146,8 +146,10 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.meta: never expose internal warehouse/system wording or unnatural Iraqi phrasing')
     if proof.get('store_id') == 'baraah-kids' and re.search(r'(?<!\w)(?:(?:[وبل])?ال|و)?(?:كيلوت|عباي[هة]|دشداش[هة])(?!\w)', text):
         raise ValueError('reply.store_scope: baraah-kids sells children wear only; never mention women garments')
-    image_request=(r'(?:دز\w*|ارس\w*).{0,35}(?:صور|سكرين|اسم\s*الموديل)'
-                   r'|(?:ممكن|احتاج|ابعثي).{0,8}(?:صور|سكرين)')
+    # Match ONLY requests asking the CUSTOMER to send a photo/screenshot/name — NEVER the bot
+    # saying "دزيتلج صورة" / "دزيتلج بالصورة" / "ارسلتلج صورة" ("I just sent you the photo")!
+    image_request=(r'(?<!\w)(?:دز(?:ي|يلي|لي|ولنا|ولي|لنا|يها|ه|ها|وه)|ارسل(?:ي|يلي|لي|ولنا|ولي|لنا)|ابعت(?:ي|لي)|ابعث(?:ي|لي))(?!\w).{0,35}(?:صور|سكرين|اسم\s*الموديل)'
+                   r'|(?:ممكن|احتاج|نحتاج)\s+(?:ت(?:دز|رسل|بعث)\w*\s+)?(?:صور|سكرين)')
     if re.search(image_request, text) and proof.get('photos_attached'):
         raise ValueError('reply.question: catalog photos were just attached; ask which sent model they like instead of asking for a photo')
     if proof.get('photos_attached') and re.search(

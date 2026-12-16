@@ -77,10 +77,19 @@ def product_fact(product,field):
                     value = label
                     break
     else:value=sales_answers.field_fact(product,field)
-    if not value and field in {'fabric_feel','season'}:
-        recorded='\n'.join(customer_copy.fact(product.get(k)) for k in ('fabric','fit_notes','notes','description'))
-        pattern=r'ثخين|ثقيل|سميك|خفيف|بارد|ناعم' if field=='fabric_feel' else r'شتوي|صيفي|بهاري|خريفي'
-        value='، '.join(line for line in re.split(r'[.\n،]',recorded) if len(line)<=220 and re.search(pattern,line))
+    if not value and field in {'fabric_feel','season','lining'}:
+        recorded='\n'.join(customer_copy.fact(product.get(k)) for k in ('fabric','fit_notes','notes','description','product_name'))
+        if field == 'fabric_feel':
+            pattern = r'ثخين|ثقيل|سميك|خفيف|بارد|ناعم|مبطن|بطان[هة]|فرو|شتو|شتائ|داف[يئ]|قطن|جنز|جينز|صوف|قديف|مخمل|مطري|و?وتر\s*بروف'
+            value = '، '.join(line.strip() for line in re.split(r'[.\n،]', recorded) if line.strip() and len(line) <= 220 and re.search(pattern, line))
+            if not value:
+                value = customer_copy.fact(product.get('fabric'))
+        elif field == 'lining':
+            pattern = r'مبطن|بطان[هة]|فرو|بدون\s+بطان|غير\s+مبطن'
+            value = '، '.join(line.strip() for line in re.split(r'[.\n،]', recorded) if line.strip() and len(line) <= 220 and re.search(pattern, line))
+        else:
+            pattern = r'شتوي|شتائي|صيفي|بهاري|خريفي'
+            value = '، '.join(line.strip() for line in re.split(r'[.\n،]', recorded) if line.strip() and len(line) <= 220 and re.search(pattern, line))
     return dict(field=field,value=value) if value not in (None,'') else None
 
 

@@ -383,23 +383,47 @@ def availability_error(text, context):
     if not context:
         return False
     available = context['available']
+    uses_months = any(str(row.get('size') or '').endswith(' شهر') for row in available)
     for clause in re.split(r'[.،؛\n]+', variants.normalized(text)):
         if clause.rstrip().endswith(('؟', '?')):
             continue
         if not re.search(r'متوفر|موجود|اكدر احجز|اكو', clause) or re.search(
                 r'(?<!\w)(?:مو|ما|غير|لا|ماكو|نفذ|خلص)(?!\w)', clause):
             continue
+        # Clauses describing OTHER/alternative models (e.g. "أرفقتلج هالموديلات المتوفرة لعمر 4 سنوات")
+        # must NOT be validated against the rejected/OOS focus product's warehouse stock!
+        if re.search(r'بديل|بدائل|موديل(?:ات)?\s+(?:ثاني|اخر|غير|بديل)|الموديلات\s+المتوفرة|ارفق|المرفق|غير\s+موديل', clause):
+            continue
         named = variants.requested(clause)
+        clause_sizes = list(named['sizes'])
+        if not clause_sizes and uses_months:
+            age_y = variants.child_age(clause)
+            if age_y is not None:
+                clause_sizes = [f'{round(float(age_y) * 12)} شهر']
         colors = named['colors'] or ([context['color']] if context['color'] else [])
-        raw_sizes = named['sizes'] or ([context['size']] if context['size'] else [])
-        sizes = [resolve_age_stock_size(available, s) for s in raw_sizes]
+        norm_colors = {variants.normalized(c) for c in colors if c}
+        raw_sizes = clause_sizes or ([context['size']] if context['size'] else [])
+        sizes = []
+        for s in raw_sizes:
+            s_norm = s
+            if uses_months and s_norm and not str(s_norm).strip().endswith(' شهر'):
+                age_y = variants.child_age(str(s_norm))
+                if age_y is None:
+                    age_y = variants.year_size(str(s_norm))
+                if age_y is not None:
+                    s_norm = f'{round(float(age_y) * 12)} شهر'
+                else:
+                    cm_m = chinese_kids_months(s_norm)
+                    if cm_m is not None:
+                        s_norm = f'{cm_m} شهر'
+            sizes.append(resolve_age_stock_size(available, s_norm))
         # A color by itself can be confirmed while a size is still open.
-        explicit = bool(named['colors'] or named['sizes'])
+        explicit = bool(named['colors'] or clause_sizes)
         quantity = context.get('requested_quantity') or 1
-        matching = [row for row in available if (not colors or row['color'] in colors)
+        matching = [row for row in available if (not norm_colors or variants.normalized(row['color']) in norm_colors)
                     and (not sizes or row['size'] in sizes)]
         ctx_size = resolve_age_stock_size(available, context['size']) if context.get('size') else ''
-        same_choice = (not explicit or (colors == [context['color']] and sizes == [ctx_size]))
+        same_choice = (not explicit or (norm_colors == ({variants.normalized(context['color'])} if context.get('color') else set()) and sizes == [ctx_size]))
         if not matching or (same_choice and colors and sizes and sum(row['quantity'] for row in matching) < quantity):
             return True
     return False

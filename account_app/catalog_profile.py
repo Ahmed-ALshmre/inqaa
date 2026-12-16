@@ -36,7 +36,7 @@ def shoe(product):
 
 
 def query_types(text):
-    text=str(text or '').translate(str.maketrans('أإآة','اااه')).lower()
+    text=str(text or '').translate(str.maketrans('أإآةؤ','اااهو')).lower()
     patterns={'shoes':r'حذاء|احذيه|جوتي|قندر|نعال|صندل|\bshoes?\b|sneaker',
         'bags':r'حقيب|حقائب|جنط|شنط|\bbags?\b','tracksuits':r'تراك(?:ات)?|tracksuit',
         'dishdasha':r'دشداش|دشاديش','robes':r'(?<!\w)(?:ال)?روب(?:ات)?(?!\w)',
@@ -48,7 +48,7 @@ def query_types(text):
     hits=[]
     for kind,pattern in patterns.items():
         for hit in re.finditer(pattern,text):
-            if not re.search(r'(?:ما\s*اريد|ماريد|مو|بدل|بغير|بدون|لا)\s*(?:ال)?$',text[max(0,hit.start()-20):hit.start()]):
+            if not re.search(r'(?<!\w)(?:ما\s*اريد|ماريد|مو|بدل|بغير|بدون|لا)\s*(?:ال)?$',text[max(0,hit.start()-20):hit.start()]):
                 hits.append((hit.start(),kind))
     hits.sort(key=lambda item: item[0])
     return list(dict.fromkeys(kind for _, kind in hits))

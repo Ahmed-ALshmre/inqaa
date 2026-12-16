@@ -80,6 +80,10 @@ def size_choice_text(value):
 def normalize_age_words(value):
     """Written numbers need an age unit; prices and unrelated counts stay intact."""
     text = normalized(value)
+    # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال")
+    # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
+    text = re.sub(r'(\d{1,2}(?:\.\d+)?)\s*(?:سوات|سنوان|ساڵ|سال)(?!\w)', r'\1 سنوات', text)
+    text = re.sub(r'(\d{1,2})\s*ال\s*(\d{1,2})\s*(?=سنوات|سن[هة]|سنين)', r'\1 الي \2 ', text)
     # Iraqi declarations also put the unit first: "سنه 3، سنه 5".
     # Do not let the standalone word "سنة" become a separate one-year child.
     def unit_first(hit):
