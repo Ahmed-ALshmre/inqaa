@@ -113,6 +113,10 @@ def declarations(text, previous):
             phone = checkout.PHONE.search(line.translate(checkout.DIGITS))
             if phone:
                 parsed.update(checkout.contact_fields(line[phone.end():].strip(' ،,.'), current))
+                if not parsed.get('address') and re.search(r'[،,]', line[:phone.start()]):
+                    before_phone = re.split(r'[،,]', line[:phone.start()])[-1].strip(' .:')
+                    if before_phone:
+                        parsed.update(checkout.contact_fields(before_phone, current))
         if parsed.get('province') and current.get('province') not in {None, '', parsed['province']}:
             # A new province alone cannot silently reuse the old locality.
             if not parsed.get('address'):

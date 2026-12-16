@@ -519,8 +519,9 @@ class Responses:
         # answer directly with the owner's zero-risk door-inspection policy (no post-delivery return/exchange)
         # plus focus product price & next step instead of pausing silently (CONV #5 Dec 15, CONV #22 Dec 16).
         is_door_refusal_faq = bool(
-            re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
-            and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|صغير|كبير|فحص|قيس|قياس', clean)
+            (re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
+             or re.search(r'(?:بدون|بلا)\s*(?:ما\s*)?(?:ا?دفع|يدفع|ندفع)\s*(?:ال)?توصيل', clean))
+            and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|ما\s*صار|ماصار|صغير|كبير|فحص|قيس|قياس', clean)
             and not re.search(r'استبدال|تبديل|نبدل|ابدل|تبدل', clean)
         )
         if (mode == 'continue' and not snap['data'].get('order_id')
@@ -1352,7 +1353,8 @@ class Responses:
         # CONV #29 "عمر 7 سنوات" on 2-6y): when the buyer's child age is outside this model's range
         # (or out of warehouse stock), immediately attach 2-3 real photos of in-stock models for that exact age!
         if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
-                and not feedback and not photo_prefix and not quote_turn and not contact_turn):
+                and not feedback and not photo_prefix and not quote_turn and not contact_turn
+                and len(lines) <= 1 and len(product_variants.child_ages(current)) <= 1):
             asked_age_y = product_variants.child_age(current)
             if asked_age_y is not None:
                 asked_age_m = round(float(asked_age_y) * 12)
@@ -1952,8 +1954,26 @@ class Responses:
         elif outcome.get('contact_turn') and not requested and not quote_turn and not feedback and (
                 getattr(type(self.writer), 'structured_sales', False)):
             if not question:
-                return dict(action='skipped')
-            if question.startswith('contact.'):
+                if state.get('order_id'):
+                    return dict(action='skipped')
+                # NEVER go silent when a customer just sent their phone/address before booking!
+                if cart_missing:
+                    miss_f = cart_missing[0]
+                    if miss_f.endswith('.color'):
+                        ask_c = ('باقي بس تأكدلي اللون المطلوب أخي حتى أثبتلك الطلب مباشرةً 🌷'
+                                 if customer_gender == 'male'
+                                 else 'باقي بس تأكديلي اللون المطلوب عيوني حتى أثبتلج الطلب مباشرةً 🌷')
+                    else:
+                        ask_c = ('باقي بس تأكدلي القياس أو العمر المطلوب أخي حتى أثبتلك الطلب مباشرةً 🌷'
+                                 if customer_gender == 'male'
+                                 else 'باقي بس تأكديلي القياس أو العمر المطلوب عيوني حتى أثبتلج الطلب مباشرةً 🌷')
+                    parts = [dict(type='text', text=ask_c, question_field=miss_f, question_key=miss_f, question_stage='contact')]
+                else:
+                    ask_ok = ('وصلتني بياناتك أخي 🌷 تحب أثبتلك الطلب هسه؟'
+                              if customer_gender == 'male'
+                              else 'وصلتني بياناتج عيوني 🌷 تحبين أثبتلج الطلب هسه؟')
+                    parts = [dict(type='text', text=ask_ok, question_field='purchase_intent', question_key='purchase_intent', question_stage='contact')]
+            elif question.startswith('contact.'):
                 final_detail = set(missing) == {question} or question == 'contact.details'
                 parts = [dict(type='text', text=checkout_question(question, customer_gender, final_detail=final_detail))]
             else:
@@ -2257,9 +2277,10 @@ class Responses:
                     None, current, requested=True, history=messages[:-1])
                 if market['matches']:
                     return self.catalog_offer_parts(catalog, self.store.snapshot(scope)['data'], market)
-            # Batch 3 rescue (rev#16542 "عمر سنتين"): when an image is unresolved but customer
-            # states a child's age in baraah-kids, keep the sale alive with matching catalog photos!
-            if scope.store == 'baraah-kids' and product_variants.child_age(current) is not None:
+            # Batch 3 rescue (rev#16542 "عمر سنتين"): when an image is unresolved (NO matched photos yet!)
+            # and customer states a child's age in baraah-kids, keep the sale alive with matching catalog photos!
+            if (scope.store == 'baraah-kids' and not (outcome.get('pending_matched_ids') or [])
+                    and product_variants.child_age(current) is not None):
                 age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
                 if age_hits:
                     g_res = self._customer_gender(scope, current, messages)
@@ -2402,6 +2423,22 @@ class Responses:
         if not requested and outcome.get('latest_verified_image') and weight_fit(product, current):
             requested = ['sizes']
         if not requested:
+            # NEVER go silent when a customer sends address/phone while a multi-photo batch is pending!
+            from .contact import declarations as _contact_declarations
+            if _contact_declarations(current, contact):
+                g_pend = self._customer_gender(scope, current, messages)
+                if pending_ids:
+                    names = [customer_copy.fact((catalog.products[pid].get('product_name') or '')) for pid in pending_ids[:3]]
+                    names = [n for n in names if n]
+                    nm_str = ' أو '.join(names) if names else 'الموديلات اللي دزيتيها'
+                    ask_p = (f'تدلل أخي 🌷 بس أكدلي يا موديل من ({nm_str}) والقياس واللون اللي تريد نثبتهم إلك؟'
+                             if g_pend == 'male'
+                             else f'تدللين عيوني 🌷 بس أكديلي يا موديل من ({nm_str}) والقياس واللون اللي تريدين نثبتهم إلج؟')
+                else:
+                    ask_p = ('تدلل أخي 🌷 بس دزلي صورة أو اسم الموديل اللي تريده والقياس حتى أثبتلك الطلب مباشرة؟'
+                             if g_pend == 'male'
+                             else 'تدللين عيوني 🌷 بس دزيلي صورة أو اسم الموديل اللي تريدينه والقياس حتى أثبتلج الطلب مباشرة؟')
+                return [dict(type='text', text=ask_p, question_field='product', question_key='product', question_stage='photo-contact-clarify')]
             return dict(action='skipped')
 
         facts = []
@@ -2715,6 +2752,25 @@ class Responses:
             repaired = self.soft_repair_parts(raw_parts, context, catalog, strict)
             if repaired:
                 return repaired
+        # Safe unresolved-product recovery (R#6 Dec 16 Meta quick-reply "جاكيت بحجم أكبر" + "تكلفة التوصيل"):
+        if (context.get('mode') == 'continue' and context.get('question_field') == 'product'
+                and context.get('progress', {}).get('product_unresolved')):
+            g_un = context.get('customer_gender') or 'female'
+            if 'delivery_fee' in (context.get('amounts') or {}) and set(context['amounts'].keys()) == {'delivery_fee'}:
+                un_txt = ('التوصيل {{delivery_fee}} لكل المحافظات 🌷 دزلي صورة الموديل اللي عجبك أو گوللي شكد العمر المطلوب حتى أساعدك؟'
+                          if g_un == 'male'
+                          else 'التوصيل {{delivery_fee}} لكل المحافظات 🌷 دزّيلي صورة الموديل اللي عجبج أو گوليلي شكد العمر المطلوب حتى أساعدج؟')
+            elif not context.get('amounts'):
+                un_txt = ('يا هلا بيك أخي 🌷 دزلي صورة الموديل اللي عجبك أو گوللي شكد العمر المطلوب حتى أساعدك؟'
+                          if g_un == 'male'
+                          else 'يا هلا بيج عيوني 🌷 دزّيلي صورة الموديل اللي عجبج أو گوليلي شكد العمر المطلوب حتى أساعدج؟')
+            else:
+                un_txt = ''
+            if un_txt:
+                try:
+                    return self.validate_parts([dict(type='text', text=un_txt)], context, catalog, strict)
+                except ValueError:
+                    pass
         # Final safe checkout rescue: NEVER kill a ready-to-book buyer (e.g. "تمام اريد احجزها")
         # when all facts are settled and only contact info is needed!
         q_rec = context.get('question_field')

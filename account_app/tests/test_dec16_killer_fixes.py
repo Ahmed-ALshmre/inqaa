@@ -454,6 +454,137 @@ class Dec16KillerFixesTests(unittest.TestCase):
                 dict(photos_attached=True),
             )
 
+    def test_16_multiphoto_batch_of_4_clears_pending_when_customer_picks_by_name(self):
+        # SIM 4 fix: 4 photos sent together (P034, P039, P036, UNKNOWN) -> T2 names P039 + P036 ->
+        # MUST clear pending_photo and add BOTH to cart instead of dumping random age-10 photos!
+        db = _make_db()
+        prods = _sample_baraah_products()
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=lambda ctx: dict(
+                intent='buy',
+                changes=[
+                    dict(new_line=True, values=dict(product_id='P039', color='أزرق', age_months=120)),
+                    dict(new_line=True, values=dict(product_id='P036', color='رصاصي', age_months=120)),
+                ],
+                contact={}, answer=dict(facts=[], question_field=None),
+            ),
+            writer=FakeWriter(), product_photos=_photos_fn,
+            media=lambda scope, kind, ref, cat: dict(status='ambiguous', product_ids=['P034', 'P039', 'P036'], unmatched_count=1),
+        )
+        entry.migrate()
+        r1 = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim4',
+            message_id='m1', media_kind='image', media_ref=['https://i/1', 'https://i/2', 'https://i/3', 'https://i/4'],
+            text='السلام عليكم ذني الاربع موديلات متوفرات عمر 10 سنوات وبشكد كل واحد؟',
+        )
+        self.assertEqual(r1['action'], 'media_unresolved')
+        r2 = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim4',
+            message_id='m2', text='اريد طقم الجنز عمر 10 سنوات والجاكيت الصوف رصاصي عمر 10 سنوات',
+        )
+        self.assertEqual(r2['action'], 'continue')
+        snap = entry.store.snapshot(Scope('baraah-kids', 'zernio', 'acc', 's-sim4'))
+        cart_pids = {line['product_id'] for line in snap['data']['cart']}
+        self.assertEqual(cart_pids, {'P039', 'P036'}, f'Both picked models must enter cart! got {snap["data"]["cart"]}')
+
+    def test_17_multi_product_two_ages_message_never_triggers_false_oos_on_baby_item(self):
+        # SIM 2 T06 fix: "اريد قمصلة المدرسة السودة عمر 6 سنوات وقمصلة البيبي النيلي عمر 3 سنوات ونص"
+        # MUST NOT falsely test 6y against P035 (1-4y) and reject the booking!
+        db = _make_db()
+        prods = _sample_baraah_products()
+        for p in prods:
+            if p['product_id'] == 'P035':
+                p['ad_ids'] = ['120252420651730095']
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=lambda ctx: dict(
+                intent='buy',
+                changes=[
+                    dict(new_line=True, values=dict(product_id='P034', color='أسود', age_months=72)),
+                    dict(new_line=True, values=dict(product_id='P035', color='نيلي', age_months=42)),
+                ],
+                contact={}, answer=dict(facts=[], question_field=None),
+            ),
+            writer=FakeWriter(), product_photos=_photos_fn,
+        )
+        entry.migrate()
+        r = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim2-multi',
+            message_id='m1',
+            text='اريد قمصلة المدرسة السودة عمر 6 سنوات وقمصلة البيبي النيلي عمر 3 سنوات ونص\nكربلاء حي الحسين 07801112233',
+            ad={'ad_id': '120252420651730095'},
+        )
+        self.assertEqual(r['action'], 'booked', f'Multi-age 2-item booking MUST commit cleanly! got {r}')
+
+    def test_18_single_cart_line_color_saved_even_after_focus_moved_to_another_photo(self):
+        # SIM 1 T07 fix: P028 in cart (no color), focus moved to P032 (red only) ->
+        # customer says "القطعه الرصاصي 8-9" -> P028 in cart MUST receive color='رصاصي'!
+        db = _make_db()
+        prods = _sample_baraah_products()
+        for p in prods:
+            if p['product_id'] == 'P028':
+                p['colors'] = 'رصاصي، فستقي'
+        calls = {'n': 0}
+        def dec(ctx):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                return dict(intent='continue', changes=[dict(values=dict(product_id='P028', age_months=102))],
+                            contact={}, answer=dict(facts=[], question_field=None))
+            return dict(intent='continue', changes=[], contact={}, answer=dict(facts=[], question_field=None))
+        media_seq = iter([
+            dict(status='matched', product_id='P028', product_ids=['P028']),
+            dict(status='matched', product_id='P032', product_ids=['P032']),
+        ])
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=dec, writer=FakeWriter(), product_photos=_photos_fn,
+            media=lambda sc, k, r, c: next(media_seq),
+        )
+        entry.migrate()
+        entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim1-col',
+                      message_id='m1', media_kind='image', media_ref='https://i/p28', text='عمر 8-9')
+        entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim1-col',
+                      message_id='m2', media_kind='image', media_ref='https://i/p32', text='شكد سعره')
+        entry.receive(store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-sim1-col',
+                      message_id='m3', text='القطعه الرصاصي 8-9')
+        snap = entry.store.snapshot(Scope('baraah-kids', 'zernio', 'acc', 's-sim1-col'))
+        self.assertEqual(snap['data']['cart'][0].get('color'), 'رصاصي')
+
+    def test_19_live_r3_return_without_delivery_fee_answers_policy_without_pausing(self):
+        # Live R#3: "اذا ماعجبني لو ماصار عادي ارجعه او بدون مادفع توصيل" (no explicit "مندوب", no order yet)
+        db = _make_db()
+        prods = _sample_baraah_products()
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=lambda ctx: dict(intent='continue', changes=[], contact={}, answer=dict(facts=[], question_field=None)),
+            writer=FakeWriter(), product_photos=_photos_fn,
+        )
+        entry.migrate()
+        r = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-live-r3',
+            message_id='m1', text='اذا ماعجبني لو ماصار عادي ارجعه او بدون مادفع توصيل',
+            ad={'ad_id': '120252420612220095'},
+        )
+        self.assertEqual(r['action'], 'continue', f'Pre-purchase return-without-delivery-fee Q must NOT pause! got {r}')
+
+    def test_20_live_r6_meta_quick_reply_no_focus_recovers_instead_of_crashing(self):
+        # Live R#6: Meta quick-reply "هل يمكنني الحصول على جاكيت بحجم أكبر؟\nكم تبلغ تكلفة التوصيل إلى محافظتي؟"
+        db = _make_db()
+        prods = _sample_baraah_products()
+        w_bad = StrictFailingWriter(lambda ctx: [dict(type='text', text='???')])
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=lambda ctx: dict(intent='continue', changes=[], contact={}, answer=dict(facts=[dict(product_id='@store', field='delivery_fee')], question_field='product')),
+            writer=w_bad, product_photos=_photos_fn,
+        )
+        entry.migrate()
+        r = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-live-r6',
+            message_id='m1', text='هل يمكنني الحصول على جاكيت بحجم أكبر؟\nكم تبلغ تكلفة التوصيل إلى محافظتي؟',
+        )
+        self.assertEqual(r['action'], 'continue', f'Meta quick-reply must recover cleanly! got {r}')
+
 
 if __name__ == '__main__':
     unittest.main()

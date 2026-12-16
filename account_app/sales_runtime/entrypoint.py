@@ -151,8 +151,9 @@ class Entrypoint:
             and (
                 re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
                 or (
-                    re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
-                    and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|صغير|كبير|فحص|قيس|قياس', clean)
+                    (re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
+                     or re.search(r'(?:بدون|بلا)\s*(?:ما\s*)?(?:ا?دفع|يدفع|ندفع)\s*(?:ال)?توصيل', clean))
+                    and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|ما\s*صار|ماصار|صغير|كبير|فحص|قيس|قياس', clean)
                     and not re.search(r'استبدال|تبديل|نبدل|ابدل|تبدل', clean)
                 )
             )
@@ -345,6 +346,14 @@ class Entrypoint:
                     return self.finish_turn(scope, event['id'])
                 if observed.get('verified_pair') and not current.get('order_id') and self.runtime.requested_photo_pair(
                         scope, event['id'], current, checkout.normalized(text)):
+                    return self.finish_turn(scope, event['id'])
+                obs_matched = list(dict.fromkeys(observed.get('product_ids') or []))
+                if (len(obs_matched) >= 2 and not current.get('order_id')
+                        and self.runtime.resolved_multi_photo_picks(
+                            self.load_catalog(store_id), obs_matched, checkout.normalized(text),
+                            has_contact=bool(declarations(text, current.get('contact') or {})),
+                            on_photo_turn=True,
+                        )):
                     return self.finish_turn(scope, event['id'])
                 if reference['status'] in {'known', 'provisional', 'unavailable'}:
                     return self.finish_turn(scope, event['id'])
