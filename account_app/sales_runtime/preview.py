@@ -96,9 +96,13 @@ class ImageObserver:
             latest_match = product_id
             positions[index] = verified[fingerprint] = dict(product_id=product_id, color=color,
                                                              fingerprint=fingerprint.hex())
+        # Position is customer evidence. A set sorted by product ID changes "the second one".
+        ordered_matches = list(dict.fromkeys(p['product_id'] for p in positions if p.get('product_id')))
         if unavailable or unresolved:
             status = 'ambiguous' if matches else 'unavailable' if unavailable else 'unknown'
-            observation = dict(status=status, product_ids=sorted(matches), positions=positions)
+            observation = dict(status=status, product_ids=ordered_matches, positions=positions)
+            if extracted_contact:
+                observation['contact'] = extracted_contact
             if self.match_album and not unavailable and not skipped_file and len(matches) <= 1 and 2 <= len(album_images) <= 4:
                 album = self.match_album(album_images, products)
                 product_id = album.get('product_id') if isinstance(album, dict) and album.get('product_found') else None
@@ -112,7 +116,7 @@ class ImageObserver:
                 return dict(status='contact_image', product_ids=[], contact=extracted_contact, positions=positions)
             return dict(status='sticker')
         observation = dict(status='matched' if len(matches) == 1 else 'ambiguous',
-                           product_ids=sorted(matches), positions=positions)
+                           product_ids=ordered_matches, positions=positions)
         if extracted_contact:
             observation['contact'] = extracted_contact
         if len(matches) == 2:

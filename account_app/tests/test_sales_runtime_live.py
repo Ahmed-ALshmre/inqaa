@@ -14,6 +14,20 @@ from account_app.sales_runtime.orders import CONFIRMATION
 from account_app.tests import test_chatwoot as fixtures
 
 
+def provider_context(content):
+    """Reassemble the static catalog and per-turn detail blocks actually sent to the provider."""
+    if isinstance(content, str):
+        return json.loads(content)
+    context = {}
+    for block in content:
+        assert block['type'] == 'text'
+        context.update(json.loads(block['text']))
+    details = {row['product_id']: row for row in context.get('focused_product_details', [])}
+    for product in context.get('products', []):
+        product.update(details.get(product['product_id'], {}))
+    return context
+
+
 class LiveSalesRuntimeTests(unittest.TestCase):
     sender = 'khuyoot::cw-1-3'
     phone = '07701234567'
@@ -180,8 +194,8 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.incoming(10, 'متوفر أزرق قياس 44؟')
         with patch.object(m.ai_transport, 'post', side_effect=[plan, wording, wording, wording]) as provider:
             self.work()
-        decision = json.loads(provider.call_args_list[0].kwargs['json']['messages'][1]['content'])
-        copy = json.loads(provider.call_args_list[1].kwargs['json']['messages'][1]['content'])
+        decision = provider_context(provider.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        copy = provider_context(provider.call_args_list[1].kwargs['json']['messages'][1]['content'])
         self.assertEqual(rows, decision['products'][0]['variant_stock'])
         self.assertEqual(3, copy['variant_stock']['selected_quantity'])
         self.assertEqual([rows[0]], copy['variant_stock']['available'])
@@ -206,7 +220,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         ]})
         with patch.object(m.ai_transport, 'post', side_effect=[decision, wording]) as model:
             self.assertEqual('continue', self.work()[1]['action'])
-        context = json.loads(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual(dict(status='known', source='auto_product', product_id='P1'), context['reference'])
         sent = [call.args[2][0] for call in self.transport.call_args_list]
         self.assertEqual(['text', 'text'], [part['type'] for part in sent])
@@ -230,7 +244,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assert_one_pending_burst()
             self.assertEqual('continue', self.work()[1]['action'])
             self.transport.assert_called_once()
-            self.assertEqual('حبيبتي، باقي بس رقم الموبايل حتى أثبت الحجز.',
+            self.assertEqual('عيوني، باقي بس رقم الموبايل حتى أثبتلج الحجز 🌷',
                              self.transport.call_args.args[2][0]['text'])
             self.incoming(13, self.phone)
             self.assertEqual('booked', self.work()[1]['action'])
@@ -326,7 +340,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
                 outcome = self.work()[1]
             self.assertFalse(outcome.get('needs_human'), outcome)
             model.assert_called_once()
-            context = json.loads(model.call_args.kwargs['json']['messages'][-1]['content'])
+            context = provider_context(model.call_args.kwargs['json']['messages'][-1]['content'])
             self.assertEqual('اذا القياس مايرهم ارجعه؟', context['customer_message'])
             parts = [call.args[2][0] for call in self.transport.call_args_list]
             self.assertEqual(('image', variants[1]['url']), (parts[0]['type'], parts[0]['url']))
@@ -364,7 +378,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual('continue', self.work()[1]['action'])
         model.assert_called_once()
         request = model.call_args.kwargs['json']
-        context = json.loads(request['messages'][-1]['content'])
+        context = provider_context(request['messages'][-1]['content'])
         self.assertEqual('P1', context['state']['focus_product_id'])
         self.assertEqual(phrase, context['event']['text'])
         self.assertTrue(context['recent_replies'])
@@ -402,10 +416,11 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual('continue', self.work()[1]['action'])
             self.assertEqual(2, model.call_count)
         sent = [call.args[2][0]['text'] for call in self.transport.call_args_list]
-        self.assertEqual(2, len(sent))
+        self.assertEqual(3, len(sent))
         self.assertIn('15 ألف', sent[0])
         self.assertIn('40 إلى 48', sent[1])
-        self.assertFalse(any('؟' in reply or 'دزي' in reply for reply in sent))
+        self.assertFalse(any('؟' in reply or 'دزي' in reply for reply in sent[:2]))
+        self.assertIn('موديل', sent[2])
         with m.app.app_context():
             db = m.get_db()
             state = json.loads(db.execute('SELECT data FROM sales_v2_scopes').fetchone()[0])
@@ -427,7 +442,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
              patch.object(m.ai_transport, 'post', side_effect=[price, timing]) as model:
             self.assert_one_pending_burst()
             self.assertEqual('continue', self.work()[1]['action'])
-        first_input = json.loads(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        first_input = provider_context(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual('يوصلن اليوم عنواني بغداد', first_input['customer_message'])
         sent = ' '.join(call.args[2][0]['text'] for call in self.transport.call_args_list)
         self.assertIn('من 24 ساعة إلى يومين', sent)
@@ -492,7 +507,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
                 self.model_response(dict(parts=['إي حبيبتي، قماشه دبل إيطالي. شنو قياسج؟']))]) as provider:
             outcome = self.work()[1]
         self.assertFalse(outcome.get('needs_human'), outcome)
-        context = json.loads(provider.call_args.kwargs['json']['messages'][-1]['content'])
+        context = provider_context(provider.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertEqual(['fabric'], context['requested_fields'])
         sent = ' '.join(call.args[2][0]['text'] for call in self.transport.call_args_list)
         self.assertIn('دبل إيطالي', sent)
@@ -525,7 +540,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
              patch.object(m.ai_transport, 'post', side_effect=[decision, wording]) as model:
             self.incoming(10, 'شنو قماشه؟', **image)
             self.assertEqual('continue', self.work()[1]['action'])
-        context = json.loads(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual(dict(status='known', source='image', product_id='P2'), context['reference'])
         sent = [call.args[2][0] for call in self.transport.call_args_list]
         self.assertEqual(['text', 'text'], [part['type'] for part in sent])
@@ -564,7 +579,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertIn('أكو قياس يناسبج', reply)
         self.assertIn('لون', reply)
         self.assertNotIn('شكد الوزن', reply)
-        context = json.loads(model.call_args.kwargs['json']['messages'][1]['content'])
+        context = provider_context(model.call_args.kwargs['json']['messages'][1]['content'])
         self.assertEqual('P1', context['verified_photo_product_id'])
         self.assertEqual(95, context['progress']['fit']['weight_kg'])
         with m.app.app_context():
@@ -608,7 +623,9 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual('continue', self.work()[1]['action'])
         self.assertEqual(2, model.call_count)
         self.assertEqual(['https://catalog.test/product_image/P2.jpg'],
-                         [call.args[2][0]['url'] for call in self.transport.call_args_list])
+                         [call.args[2][0]['url'] for call in self.transport.call_args_list
+                          if call.args[2][0]['type'] == 'image'])
+        self.assertEqual('text', self.transport.call_args_list[-1].args[2][0]['type'])
 
     def test_recent_staff_sold_out_reply_prevents_booking_against_conflicting_catalog(self):
         decision = self.model_response(dict(intent='continue'))
@@ -630,7 +647,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             dict(type='text', text='حبيبتي، أحتاج أتأكد من توفر هالموديل حتى أثبتلج الطلب.')]))
         with patch.object(m.ai_transport, 'post', side_effect=[buy, clarification]) as model:
             self.assertEqual('continue', self.work()[1]['action'])
-        context = json.loads(model.call_args.kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertTrue(context['stock_conflict'])
         self.assertIsNone(context['next_step']['field'])
         with m.app.app_context():
@@ -666,13 +683,13 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual('continue', self.work()[1]['action'])
             self.incoming(12, 'وزني 80')
             self.assertEqual('continue', self.work()[1]['action'])
-        photo_context = json.loads(model.call_args_list[2].kwargs['json']['messages'][-1]['content'])
+        photo_context = provider_context(model.call_args_list[2].kwargs['json']['messages'][-1]['content'])
         self.assertEqual('P2', photo_context['reference']['product_id'])
         self.assertEqual([], photo_context['state']['cart'])
         self.assertEqual(self.phone, photo_context['state']['contact']['phone'])
-        retry = json.loads(model.call_args_list[4].kwargs['json']['messages'][-1]['content'])
+        retry = provider_context(model.call_args_list[4].kwargs['json']['messages'][-1]['content'])
         self.assertIn('reply.fabric', retry['validation_feedback'])
-        fit_context = json.loads(model.call_args_list[-1].kwargs['json']['messages'][-1]['content'])
+        fit_context = provider_context(model.call_args_list[-1].kwargs['json']['messages'][-1]['content'])
         self.assertEqual({'stock': 'available', 'limited_stock': True, 'roomy_cut': True},
                          fit_context['value_facts']['fit_availability'])
         self.assertEqual('purchase_intent', fit_context['next_step']['field'])
@@ -732,7 +749,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         wording = self.model_response(dict(parts=[dict(type='text', text='سعره {{unit_price}}. شكد قياس تلبسين؟')]))
         with patch.object(m.ai_transport, 'post', side_effect=[plan, wording]) as model:
             self.assertEqual('continue', self.work()[1]['action'])
-        context = json.loads(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual('شكد سعره؟', context['event']['text'])
         self.assertIn(dict(actor='staff', text='قماشه قطني.'), context['recent_messages'])
         self.assertIn('15 ألف', self.transport.call_args_list[0].args[2][0]['text'])
@@ -765,7 +782,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         with patch.object(m.ai_transport, 'post', side_effect=[plan, wording]) as model:
             self.assert_one_pending_burst()
             self.assertEqual('continue', self.work()[1]['action'])
-        context = json.loads(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual('شكد سعره؟', context['event']['text'])
         self.assertIn(dict(actor='staff', text='قماشه قطني.'), context['recent_messages'])
         self.assertIn('15 ألف', self.transport.call_args_list[0].args[2][0]['text'])
@@ -779,7 +796,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             kind, result = self.work()
         self.assertEqual((live.JOB_KIND, 'booked'), (kind, result.get('action')), result)
         self.assertEqual(1, model.call_count)
-        request = json.loads(model.call_args.kwargs['json']['messages'][-1]['content'])
+        request = provider_context(model.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertIn(self.phone, request['event']['text'])
         self.assertIn('بدلي الماروني أزرق', request['event']['text'])
         self.assertEqual('P1', request['reference']['product_id'])
@@ -803,7 +820,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.transport.assert_called_once()
         self.notify.assert_called_once()
 
-    def test_sol_fails_once_and_verified_price_still_reaches_the_customer(self):
+    def test_verified_price_reaches_customer_without_consultation_during_outage(self):
         self.incoming(10, 'شكد سعره؟')
         failure = self.model_response(None, status=503)
         with patch.object(m.ai_transport, 'post', return_value=failure) as post:
@@ -811,8 +828,8 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertEqual(live.JOB_KIND, kind)
         self.assertEqual('continue', result.get('action'), result)
         models = [call.kwargs['json']['model'] for call in post.call_args_list]
-        self.assertEqual([m.MAIN_MODEL, BACKUP_MODEL, m.MAIN_MODEL], models)
-        self.assertTrue(all(call.kwargs['max_attempts'] == 1 for call in post.call_args_list))
+        self.assertEqual([m.MAIN_MODEL, m.MAIN_MODEL], models)
+        self.assertEqual([2,2], [call.kwargs['max_attempts'] for call in post.call_args_list])
         self.assertIn('15 ألف', self.transport.call_args_list[0].args[2][0]['text'])
         with m.app.app_context():
             db = m.get_db()
@@ -821,9 +838,10 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0])
         for suffix in ('', f'&after_id={incoming_id}'):
             response = self.client.get(f'/api/conversations/{self.sender}/messages?store_id=khuyoot{suffix}')
-            self.assertEqual({str(incoming_id): 'failed'}, response.get_json()['consultations'])
+            self.assertEqual({}, response.get_json()['consultations'])
 
     def test_sol_guides_rewrite_and_only_the_primary_text_is_sent(self):
+        self.start_patch(patch('account_app.sales_runtime.response.Responses.recover_wording', return_value=None))
         self.incoming(10, 'شكد سعره؟')
         guidance = 'اذكري سعر القطعة المثبت بالكتالوج واطلبي فقط الخطوة المحددة.'
         responses = [
@@ -837,8 +855,8 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         calls = [call.kwargs['json'] for call in post.call_args_list]
         self.assertEqual([m.MAIN_MODEL, m.MAIN_MODEL, BACKUP_MODEL, m.MAIN_MODEL],
                          [call['model'] for call in calls])
-        self.assertEqual('writer', json.loads(calls[2]['messages'][-1]['content'])['recovery']['stage'])
-        self.assertEqual(guidance, json.loads(calls[3]['messages'][-1]['content'])['consultant_guidance']['guidance'])
+        self.assertEqual('writer', provider_context(calls[2]['messages'][-1]['content'])['recovery']['stage'])
+        self.assertEqual(guidance, provider_context(calls[3]['messages'][-1]['content'])['consultant_guidance']['guidance'])
         sent = [call.args[2][0]['text'] for call in self.transport.call_args_list]
         self.assertIn('15 ألف', ' '.join(sent))
         self.assertNotIn(guidance, ' '.join(sent))
@@ -846,15 +864,13 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         incoming_id = next(message['id'] for message in data['messages'] if message['direction'] == 'incoming')
         self.assertEqual({str(incoming_id): 'returned'}, data['consultations'])
 
-    def test_primary_outage_after_sol_advice_books_an_exact_validated_selection(self):
+    def test_primary_outage_books_exact_validated_selection_without_consultation(self):
         self.incoming(10, f'أريد أزرق قياس 44، {self.phone}، {self.address}')
         unavailable = self.model_response(None, status=503)
-        advice = self.model_response(dict(decision='assist', reason='purchase is clear',
-                                          guidance='اعتمدي الأزرق قياس 44.', changes=self.model_plan()['changes']))
-        with patch.object(m.ai_transport, 'post', side_effect=[unavailable, advice, unavailable]) as post:
+        with patch.object(m.ai_transport, 'post', return_value=unavailable) as post:
             result = self.work()[1]
             self.assertEqual('booked', result.get('action'), result)
-        self.assertEqual([m.MAIN_MODEL, BACKUP_MODEL, m.MAIN_MODEL],
+        self.assertEqual([m.MAIN_MODEL],
                          [call.kwargs['json']['model'] for call in post.call_args_list])
         self.assertEqual(CONFIRMATION, self.transport.call_args.args[2][0]['text'])
         self.notify.assert_called_once()
@@ -886,7 +902,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertEqual('link', kind)
         self.assertTrue(result['auto_reply']['sent'], result)
         vision.assert_not_called()
-        context = json.loads(post.call_args_list[0].kwargs['json']['messages'][-1]['content'])
+        context = provider_context(post.call_args_list[0].kwargs['json']['messages'][-1]['content'])
         self.assertEqual('P1', context['state']['focus_product_id'])
         self.assertEqual('شكد سعره؟', context['event']['text'])
 
@@ -915,7 +931,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             result = self.work()[1]
         self.assertEqual('continue', result.get('action'), result)
         vision.assert_not_called()
-        context = json.loads(provider.call_args.kwargs['json']['messages'][1]['content'])
+        context = provider_context(provider.call_args.kwargs['json']['messages'][1]['content'])
         self.assertEqual('P1', context['state']['focus_product_id'])
         self.assertEqual(15000, context['amounts']['unit_price'])
 
@@ -924,7 +940,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         plan = self.model_response(dict(intent='buy', changes=[dict(values=dict(product_id='P1', size='44', color='ماروني'))]))
         failure = self.model_response(None, status=503)
         with patch.object(m.ai_transport, 'post', side_effect=[plan, failure, failure]), \
-             patch('account_app.sales_runtime.response.fact_recovery_parts', return_value=None):
+             patch('account_app.sales_runtime.response.Responses.recover_wording', return_value=None):
             self.assertTrue(self.work()[1]['needs_human'])
         response = self.client.post(f'/api/conversations/{self.sender}/ai?store_id=khuyoot', json={'enabled': True},
                                     headers={'X-CSRF-Token': 'test-csrf'})
@@ -935,7 +951,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertEqual('resume', kind)
         self.assertTrue(result['auto_reply']['sent'], result)
         post.assert_called_once()
-        context = json.loads(post.call_args.kwargs['json']['messages'][-1]['content'])
+        context = provider_context(post.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertEqual(('44', 'ماروني'), tuple(context['state']['cart'][0][key] for key in ('size','color')))
         self.assertNotIn('قياس', self.transport.call_args.args[2][0]['text'])
 
@@ -1051,7 +1067,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertTrue(queued.json['nightly_analyses']['products']['busy'])
         report = {'clearance': [{'product_id': 'P1', 'suggestion': 'اعرض القياسات المتوفرة'}]}
         def respond(*args, **kwargs):
-            body = json.loads(kwargs['json']['messages'][1]['content'])
+            body = provider_context(kwargs['json']['messages'][1]['content'])
             self.assertEqual({'products', 'metrics'}, set(body['evidence']))
             self.assertEqual(['راجع القياسات المعروضة'], body['analysis_rules'])
             return self.model_response(report)
@@ -1087,12 +1103,12 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         replies = iter([self.model_response(dict(intent='continue')),
             self.model_response(dict(parts=['إي عيني، أكو بلوزة تصفية تناسب قياسج. تحبين أدزلج صورتها؟']))])
         def respond(*args, **kwargs):
-            context = json.loads(kwargs['json']['messages'][-1]['content'])
+            context = provider_context(kwargs['json']['messages'][-1]['content'])
             self.assertFalse(context.get('validation_feedback'), context.get('validation_feedback'))
             return next(replies)
         with patch.object(m.ai_transport, 'post', side_effect=respond) as provider:
             self.assertFalse(self.work()[1].get('needs_human'))
-        writer_context = json.loads(provider.call_args.kwargs['json']['messages'][-1]['content'])
+        writer_context = provider_context(provider.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertEqual(['P2'], [item['product_id'] for item in writer_context['catalog_memory']['matches']])
         self.incoming(12, 'اي دزيها')
         with patch.object(m.ai_transport, 'post') as provider:
@@ -1117,7 +1133,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         written = self.model_response(dict(parts=[dict(type='text', text='أفهمج عيني، عندي خيار أوفر بـ{{alternative_price}}. تحبين تشوفين صورته؟')]))
         with patch.object(m.ai_transport, 'post', side_effect=[decision, written]) as provider:
             self.assertFalse(self.work()[1].get('needs_human'))
-        context = json.loads(provider.call_args.kwargs['json']['messages'][-1]['content'])
+        context = provider_context(provider.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertEqual('price_hesitation', context['catalog_memory']['opportunity'])
         self.assertEqual({'alternative_price': 13000}, context['amounts'])
         with m.app.app_context():
@@ -1225,18 +1241,17 @@ class LiveSalesRuntimeTests(unittest.TestCase):
                 WHERE store_id='khuyoot' AND product_id='P007' AND size='46'""").fetchone()[0])
 
     def select_size_for_clearance_offer(self):
-        self.incoming(11, 'اريد قياس 46')
-        plan = dict(intent='buy', changes=[dict(values=dict(product_id='P1', size='46'))])
-        wording = dict(parts=['تمام، قياس 46.'])
-        with patch.object(m.ai_transport, 'post', side_effect=[self.model_response(plan), self.model_response(wording)]):
+        self.incoming(11, 'عدكم موديلات مسوين عليه تخفيض شي')
+        with patch.object(m.ai_transport, 'post') as provider:
             result = self.work()[1]
+            provider.assert_not_called()
         self.assertFalse(result.get('needs_human'), result)
         sent = [call.args[2][0] for call in self.transport.call_args_list]
         self.assertEqual(['P3'], [part['product_id'] for part in sent if part['type'] == 'image'])
         self.assertTrue(any(part.get('clearance_addon', {}).get('size') == '46' for part in sent))
 
     def test_clearance_photo_adds_second_matching_item_on_explicit_acceptance(self):
-        self.clearance_catalog()
+        self.clearance_catalog('46')
         self.select_size_for_clearance_offer()
         self.incoming(12, 'اي ضيفيها وياها')
         with patch.object(m.ai_transport, 'post', return_value=self.model_response(
@@ -1260,7 +1275,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual(28000, order['product_total'])
 
     def test_clearance_acceptance_and_contacts_in_same_turn_book_two_items(self):
-        self.clearance_catalog()
+        self.clearance_catalog('46')
         self.select_size_for_clearance_offer()
         self.incoming(12, f'اي ضيفيها وياها\n{self.phone}، {self.address}')
         with patch.object(m.ai_transport, 'post') as provider:
@@ -1271,7 +1286,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual(['P1', 'P3'], [line['product_id'] for line in json.loads(order[0])])
 
     def test_clearance_acceptance_checks_current_stock_before_adding(self):
-        products = self.clearance_catalog()
+        products = self.clearance_catalog('46')
         self.select_size_for_clearance_offer()
         products[2]['stock'] = 'نافد'
         self.transport.reset_mock()
@@ -1288,7 +1303,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual(['P1'], [line['product_id'] for line in cart])
             self.assertEqual(0, db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
 
-    def test_clearance_waits_for_final_color_and_only_shows_once(self):
+    def test_clearance_does_not_interrupt_checkout_and_shows_once_on_request(self):
         self.start_patch(patch.object(m, 'PUBLIC_URL', 'https://catalog.test'))
         self.start_patch(patch.object(m, 'product_image_variants', side_effect=lambda product: [
             dict(url=product['image_url'], color='أزرق')] if product.get('image_url') else []))
@@ -1307,14 +1322,21 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         for mid, text, dimension in [(11, 'ازرق', {'color': 'أزرق'}), (12, 'قياس 46', {'size': '46'})]:
             self.incoming(mid, text)
             plan = dict(intent='buy', changes=[dict(values=dict(product_id='P1', **dimension))])
-            parts = ['دزيلي رقم الموبايل والعنوان حتى أثبتلج الحجز.'] if mid == 11 else ['إي عيني، قياس 46.']
+            parts = ['دزيلي رقم الموبايل والعنوان حتى أثبتلج الحجز.']
             with patch.object(m.ai_transport, 'post', side_effect=[self.model_response(plan), self.model_response(dict(parts=parts))]):
                 result = self.work()[1]
             self.assertFalse(result.get('needs_human'), result)
+        self.assertFalse(any(call.args[2][0]['type'] == 'image' for call in self.transport.call_args_list))
+        self.incoming(13, 'عدكم موديلات مسوين عليه تخفيض شي')
+        with patch.object(m.ai_transport, 'post') as provider:
+            result = self.work()[1]
+            provider.assert_not_called()
+        self.assertFalse(result.get('needs_human'), result)
         self.assertEqual(['P3'], [call.args[2][0]['product_id'] for call in self.transport.call_args_list
                                  if call.args[2][0]['type'] == 'image'])
 
     def test_sol_guides_booking_and_uncertain_confirmation_is_never_resent(self):
+        self.start_patch(patch('account_app.sales_runtime.runtime.recoverable_turn', return_value=None))
         self.incoming(10, f'أريد أزرق قياس 44، {self.phone}، {self.address}')
         self.transport.return_value = {'ok': False, 'status': 'transport_error', 'status_code': 0}
         advice = dict(decision='assist', reason='test', guidance='احفظي الاختيار الأخير وتابعي الحجز.',
@@ -1404,6 +1426,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
             self.assertEqual(['webhook', 'webhook'], [row[0] for row in db.execute('SELECT kind FROM ai_jobs ORDER BY created_at')])
 
     def test_full_rollout_books_in_all_five_stores_through_their_existing_provider(self):
+        self.start_patch(patch('account_app.zernio.external_page_replies', return_value=[]))
         account = 'a' * 24
         chatwoot_stores = ['default', 'khuyoot', 'al-fatena', 'golden-threads']
         stores = chatwoot_stores + ['baraah-kids']
@@ -1471,7 +1494,7 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.incoming(10, f'أريد أزرق قياس 44، {self.phone}، {self.address}')
         with patch.object(m.ai_transport, 'post', return_value=self.model_response(self.model_plan())) as model:
             self.assertEqual('booked', self.work()[1]['action'])
-        context = json.loads(model.call_args.kwargs['json']['messages'][-1]['content'])
+        context = provider_context(model.call_args.kwargs['json']['messages'][-1]['content'])
         self.assertEqual('هذا القميص شتوي؟', context['recent_messages'][0]['text'])
         with m.app.app_context():
             db = m.get_db()

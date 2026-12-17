@@ -110,6 +110,15 @@ def allocated_color_changes(lines, product, allocation):
     return changes
 
 
+def question_before_album(store, scope, event_id):
+    from .response import question_before_photo
+    recent = store.db.execute(
+        "SELECT actor,payload FROM sales_v2_events WHERE scope=? AND id<=? AND kind='message' ORDER BY id DESC LIMIT 9",
+        (scope.key, event_id)).fetchall()
+    return question_before_photo([dict(actor=row[0], **message_context(json.loads(row[1])))
+                                  for row in reversed(recent)])
+
+
 class Runtime:
     def __init__(self, store, catalog_loader, orders, decide,policy_loader=None, *, backup=None, text_reference=None,
                  on_photo_focus=None, history_loader=None):
@@ -339,12 +348,32 @@ class Runtime:
             catalog.get(product_id)
             return dict(status='known', source='staff', product_id=product_id)
         pending_id, pending = self.pending_photo(state)
+        if pending and len(pending.get('product_ids', [])) >= 2 and contact_only(text) and not purchase_selected(text):
+            # A school, street colour or district number in the shipping address isn't an album pick.
+            return dict(status='none')
         refs = References(self.store, catalog)
         ad = payload.get('ad')
         if not pending:
             reference = refs.resolve(scope, ad=ad, media=payload.get('observation'), text=text)
         else:
             reference = refs.resolve(scope, media=payload.get('observation'), text=text)
+        if pending and len(pending.get('positions', [])) >= 2 and not state.get('order_id'):
+            positions = pending.get('positions') or []
+            ordinal_text = text
+            if re.fullmatch(r'[1-8]', checkout.normalized(text).strip()):
+                previous = self.store.db.execute("""SELECT payload FROM sales_v2_outbox
+                    WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
+                if previous and json.loads(previous[0]).get('question_stage') == 'photo-number':
+                    ordinal_text = 'الصورة رقم ' + text
+            chosen = self.album_ordinals(ordinal_text, positions)
+            if chosen is not None:
+                if not chosen:
+                    return dict(status='none')
+                if any(catalog.products.get(pid, {}).get('status') not in {None, 'active'} for pid in chosen):
+                    return dict(status='none')
+                if len(chosen) == 1:
+                    return dict(status='known', source='image', product_id=chosen[0])
+                return dict(status='multiple', source='image', product_ids=chosen)
         if reference['status'] == 'none' and not payload.get('observation') and payload.get('media_kind', 'text') == 'text':
             ordinal_ref = self.resolve_ordinal_bot_photo(scope, text, catalog)
             if ordinal_ref:
@@ -423,6 +452,10 @@ class Runtime:
         plural_reference = re.search(r'ثنتين|ثنين|صورتين|هذني|كلهن|كلهم|كل\s+(?:صور[ةه]|وحد[ةه])', checkout.normalized(text))
         new_photo_only = payload.get('media_kind') == 'image' and not text.strip()
         if (latest_match and not refers_to_other_image and not plural_reference
+                and (len(pending.get('product_ids', [])) < 2
+                     or (new_photo_only and question_before_album(self.store, scope, pending_id))
+                     or (not new_photo_only and payload.get('media_kind') == 'image' and safe_fields
+                         and re.search(r'(?:قماش|لون|سعر|قياس|طول|خام)(?:ه|ها)(?!\w)', checkout.normalized(text))))
                 and not purchase_selected(text) and not catalog_photo_request(text)
                 and (safe_fields or new_photo_only or not fields and product_variants.weight_answer(text))):
             if catalog.products.get(latest_match, {}).get('status', 'active') != 'active':
@@ -448,14 +481,38 @@ class Runtime:
         return dict(candidate, status='provisional', photo_event=pending_id)
 
     @staticmethod
+    def album_ordinals(text, positions):
+        """None: no ordinal. Empty: the requested position is not verified."""
+        if not positions:
+            return None
+        clean = checkout.normalized(text)
+        if re.search(r'(?<!\w)(?:مو|ما\s*اريد|لا\s*اريد|غير|لو|او|عدا|الا)(?!\w)', clean):
+            return None
+        labels = ['اول', 'ثاني', 'ثالث', 'رابع', 'خامس', 'سادس', 'سابع', 'ثامن']
+        indexes = []
+        for m in re.finditer(r'(?<!\w)و?(?:(?:ال)?صور[هة]\s+(?:رقم\s*)?([1-8])|'
+                             r'(?:ال)?(اول|ثاني|ثالث|رابع|خامس|سادس|سابع|ثامن)[ىيهة]?)(?!\w)', clean):
+            if re.search(r'(?:ولد|طفل|بنت|عمر|قياس|لون|واحد)\s*$', clean[:m.start()]):
+                continue
+            indexes.append(int(m[1])-1 if m[1] else labels.index(m[2]))
+        if not indexes:
+            return None
+        photos = [p for p in positions if not p.get('sticker') and not p.get('contact_image')]
+        if any(i >= len(photos) or not photos[i].get('product_id') for i in indexes):
+            return []
+        return list(dict.fromkeys(photos[i]['product_id'] for i in indexes))
+
+    @staticmethod
     def resolved_multi_photo_picks(catalog, candidate_ids, text, *, has_contact=False, on_photo_turn=False):
         """Resolve explicit customer picks from a 2-4+ matched photo batch so long multi-photo
         conversations flow straight into multi-item cart/checkout instead of looping on photo_pending."""
-        valid = [pid for pid in dict.fromkeys(candidate_ids or []) if pid in catalog.products]
+        valid = list(dict.fromkeys(candidate_ids or []))
+        if any(pid not in catalog.products or catalog.products[pid].get('status', 'active') != 'active' for pid in valid):
+            return []
         if len(valid) < 2:
             return []
         clean = checkout.normalized(text or '').strip()
-        if not clean:
+        if not clean or (contact_only(text) and not purchase_selected(text)):
             return []
         # Pure browsing/availability questions on the photo turn itself (e.g. "ذني الاربع موديلات متوفرات عمر 10 وبشكد كل واحد؟")
         # should still use clarify_image so the customer sees every model's photo + price first.
@@ -523,13 +580,15 @@ class Runtime:
         if not has_action:
             return []
         if collective:
-            return valid
+            count_given = re.search(r'ثنين|ثنيهم|ثنيهن|تنين|ثنتين|ثلاثتهم|اربعتهم|موديلين|قطعتين', clean)
+            if not count_given and re.search(r'(?<!\w)(?:كلهم|كلهن|اريدهم|اريدهن|احجزيهم|ثبتيهن)(?!\w)', clean):
+                return valid
+            expected = 3 if 'ثلاثتهم' in clean else 4 if 'اربعتهم' in clean else 2
+            return valid if len(valid) == expected else picked if len(picked) == expected else []
         if picked:
             if on_photo_turn and len(picked) < 2 and not has_contact:
                 return []
             return picked
-        if has_contact:
-            return valid
         return []
 
     def requested_photo_pair(self, scope, event_id, state, text):
@@ -550,14 +609,17 @@ class Runtime:
             (event_id, scope.key)).fetchall()
         observations = state.get('media_observations', {})
         products = [observations.get(str(row[0]), {}) for row in recent]
-        if products and products[0].get('verified_pair'):
+        if products and products[0].get('verified_pair') and not (products[0].get('partial_album')
+                or any(not p for p in products[0].get('positions', []))):
             return tuple(products[0]['product_ids'])
+        if products and products[0].get('status') == 'ambiguous' and len(products[0].get('product_ids', [])) >= 2:
+            return ()
         if len(recent) < 2:
             return (None,) if products and products[0].get('status') == 'ambiguous' else ()
         if not all(item.get('status') == 'matched' for item in products):
             return (None,)
         # Both photos may be different colors of the same item.
-        return tuple(sorted({item['product_ids'][0] for item in products}))
+        return tuple(dict.fromkeys(item['product_ids'][0] for item in reversed(products)))
 
     def turn(self, scope, event_id):
         key = f'turn-v3:{event_id}'
@@ -612,6 +674,7 @@ class Runtime:
             media = state.get('media_observations', {}).get(str(event_id))
             album_changes, album_ids, album_offer = None, set(), None
             album_purchase = False
+            wants_pair = False
             if not state.get('order_id') and not purchase_declined(text_now):
                 wants_pair = photo_orders.requests_two_photos(text_now)
                 reminds_choices = photo_orders.refers_to_sent_choices(text_now)
@@ -623,7 +686,8 @@ class Runtime:
                     if labeled_batch:
                         ordered = [photo for photo in photos if photo['event'] == event_id]
                     elif wants_pair:
-                        ordered = photos[-2:]
+                        latest_batch = [p for p in photos if p['event'] == photos[-1]['event']]
+                        ordered = photos[-2:] if len(latest_batch) <= 2 else []
                     elif reminds_choices:
                         ordered = [photo for photo in photos if photo['size']]
                     else:
@@ -678,15 +742,18 @@ class Runtime:
                 reference = dict(status='multiple', source='image', product_ids=list(pair))
             # Resolve 2-4+ matched multi-photo batches when customer names specific items, assigns
             # ages/colors across them ("الاول عمر 8-9 والثاني 3", "اثنين مالات ولد 8 و5 ووحدة لبنت 6",
-            # "اريد طقم الجنز عمر 10 والجاكيت الصوف رصاصي"), or sends checkout contact!
-            if pending and reference['status'] != 'known' and len(pair) != 2 and not album_ids and not state.get('order_id'):
+            # "اريد طقم الجنز عمر 10 والجاكيت الصوف رصاصي"). Contact alone is not a selection.
+            if pending and reference['status'] not in {'known', 'multiple'} and len(pair) != 2 and not album_ids and not state.get('order_id'):
                 pending_matched = list(dict.fromkeys(pending.get('product_ids') or []))
-                if len(pending_matched) >= 2:
+                if len(pending_matched) >= 2 and self.album_ordinals(text_now, pending.get('positions')) is None:
                     multi_picks = self.resolved_multi_photo_picks(
                         catalog, pending_matched, text_now,
                         has_contact=bool(captured.get('fields')),
                         on_photo_turn=(pending_id == event_id),
                     )
+                    if (pending.get('partial_album') or any(not p for p in pending.get('positions', []))) and re.search(
+                            r'كلهم|كلهن|ثنينهم|اثنينهن|ثلاثتهم|اربعتهم|اريدهم|اريدهن|احجزيهم|ثبتيهن', checkout.normalized(text_now)):
+                        multi_picks = []
                     if len(multi_picks) == 1:
                         reference = dict(status='known', source='image', product_id=multi_picks[0])
                     elif len(multi_picks) >= 2:
@@ -710,7 +777,8 @@ class Runtime:
             )
             confirming_active_cart = bool(cart_products and checkout.is_confirmation(text_now))
             if ((pending or is_contact_image) and (booking_contact_now or confirming_active_cart or is_contact_image)
-                    and reference['status'] != 'known'
+                    and reference['status'] not in {'known', 'multiple'}
+                    and len((pending or {}).get('product_ids', [])) < 2
                     and (state.get('focus_product_id') or cart_products)):
                 fallback_pid = state.get('focus_product_id') or state['cart'][0]['product_id']
                 reference = dict(status='known', source='checkout', product_id=fallback_pid)
@@ -734,6 +802,9 @@ class Runtime:
                     return dict(action='continue', state_version=snap['version'], alternatives_requested=True)
             if pending and reference['status'] not in {'known', 'multiple'} and len(pair) != 2 and not album_ids and not decline:
                 return dict(action='continue', state_version=snap['version'], photo_pending=pending_id,
+                            unclear_album_choice=(self.album_ordinals(text_now, pending.get('positions')) == []
+                                or (len(pending.get('product_ids', [])) >= 2 and not contact_only(text_now)
+                                    and (purchase_selected(text_now) or wants_pair))),
                             provisional_product=reference.get('product_id') if reference['status']=='provisional' else None,
                             pending_matched_ids=list(dict.fromkeys(pending.get('product_ids') or [])),
                             latest_verified_image=reference.get('source') == 'latest_verified_image',
@@ -994,7 +1065,7 @@ class Runtime:
                 if m['actor'] in {'assistant', 'staff'}:
                     if m.get('text'):
                         trailing_staff_parts.append(m['text'])
-                elif trailing_staff_parts:
+                else:
                     break
             trailing_staff_parts.reverse()
             last_staff = '\n'.join(trailing_staff_parts)
@@ -1136,6 +1207,8 @@ class Runtime:
                 context['separate_photo_product'] = focus
             if len(pair) == 2:
                 context['requested_photo_products'] = list(pair)
+            if reference.get('status') == 'multiple':
+                context['requested_photo_products'] = list(reference['product_ids'])
             if album_ids:
                 context['requested_photo_products'] = sorted(album_ids)
             skirt_context = (catalog_profile.effective_family(focus_product) == 'skirts' or
@@ -1435,8 +1508,9 @@ class Runtime:
                         changes = plan.get('changes', []) if purchase_selected(text_now) else []
                         plan['changes'] = [dict(change, new_line=True) for change in changes if not change.get('line_ref')
                                            and not change.get('remove') and change['values'].get('product_id') == focus]
-                    photo_products = album_ids or (set(pair) if len(pair) == 2 else {focus})
-                    if (verified_image or len(pair) == 2) and any(change['values'].get('product_id') is not None
+                    multiple_ids = reference.get('product_ids') if reference.get('status') == 'multiple' else []
+                    photo_products = album_ids or set(multiple_ids) or (set(pair) if len(pair) == 2 else {focus})
+                    if (verified_image or len(pair) == 2 or multiple_ids) and any(change.get('values', {}).get('product_id') is not None
                                               and change['values']['product_id'] not in photo_products
                                               for change in plan.get('changes', [])):
                         raise Conflict('photo_selection_requires_verified_product')

@@ -292,9 +292,9 @@ class ReviewedReplyPipelineTests(unittest.TestCase):
         with patch.object(self.m, 'OPENROUTER_KEY', 'offline-fixture'), patch.object(self.m.ai_transport, 'post', return_value=response) as provider:
             self.m._call_main_ai_once({'sender_id': 'prompt', 'text': 'سحاب لو كبس؟'}, 'text', {}, [],
                 [PRODUCT], PRODUCT, None, '', [], customer_products=[PRODUCT])
-        system = provider.call_args.kwargs['json']['messages'][0]['content']
-        self.assertIn(playbook.REVIEWED_LESSONS['objection'], system)
-        self.assertNotIn(playbook.REVIEWED_LESSONS['budget'], system)
+        turn = provider.call_args.kwargs['json']['messages'][-1]['content']
+        self.assertIn(playbook.REVIEWED_LESSONS['objection'], turn)
+        self.assertNotIn(playbook.REVIEWED_LESSONS['budget'], turn)
 
     def test_contact_after_split_checkout_turn_preserves_cart_and_creates_once(self):
         self.customer('cart')

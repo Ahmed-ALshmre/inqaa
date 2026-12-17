@@ -176,12 +176,17 @@ class AIConfigurationTests(unittest.TestCase):
 
     def test_http_errors_keep_status_and_retry_only_transient_statuses(self):
         for status in [400, 401, 402, 404, 429, 503]:
+            m.ai_transport.reset_billing_cooldown()
             response = requests.Response(); response.status_code = status
             response._content = b'{"error":{"message":"private provider details"}}'
             with patch.object(m.requests, 'post', return_value=response) as post:
                 result = m.call_main_ai(self.ev, 'text', self.customer, [], [self.product], self.product, None, '', [])
             self.assertEqual(result['failure_reason'], f'provider_http_{status}')
-            self.assertEqual(post.call_count, 2 if status in (429, 503) else 1)
+            models = [call.kwargs['json']['model'] for call in post.call_args_list]
+            expected = [models[0]]
+            if status in (429, 503):
+                expected += [models[0], *m.ai_transport.FALLBACK_MODELS.get(models[0], ())]
+            self.assertEqual(models, expected)
             self.assertNotIn('private', str(result))
 
     def test_staff_can_draft_while_auto_paused_and_keep_selected_product(self):

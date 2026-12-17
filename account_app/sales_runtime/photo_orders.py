@@ -50,7 +50,7 @@ def recent_choices(store, scope, event_id, state, catalog):
             labels = payload.get('photo_sizes') or []
             batch = []
             for index, position in enumerate(positions):
-                if position.get('sticker'):
+                if position.get('sticker') or position.get('contact_image'):
                     continue
                 product = catalog.products.get(position.get('product_id'), {})
                 color = position.get('color')

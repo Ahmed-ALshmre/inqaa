@@ -74,7 +74,7 @@ class SourceLinkTests(unittest.TestCase):
         self.assertEqual(self.row()['status'], 'sent')
 
     def test_first_activation_holds_only_unlinked_legacy_backlog(self):
-        self.db.execute("INSERT INTO menger_connection VALUES(1,'https://menger.example/api/v1/orders','','lamsa-project')")
+        self.db.execute("INSERT INTO menger_connection(id,api_url,api_key,source) VALUES(1,'https://menger.example/api/v1/orders','','lamsa-project')")
         self.db.execute("INSERT INTO menger_deliveries(order_id,local_store,payload) VALUES(13,'default',?)",
             (json.dumps(dict(source='lamsa-project', external_order_id='13')),))
         self.db.execute('DELETE FROM menger_deliveries WHERE order_id=12')

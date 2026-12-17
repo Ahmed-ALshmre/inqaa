@@ -493,9 +493,9 @@ class CheckoutRegressionTests(unittest.TestCase):
     def test_vision_request_contains_customer_and_product_images(self):
         with patch.object(self.m, "OPENROUTER_KEY", "test-key"), patch.object(self.m, "is_store_feature_enabled", return_value=True), patch.object(self.m, "_image_ref_for_openrouter", side_effect=lambda x: x), patch.object(self.m.requests, "post") as post:
             post.return_value.json.return_value = {"choices": [{"message": {"content": "F1"}}]}
-            result = self.m.confirm_with_vision("https://example.test/customer.jpg", [dict(CATALOG[0], image_url="https://example.test/product.jpg")])
+            result = self.m.confirm_with_vision("https://example.test/customer.jpg", [dict(CATALOG[0], image_url="https://example.test/product.jpg")], catalog_model=self.m.MAIN_MODEL)
         images = [x["image_url"]["url"] for x in post.call_args.kwargs["json"]["messages"][1]["content"] if x["type"] == "image_url"]
-        self.assertEqual(images, ["https://example.test/customer.jpg", "https://example.test/product.jpg"])
+        self.assertEqual(images, ["https://example.test/product.jpg", "https://example.test/customer.jpg"])
         self.assertEqual(result["product_id"], "F1")
 
     def simulate_customer_photo(self, product_index, fallback=False):
@@ -612,9 +612,10 @@ class CheckoutRegressionTests(unittest.TestCase):
         for reference in references:
             with self.subTest(reference=reference), patch.object(self.m, "OPENROUTER_KEY", "test"), patch.object(self.m, "is_store_feature_enabled", return_value=True), patch.object(self.m.requests, "post") as post:
                 post.return_value.json.return_value = {"choices": [{"message": {"content": "F1"}}]}
-                result = self.m.confirm_with_vision(reference, [dict(CATALOG[0], image_url="https://images.test/product.jpg")])
+                result = self.m.confirm_with_vision(reference, [dict(CATALOG[0], image_url="https://images.test/product.jpg")], catalog_model=self.m.MAIN_MODEL)
             content = post.call_args.kwargs["json"]["messages"][1]["content"]
-            self.assertEqual(content[1]["image_url"]["url"], reference)
+            self.assertEqual([part["image_url"]["url"] for part in content if part['type'] == 'image_url'],
+                             ["https://images.test/product.jpg", reference])
             self.assertTrue(any(self.m.SCREENSHOT_MATCH_GUIDANCE in part.get("text", "") for part in content))
             self.assertEqual(result["product_id"], "F1")
 

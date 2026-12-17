@@ -265,11 +265,10 @@ def lookup(db, store_id, image_ref, active_product_ids, *, catalog_version=''):
         ).fetchone()
         if not row or str(row[0]) not in active:
             return None
-        row_source = str(row[3] or '')
         row_cat_ver = str(row[4] or '')
-        # Invalidate stale vision-model guesses whenever the store catalog changes
-        # (e.g., a new jacket like P034/P035 was added after an earlier false match).
-        if catalog_version and row_source != 'catalog_photo_copy' and row_cat_ver != str(catalog_version):
+        # Even an exact copy may now be shared by multiple products or have moved.
+        # The live local match already ran before this cache lookup.
+        if catalog_version and row_cat_ver != str(catalog_version):
             return None
         matched = (str(row[0]), str(row[1] or ''), str(row[2]))
         source = 'local_sha256_cache'

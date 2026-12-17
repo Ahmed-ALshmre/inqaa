@@ -113,10 +113,20 @@ def declarations(text, previous):
             phone = checkout.PHONE.search(line.translate(checkout.DIGITS))
             if phone:
                 parsed.update(checkout.contact_fields(line[phone.end():].strip(' ،,.'), current))
-                if not parsed.get('address') and re.search(r'[،,]', line[:phone.start()]):
-                    before_phone = re.split(r'[،,]', line[:phone.start()])[-1].strip(' .:')
-                    if before_phone:
-                        parsed.update(checkout.contact_fields(before_phone, current))
+                if not parsed.get('address'):
+                    before = line[:phone.start()].strip(' ،,.:')
+                    province = parsed.get('province')
+                    if province in checkout.PROVINCES and not re.search(r'[؟?]|(?<!\w)(?:اذا|لو|شكد|بشكد|توصيل|وين|بشرط)(?!\w)',
+                                                  checkout.normalized(before)):
+                        # Keep the original district and landmark, including internal commas.
+                        aliases = '|'.join(re.escape(a).replace('ة', '[ةه]') for a in checkout.PROVINCES[province])
+                        match = re.search(r'(?<!\w)(?:بال|ب)?(?:' + aliases + r')(?!\w)', before)
+                        if match:
+                            candidate = checkout.contact_fields(before[match.start():], current)
+                            if candidate.get('province') == province and candidate.get('address'):
+                                parsed.update(candidate)
+                    if not parsed.get('address') and re.search(r'[،,]', before):
+                        parsed.update(checkout.contact_fields(re.split(r'[،,]', before)[-1].strip(' .:'), current))
         if parsed.get('province') and current.get('province') not in {None, '', parsed['province']}:
             # A new province alone cannot silently reuse the old locality.
             if not parsed.get('address'):

@@ -145,6 +145,52 @@ def event_time(value):
         raise ValueError('Invalid event timestamp')
 
 
+def external_page_replies(db, scope, cutoff):
+    """Read recent page replies as context only. Never infer an order, consent or a human override."""
+    token = os.environ.get('ZERNIO_API_KEY', '').strip()
+    if not token or scope.channel != 'zernio' or not enabled_for_store(scope.store):
+        return []
+    binding = account_bindings().get(scope.account)
+    if not binding or binding['store_id'] != scope.store or sender_store(scope.sender) != scope.store:
+        return []
+    try:
+        row = db.execute('''SELECT conversation_id FROM zernio_conversations
+            WHERE sender_id=? AND account_id=? AND store_id=? AND platform=?''',
+            (scope.sender, scope.account, scope.store, binding['platform'])).fetchone()
+        if not row or not row[0]:
+            return []
+        end = datetime.fromisoformat(event_time(cutoff)).timestamp()
+        response = requests.get(API_URL + '/inbox/conversations/' + quote(row[0], safe='') + '/messages',
+                                params={'accountId': scope.account, 'limit': 40},
+                                headers={'Authorization': 'Bearer ' + token},
+                                timeout=(1, 2), allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            return []
+        body = response.json()
+        items = body.get('messages', body.get('data')) if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return []
+    except (sqlite3.Error, ValueError, TypeError, requests.RequestException):
+        return []
+    results = []
+    for msg in items[:40]:
+        if (not isinstance(msg, dict) or msg.get('direction') != 'outgoing' or msg.get('sentVia')
+                or msg.get('isDeleted') or msg.get('isAutomated') or msg.get('deletedAt')
+                or msg.get('conversationId', row[0]) != row[0] or msg.get('accountId', scope.account) != scope.account
+                or msg.get('platform', binding['platform']) != binding['platform']):
+            continue
+        text = msg.get('message')
+        if not isinstance(text, str) or not text.strip() or re.match(r'\s*https?://', text):
+            continue
+        try:
+            when = datetime.fromisoformat(event_time(msg.get('createdAt'))).timestamp()
+        except (ValueError, OverflowError, OSError):
+            continue
+        if 0 < end - when <= 86400:
+            results.append((when, text.strip()[:700]))
+    return sorted(set(results))[-12:]
+
+
 def _binding(module, data, store_key=''):
     account, conversation = data.get('account'), data.get('conversation')
     if not isinstance(account, dict) or not isinstance(conversation, dict):

@@ -817,7 +817,13 @@ def _kids_warehouse_size_map(product, raw_variants):
         lo_y, hi_y = _product_age_bounds_years(product)
         if lo_y is None or hi_y is None:
             lo_y, hi_y = 1, max(4, len(letter_items))
+        # Missing zero-stock rows must not silently resize every remaining garment.
+        # The documented 1–4 ladder ends at XXL, the 2–7 ladder at XXXL.
+        top = {('P035', 1, 4): 'XXL', ('P026', 2, 7): 'XXXL'}.get(
+            (product.get('product_id'), lo_y, hi_y)) if product.get('store_id') == 'baraah-kids' else None
         max_rk = max(rk for _, rk in letter_items)
+        if top:
+            max_rk = max(max_rk, _kids_letter_rank(top))
         for rs, rk in letter_items:
             yr = max(lo_y, min(hi_y, hi_y - (max_rk - rk)))
             mapping[rs] = f'{yr * 12} شهر'

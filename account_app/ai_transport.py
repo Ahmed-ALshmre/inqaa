@@ -144,7 +144,10 @@ def _post(url, **kwargs):
         finally:
             _slots.release()
             metrics['elapsed_ms'] = round((time.monotonic() - started) * 1000)
-        delay = min(2.0, retry_delay(response)) if response is not None else 1.0
+        delay = retry_delay(response) if response is not None else 1.0
+        if delay > 2:
+            # Do not retry this provider before Retry-After, or stall the inbox for minutes.
+            break
         if delay + 5 >= deadline - time.monotonic():
             break
         if response is not None:

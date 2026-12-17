@@ -164,7 +164,7 @@ class AuditedConversationsTests(unittest.TestCase):
         self.products.append(dict(self.products[0], product_id='sold-out', product_type='skirts', stock='نفذت'))
         self.event('التنورة موجودة؟')
         self.event('هالموديل خلص، أقترحلج موديل مشابه من التنانير؟', actor='staff')
-        event, outcome = self.run_turn('اي')
+        event, outcome = self.run_turn('اي دزي كل التنانير')
         self.assertTrue(outcome['all_models_requested'])
         writer = Mock(return_value=[dict(type='text', text='هذني الموديلات المتوفرة، يا واحد عجبج عيوني؟')])
         responses = Responses(self.store, self.loader, writer, product_photos=lambda p, colors: [

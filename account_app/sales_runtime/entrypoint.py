@@ -150,6 +150,8 @@ class Entrypoint:
             )
             and (
                 re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
+                or (re.search(r'(?:اذا|لو|في حال)\s+(?:ال)?(?:قياس|مقاس)\w*\s+ما\s*(?:ي?رهم|ناسب|يناسب|ضبط|طابق)\w*\s+(?:ا?رجع|يرجع|ترجع)\w*', clean)
+                    and not re.search(r'وصلت|استلم|دفعت|بعد\s+الدفع|تبديل|استبدال|بدل|البارح|امس', clean))
                 or (
                     (re.search(r'(?:بيد|مع|ويا|وياه|كدام|قدام|بوجود)\s+(?:ال)?مندوب', clean)
                      or re.search(r'(?:بدون|بلا)\s*(?:ما\s*)?(?:ا?دفع|يدفع|ندفع)\s*(?:ال)?توصيل', clean))
@@ -288,11 +290,16 @@ class Entrypoint:
                 if (isinstance(positions, list) and isinstance(media_ref, list)
                         and len(positions) == len(media_ref) <= 8 and all(isinstance(item, dict) for item in positions)):
                     clean['positions'] = [
-                        dict(sticker=True) if position.get('sticker') else dict(
+                        dict(sticker=True) if position.get('sticker') else
+                        dict(contact_image=True) if position.get('contact_image') else dict(
                             product_id=position.get('product_id'), color=product_variants.single_color(position.get('color')),
                             fingerprint=position.get('fingerprint')) if position.get('product_id') in candidates else {}
                         for position in positions
                     ]
+                    clean['product_ids'] = list(dict.fromkeys(
+                        [p['product_id'] for p in clean['positions'] if p.get('product_id')] + list(candidates)))
+                if observed.get('unmatched_count') and not clean.get('positions'):
+                    clean['partial_album'] = True
                 if observed.get('verified_pair') is True and clean['status'] == 'ambiguous' and len(set(candidates)) == 2:
                     clean['verified_pair'] = True
                 latest = observed.get('latest_match')
@@ -355,7 +362,7 @@ class Entrypoint:
                             on_photo_turn=True,
                         )):
                     return self.finish_turn(scope, event['id'])
-                if reference['status'] in {'known', 'provisional', 'unavailable'}:
+                if reference['status'] in {'known', 'multiple', 'provisional', 'unavailable'}:
                     return self.finish_turn(scope, event['id'])
                 previous_image = max((int(key) for key in saved['data'].get('media_observations', {})
                                       if int(key) < event['id']), default=0)

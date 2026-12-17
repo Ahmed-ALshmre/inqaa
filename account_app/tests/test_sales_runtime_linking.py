@@ -351,7 +351,7 @@ class LinkingTests(unittest.TestCase):
         match.side_effect = [dict(product_found=True, product_id='P1'), dict(product_found=True, product_id='B1')]
         with patch('account_app.sales_runtime.preview.inbound_media.trusted_source', return_value=True):
             pair = observer(self.scope, 'image', urls[:2], self.products)
-        self.assertEqual(('ambiguous', ['B1', 'P1'], True), (pair['status'], pair['product_ids'], pair['verified_pair']))
+        self.assertEqual(('ambiguous', ['P1', 'B1'], True), (pair['status'], pair['product_ids'], pair['verified_pair']))
         self.assertEqual(['P1', 'B1'], [item['product_id'] for item in pair['positions']])
 
     def test_a_failed_attachment_does_not_hide_the_verified_image_in_the_batch(self):

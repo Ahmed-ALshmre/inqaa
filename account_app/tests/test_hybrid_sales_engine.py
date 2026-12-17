@@ -890,7 +890,7 @@ class HybridSalesEngineTests(unittest.TestCase):
             sender_id='cust-3p3t', message_id='m1', text='دزي الصور واللوان واريد اكس لارج',
         )
         outbox = [json.loads(r[0]) for r in db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=?", (sc.key,)).fetchall()]
-        self.assertLessEqual(len(outbox), 5)
+        self.assertEqual([part['type'] for part in outbox], ['image'] * 3 + ['text'] * 3)
         self.assertEqual(outbox[-1]['type'], 'text')
         self.assertIn('يا لون عجبج', outbox[-1]['text'])
         self.assertTrue(any(p['type'] == 'image' for p in outbox))
@@ -2687,10 +2687,12 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertIsNotNone(image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v1'))
         # After P034 is added (cat_v2), stale vision entry is ignored!
         self.assertIsNone(image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v2'))
-        # Exact catalog_photo_copy stays valid across catalog versions
+        # An added duplicate photo makes an old exact ID unsafe across catalog versions.
         image_match_cache.remember(cdb, 'baraah-kids', durl, 'P034', 'نيلي', source='catalog_photo_copy', catalog_version='cat_v2')
         hit_copy = image_match_cache.lookup(cdb, 'baraah-kids', durl, ['P026', 'P034'], catalog_version='cat_v3')
-        self.assertEqual('P034', (hit_copy or {}).get('product_id'))
+        self.assertIsNone(hit_copy)
+        self.assertEqual('P034', image_match_cache.lookup(cdb, 'baraah-kids', durl,
+                         ['P026', 'P034'], catalog_version='cat_v2')['product_id'])
 
     def test_31_dec14_reply_accuracy_and_copy_fixes(self):
         """Verify all 5 Dec 14 live reply-audit fixes:

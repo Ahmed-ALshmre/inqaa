@@ -526,6 +526,8 @@ def make_entry(module, db, scope, allow_write):
         module.remember_customer_product(db, current.sender, product, 'image_recognition',
                                          confidence=100, commit=False)
 
+    page_replies = {}
+
     def conversation_history(current, event_id, *, consultation=False):
         event = db.execute('SELECT external_id FROM sales_v2_events WHERE scope=? AND id=?',
                            (current.key, event_id)).fetchone()
@@ -534,11 +536,12 @@ def make_entry(module, db, scope, allow_write):
             return []
         incoming_id = int(match[1])
         limit = '' if consultation else 'LIMIT 29'
-        rows = db.execute(f'''SELECT id,direction,text,raw_payload,image_url,message_type FROM messages
+        rows = db.execute(f'''SELECT id,direction,text,raw_payload,image_url,message_type,created_at FROM messages
             WHERE store_id=? AND sender_id=? AND (id<? OR (direction='outgoing' AND {delivery_state.REPLY_TO_SQL}<?))
             AND {delivery_state.VISIBLE_SQL} ORDER BY id DESC {limit}''',
             (current.store, current.sender, incoming_id, incoming_id)).fetchall()
         history = []
+        times = []
         for row in reversed(rows):
             text = (row['text'] or '').strip()
             if text == row['image_url'] or (row['image_url'] and text.casefold() == 'shared post'):
@@ -550,6 +553,27 @@ def make_entry(module, db, scope, allow_write):
                      'staff' if meta.get('sender_type') == 'staff' or meta.get('manual_reply') else 'assistant')
             history.append(dict(actor=actor, message_id=row['id'], text=text, media_kind=row['message_type'])
                            if consultation else dict(actor=actor, text=text[:700]))
+            times.append(row['created_at'])
+        if current.channel == 'zernio' and current.key == scope.key:
+            from .. import zernio
+            if incoming_id not in page_replies:
+                latest = db.execute('''SELECT created_at FROM messages WHERE store_id=? AND sender_id=?
+                    AND id=? AND direction='incoming' ''', (current.store, current.sender, incoming_id)).fetchone()
+                page_replies[incoming_id] = zernio.external_page_replies(db, current, latest[0]) if latest else []
+            if page_replies[incoming_id]:
+                try:
+                    timeline = [(datetime.fromisoformat(zernio.event_time(t)).timestamp(), item)
+                                for t, item in zip(times, history)]
+                except (ValueError, OverflowError, OSError):
+                    return history
+                for moment, text in page_replies[incoming_id]:
+                    if any(abs(t - moment) < 180 and msg['actor'] != 'customer'
+                           and msg['text'][:700] == text for t, msg in timeline):
+                        continue
+                    timeline.append((moment, dict(actor='staff', text=text, source='external_page')))
+                history = [item for _, item in sorted(timeline, key=lambda pair: pair[0])]
+                if not consultation:
+                    history = history[-29:]
         return history
 
     def record_runtime_usage(purpose, used_model, payload, latency_ms):

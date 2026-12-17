@@ -38,7 +38,13 @@ def validate_fulfillment(parts, proof):
             or part['type'] == 'text' and not isinstance(part.get('text'), str) for part in parts):
         raise ValueError('reply.parts: expected valid text/image parts')
     text = normalized('\n'.join(part.get('text', '') for part in parts if part.get('type') == 'text'))
+    if re.search(r'[\u0621-\u064a][a-zA-Z]{3,}[\u0621-\u064a]', text):
+        raise ValueError('reply.language: rewrite corrupted mixed-script word in Iraqi Arabic')
     if not proof.get('order_saved') and re.search(
+            r'(?<!\w)(?:سجلت|سجلنا|حجزت|حجزنا|ثبتت|ثبتنا)\s+(?:ال)?(?:قطعتين|قطعه|قطع|موديلين)(?!\w)|'
+            r'(?<!\w)(?:حجزنا|حجزت|ثبتنا|ثبتت|اكدنا|اكدت)\s+(?:طلب|حجز|الطلب|الحجز|اللون)(?:ج|چ|ك|كم)?(?!\w)|'
+            r'(?<!\w)(?:طلب|حجز)(?:ج|چ|ك|كم)\s+(?:تاكد|انحجز|اتثبت)(?!\w)|'
+            r'(?<!\w)(?:تاكد|تاكدت)\s+(?:طلب|حجز)(?:ج|چ|ك|كم)(?!\w)|'
             r'(?<!\w)تم\s+(?:تثبيت|تسجيل|تاكيد|حجز)\s+(?:ال)?(?:طلب(?:ج|چ|ك|كم)?|حجز(?:ج|چ|ك|كم)?|قطعتين|قطع|معلومات|بيانات)|'
             r'(?<!\w)(?:اتثبت|تثبت|انحجز)\s+(?:ال)?(?:حجز(?:ج|چ|ك|كم)?|طلب(?:ج|چ|ك|كم)?|قطعتين|قطع)|'
             r'(?:طلب[جچك]|حجز[جچك]|الطلب|الحجز)\s+(?:مثبت|محجوز|مسجل|تثبت)|'
@@ -193,11 +199,13 @@ def validate_copy(parts,question,action_results=None):
         ))
         official_door_inspection = bool(
             not has_forbidden_exchange
+            and not re.search(r'بعد\s+(?:ال)?(?:استلام|دفع)|بعد\s+ما\s+(?:تستلم|تدفع)', text)
+            and 'مندوب' in text
             and re.search(r'فحص|تفحص|افحص', text)
             and re.search(r'قبل\s*(?:ال)?دفع|قبل\s*(?:ما|لا)\s*تدفع|بحضور\s*(?:ال)?مندوب|كدام\s*(?:ال)?مندوب|قدام\s*(?:ال)?مندوب', text)
             and re.search(
                 r'(?:لم\s*يطابق|لم\s*تطابق|ما\s*(?:طابق\w*|يطابق\w*|تطابق\w*|رهم\w*|ناسب\w*|عجب\w*)|ما\s*عجب\w*|ميعجب\w*|متعجب\w*)'
-                r'\s*.{0,42}(?:يرجع|ترجع)\s+(?:مع|ويا|وياه|ويه)\s+(?:ال)?مندوب\s*(?:مباشر[ةه]?\s*)?(?:بدون|بلا)\s*(?:ما\s*تدفع\w*|دفع)',
+                r'\s*.{0,42}(?:يرجع|ترجع)\s+(?:(?:مع|ويا|وياه|ويه)\s+(?:ال)?مندوب\s*)?(?:مباشر[ةه]?\s*)?(?:بدون|بلا)\s*(?:ما\s*تدفع\w*|دفع)',
                 text,
             )
         )

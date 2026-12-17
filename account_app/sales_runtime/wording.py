@@ -174,12 +174,12 @@ def checkout_question(field, gender, *, final_detail):
               'contact.province': 'المحافظة', 'contact.details': 'العنوان الكامل ورقم الموبايل'}
     if gender == 'female':
         request = 'باقي بس' if final_detail else 'دزّيلي'
-        return f'عيوني، {request} {labels[field]} حتى أثبتلج الحجز قبل النفاذ 🌷'
+        return f'عيوني، {request} {labels[field]} حتى أثبتلج الحجز 🌷'
     if gender == 'male':
         request = 'باقي بس' if final_detail else 'دزلي'
-        return f'تدلل أخي، {request} {labels[field]} حتى أثبتلك الحجز قبل النفاذ 🌷'
+        return f'تدلل أخي، {request} {labels[field]} حتى أثبتلك الحجز 🌷'
     request = 'باقي بس' if final_detail else 'دزّولنا'
-    return f'عيوني، {request} {labels[field]} حتى أثبت الحجز قبل النفاذ 🌷'
+    return f'عيوني، {request} {labels[field]} حتى أثبت الحجز 🌷'
 
 
 def fact_recovery_parts(context):
@@ -194,7 +194,7 @@ def fact_recovery_parts(context):
     if photo:
         matched_products = photo.get('matched_products') or []
         if len(matched_products) >= 1:
-            items = matched_products[:4]
+            items = matched_products[:8]
             avail_items = [item for item in items if item.get('stock') == 'available']
             out_lines = []
             for item in items:
@@ -209,8 +209,7 @@ def fact_recovery_parts(context):
                 closing = 'أي واحد منهم عجبج أكثر أو تحبين تاخذيهم سوية بنفس التوصيل؟'
             if photo.get('per_model_photos') and len(items) >= 2:
                 parts = [dict(type='text', text=line) for line in out_lines]
-                if len(parts) < 5:
-                    parts.append(dict(type='text', text=closing))
+                parts.append(dict(type='text', text=closing))
                 return parts
             out_lines.append(closing)
             return [dict(type='text', text='\n\n'.join(out_lines))]
@@ -298,7 +297,7 @@ def fact_recovery_parts(context):
             checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln or 'تخفيض' in ln for ln in lines):
         lines.append('حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض والكمية كلش محدودة، استغلي العرض قبل لا يخلص 🌷')
     elif re.search(r'(?:انتظر|متاني[هة]?|متانين)\s+(?:ال)?راتب|بعد\s+(?:يومين|[23]\s*ايام)', checkout.normalized(message)) and not lines:
-        lines.append('حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، استغلي العرض هسه حتى نضمنلج القطعة قبل لا تخلص 🌷')
+        lines.append('حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، تكدرين تختارين هسه وتدفعين من توصلج 🌷')
     for field in context.get('requested_fields', ()):
         value = facts.get(field)
         if field in covered or not isinstance(value, str) or len(value) > 215 or field == 'sizes' and value == 'none':

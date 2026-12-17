@@ -203,7 +203,13 @@ def purchase_selected(text):
         )
         and not re.search(r'صور[هة]|صورت[هها]|صوره[ما]|فيديو', value)
     )
-    return explicit_purchase(text) or iraqi_ship_order or bool(explicit_color_order(text) and
+    take_for_me = bool(
+        re.search(r'(?<!\w)(?:اخذيلي|اخذلي|اخذي\s+لي|اخذيلنا)(?!\w)', value)
+        and not re.search(r'[؟?]|صور|فيديو|رابط|شكد|بكم|(?<!\w)(?:لا|مو|ما|اذا|لو|بشرط)(?!\w)', value)
+        and (product_variants.requested(value)['colors'] or product_variants.requested(value)['sizes']
+             or product_variants.child_age(value) is not None)
+    )
+    return explicit_purchase(text) or take_for_me or iraqi_ship_order or bool(explicit_color_order(text) and
         re.search(r'(?<!\w)(?:ممكن\s+)?(?:ترسلي|ارسلي|دزي|اخذ)(?!\w)', value)) or bool(
         re.search(r'(?<!\w)اريد(?:ه|ها|هم|هن)?(?!\w)',value)) and not bool(
         re.search(r'اريد\s+(?:اعرف|استفسر|اسال|اشوف|خصم|تخفيض|تخيض|(?:ال)?(?:سعر|صور|فيديو|تفاصيل|قياسات|الوان))'
