@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import json
 import os
+import re
 import threading
 import time
 from urllib.parse import urlparse
@@ -748,12 +749,87 @@ def resolve_warehouse_color_map(product, raw_variants, explicit_map=None):
     return resolved, sources
 
 
-def _mapped_size_label(product, raw_size):
-    """Human-friendly Arabic label shown on the product card for Chinese kids codes (e.g. 80 -> سنة)."""
+_KIDS_LETTER_LADDER = ('XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL')
+
+
+def _kids_letter_rank(raw_size):
+    s = str(raw_size or '').strip().upper().replace(' ', '')
+    s = {'2XL': 'XXL', '3XL': 'XXXL', '2X': 'XXL', '3X': 'XXXL', '1XL': 'XL'}.get(s, s)
+    return _KIDS_LETTER_LADDER.index(s) if s in _KIDS_LETTER_LADDER else None
+
+
+def _is_kids_age_product(product):
+    if not isinstance(product, dict):
+        return False
+    if product.get('size_system') == 'age' or product.get('selection_mode') == 'age':
+        return True
+    if product.get('audience') in {'boys', 'girls', 'children'}:
+        return True
+    if product.get('store_id') == 'baraah-kids':
+        return product.get('size_system') not in {'shoe', 'none', 'weight'}
+    return False
+
+
+def _product_age_bounds_years(product):
+    # Parse explicit card `sizes` text FIRST (e.g. "من 1 الى 4 سنوات") so stale/default
+    # `age_max_months=144` metadata NEVER shifts a 1-4y baby jacket to 11-12 years!
+    try:
+        from . import product_variants as pv
+    except ImportError:
+        import product_variants as pv
+    sz_text = pv.normalize_age_words(product.get('sizes') or '')
+    m = re.search(r'(\d{1,2})\s*(?:سنوات|سن[هة]|سنين)?\s*(?:الى|الي|لحد|[-–—])\s*(\d{1,2})', sz_text)
+    if m:
+        lo, hi = int(m[1]), int(m[2])
+        if 1 <= lo <= hi <= 18:
+            return lo, hi
+    a_min = product.get('age_min_months')
+    a_max = product.get('age_max_months')
+    if a_min is not None and a_max is not None:
+        try:
+            lo = max(1, round(float(a_min) / 12))
+            hi = max(lo, round(float(a_max) / 12))
+            return lo, hi
+        except (TypeError, ValueError):
+            pass
+    return None, None
+
+
+def _kids_warehouse_size_map(product, raw_variants):
+    """Map kids warehouse size labels onto canonical '<N> شهر' keys:
+    - Plain year integers 1..16 (e.g. P036: '6','8','9','10','12') -> '72 شهر'..'144 شهر'
+    - Kids letter ladders (e.g. P035 1-4y L/XL/XXL -> 24/36/48 شهر; P026 2-7y S..XXXL -> 24..84 شهر)
+      anchored from the top of the product's documented age range so raw XL/XXL/XXXL NEVER leak to kids shoppers.
+    """
+    if not _is_kids_age_product(product) or not raw_variants:
+        return {}
+    raw_sizes = list(dict.fromkeys(str(v.get('size') or '').strip() for v in raw_variants if isinstance(v, dict) and str(v.get('size') or '').strip()))
+    if not raw_sizes:
+        return {}
+    mapping = {}
+    # 1) Plain year integers 1..16 (never 80..170 Chinese cm codes!)
+    for rs in raw_sizes:
+        if rs.isdigit() and 1 <= int(rs) <= 16:
+            mapping[rs] = f'{int(rs) * 12} شهر'
+    # 2) Letter sizes S/M/L/XL/XXL/XXXL on kids age products
+    letter_items = [(rs, rk) for rs in raw_sizes if (rk := _kids_letter_rank(rs)) is not None]
+    if letter_items:
+        lo_y, hi_y = _product_age_bounds_years(product)
+        if lo_y is None or hi_y is None:
+            lo_y, hi_y = 1, max(4, len(letter_items))
+        max_rk = max(rk for _, rk in letter_items)
+        for rs, rk in letter_items:
+            yr = max(lo_y, min(hi_y, hi_y - (max_rk - rk)))
+            mapping[rs] = f'{yr * 12} شهر'
+    return mapping
+
+
+def _mapped_size_label(product, raw_size, *, kids_size_map=None):
+    """Human-friendly Arabic label shown on the product card for Chinese/letter/year kids codes."""
     raw = str(raw_size or '').strip()
     if not raw or not product:
         return ''
-    size = variant_inventory.size_key(product, raw, allow_explicit_clothing=True)
+    size = (kids_size_map or {}).get(raw) or variant_inventory.size_key(product, raw, allow_explicit_clothing=True)
     if size.endswith(' شهر'):
         try:
             months = int(size.split()[0])
@@ -779,12 +855,13 @@ def annotate_link_for_product(link, product):
     resolved_colors, color_sources = resolve_warehouse_color_map(
         product, raw_variants, explicit_map=link.get('color_map'),
     )
+    kids_size_map = _kids_warehouse_size_map(product, raw_variants)
     variants_out = []
     for v in raw_variants:
         if not isinstance(v, dict):
             continue
         item = dict(v)
-        mapped_sz = _mapped_size_label(product, v.get('size'))
+        mapped_sz = _mapped_size_label(product, v.get('size'), kids_size_map=kids_size_map)
         if mapped_sz:
             item['mapped_size'] = mapped_sz
         raw_c = str(v.get('color') or '').strip()
@@ -810,6 +887,7 @@ def normalize_variants_for_product(product, raw_variants, *, explicit_color_map=
     if not raw_variants:
         return []
     resolved_colors, _ = resolve_warehouse_color_map(product, raw_variants, explicit_map=explicit_color_map)
+    kids_size_map = _kids_warehouse_size_map(product, raw_variants)
     aggregated = defaultdict(int)
     for v in raw_variants:
         if not isinstance(v, dict):
@@ -819,7 +897,7 @@ def normalize_variants_for_product(product, raw_variants, *, explicit_color_map=
         color = resolved_colors.get(raw_color, '') if raw_color else ''
         if raw_color and not color:
             color = variant_inventory.color_key(raw_color) or raw_color
-        size = variant_inventory.size_key(product, raw_size, allow_explicit_clothing=True) if raw_size else ''
+        size = kids_size_map.get(raw_size) or (variant_inventory.size_key(product, raw_size, allow_explicit_clothing=True) if raw_size else '')
         if raw_size and not size:
             size = raw_size
         qty = _clamp_int(v.get('quantity'))
@@ -857,9 +935,51 @@ def overlay_product(product, link):
 
     if norm_variants:
         copy['variant_stock'] = norm_variants
-        available_any = any(row['quantity'] > 0 for row in norm_variants)
+        in_stock_rows = [row for row in norm_variants if row['quantity'] > 0]
+        available_any = bool(in_stock_rows)
         copy['stock'] = 'متوفر' if available_any else 'نفذ'
         copy['stock_quantity'] = str(total_qty)
+        if available_any:
+            # Keep card-level colors & sizes strictly consistent with LIVE in-stock warehouse rows
+            # so Turn 1 NEVER promises an OOS color or age that Turn 5 checkout rejects!
+            live_colors = list(dict.fromkeys(r['color'] for r in in_stock_rows if r.get('color')))
+            if live_colors:
+                copy['colors'] = '، '.join(live_colors)
+            live_sizes = list(dict.fromkeys(r['size'] for r in in_stock_rows if r.get('size')))
+            if live_sizes:
+                month_vals = []
+                all_months = True
+                for sz in live_sizes:
+                    if str(sz).endswith(' شهر'):
+                        try:
+                            month_vals.append(int(str(sz).split()[0]))
+                        except ValueError:
+                            all_months = False
+                    else:
+                        all_months = False
+                if all_months and month_vals:
+                    try:
+                        from . import product_variants as pv
+                    except ImportError:
+                        import product_variants as pv
+                    sorted_m = sorted(set(month_vals))
+                    human_ages = list(dict.fromkeys(pv.age_text(m / 12) for m in sorted_m if pv.age_text(m / 12)))
+                    if human_ages:
+                        copy['sizes'] = '، '.join(human_ages)
+                    # Preserve owner-approved flexible kids age tolerance (-3 to +4 months)
+                    copy['age_min_months'] = max(1, sorted_m[0] - 3)
+                    copy['age_max_months'] = sorted_m[-1] + 4
+                else:
+                    try:
+                        from . import product_variants as pv
+                    except ImportError:
+                        import product_variants as pv
+                    orig_sz = str(product.get('sizes') or '').strip()
+                    orig_sd = pv.size_data(orig_sz) if orig_sz else {}
+                    if orig_sd.get('weights') and not (orig_sd.get('numbers') or orig_sd.get('labels') or orig_sd.get('ranges')):
+                        copy['sizes'] = f"{orig_sz} — القياس المتوفر: {'، '.join(live_sizes)}"
+                    else:
+                        copy['sizes'] = '، '.join(live_sizes)
     else:
         copy.pop('variant_stock', None)
         copy['stock_quantity'] = str(total_qty)

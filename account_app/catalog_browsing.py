@@ -192,12 +192,22 @@ def page(db, store_id, sender_id, products, *, image_urls=None, start=False, req
         if not more:
             cursor = len(identities)
         if selected:
-            prefix = (f'هاي أول {len(selected)} موديلات متوفرة، ويا كل واحد صورته:' if start
-                      else f'هاي الدفعة التالية، بيها {len(selected)} موديلات متوفرة:')
-            ending = ('أي واحد لفت نظرج؟ وإذا تحبين تشوفين البقية اكتبي «البقية».' if more
-                      else 'هذي آخر دفعة بهالمجموعة. أي موديل عجبج حتى نشوف قياسه ولونه؟')
+            if len(selected) == 1:
+                prefix = ('هذا الموديل المتوفر حالياً وياه صورته:' if start
+                          else ('وهذا آخر موديل متوفر بهالمجموعة (آخر دفعة):' if not more else 'وهذا موديل ثاني متوفر:'))
+            elif start and more:
+                prefix = f'هاي أول {len(selected)} موديلات متوفرة حالياً وياهن صورهن:'
+            elif start:
+                prefix = ('هاي موديلين متوفرات حالياً وياهن صورهن:' if len(selected) == 2
+                          else 'هاي الموديلات المتوفرة حالياً وياهن صورهن:')
+            elif not more:
+                prefix = 'وهاي آخر دفعة من الموديلات المتوفرة:'
+            else:
+                prefix = 'وهاي دفعة ثانية من الموديلات المتوفرة:'
+            ending = ('يا واحد عجبج أكثر؟ وإذا تحبين تشوفين غيرهن گوليلي «البقية» 🌷' if more
+                      else 'يا موديل عجبج أكثر حتى أشوفلج قياسه وتفاصيله؟ 🌷')
             if not more and all(eligible[item['product_id']][0].get('size_system')=='none' for item in selected):
-                ending='هذي آخر دفعة بهالمجموعة. أي موديل عجبج؟'
+                ending = 'يا موديل عجبج أكثر؟ 🌷'
             reply = prefix + '\n' + '\n'.join(item['text'] for item in selected) + '\n\n' + ending
         elif start:
             reply = 'هسه ما عندي صور لموديلات متوفرة أعرضها إلك.'

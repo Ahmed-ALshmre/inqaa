@@ -192,6 +192,7 @@ def size_key(product, value='', age_months=None, *, allow_explicit_clothing=Fals
     is_age_product = bool(
         mode == 'age'
         or (data['years'] and not data['known'])
+        or any(str(row.get('size') or '').endswith(' شهر') for row in (product.get('variant_stock') or []))
         or (is_kids_product and not data['known'] and not data['weights']
             and not str(product.get('sizes') or '').strip())
     )

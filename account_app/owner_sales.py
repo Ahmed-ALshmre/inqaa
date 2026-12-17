@@ -118,14 +118,14 @@ def address_gender(name, explicit='', *, text='', history=(), store_id=''):
     latest = explicit_gender(text)
     if latest:
         return latest
-    if explicit in {'male', 'female'}:
-        return explicit
     incoming = [str(m.get('text') or m.get('content') or '') for m in history
                 if isinstance(m, dict) and (m.get('direction') == 'incoming' or m.get('role') == 'user')]
     for previous in reversed(incoming):
         stated = explicit_gender(previous)
         if stated:
             return stated
+    if explicit in {'male', 'female'}:
+        return explicit
     for previous in [text] + list(reversed(incoming)):
         hint = self_address_hint(previous)
         if hint:

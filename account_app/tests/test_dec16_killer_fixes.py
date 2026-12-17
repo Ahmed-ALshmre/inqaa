@@ -585,6 +585,123 @@ class Dec16KillerFixesTests(unittest.TestCase):
         )
         self.assertEqual(r['action'], 'continue', f'Meta quick-reply must recover cleanly! got {r}')
 
+    def test_21_warehouse_kids_letter_and_year_sizes_map_to_arabic_months_never_xxxl(self):
+        from account_app import warehouse_sync
+        # P035 (1-4y) with L/XL/XXL -> 24/36/48 شهر
+        p035 = dict(store_id='baraah-kids', product_id='P035', sizes='من 1 الى 4 سنوات',
+                    selection_mode='age', size_system='age', colors='اخضر، رصاصي، نيلي')
+        norm35 = warehouse_sync.normalize_variants_for_product(p035, [
+            {'color': 'اخضر', 'size': 'L', 'quantity': 0},
+            {'color': 'اخضر', 'size': 'XL', 'quantity': 2},
+            {'color': 'نيلي', 'size': 'XXL', 'quantity': 1},
+        ])
+        sz35 = {r['size'] for r in norm35}
+        self.assertEqual(sz35, {'24 شهر', '36 شهر', '48 شهر'})
+        # P026 (2-7y) with S..XXXL -> 24..84 شهر
+        p026 = dict(store_id='baraah-kids', product_id='P026', sizes='من 2 الى 7 سنوات',
+                    selection_mode='age', size_system='age', colors='بيج')
+        norm26 = warehouse_sync.normalize_variants_for_product(p026, [
+            {'color': 'بيجي', 'size': 'S', 'quantity': 0},
+            {'color': 'بيجي', 'size': 'M', 'quantity': 1},
+            {'color': 'بيجي', 'size': 'L', 'quantity': 1},
+            {'color': 'بيجي', 'size': 'XL', 'quantity': 0},
+            {'color': 'بيجي', 'size': 'XXL', 'quantity': 0},
+            {'color': 'بيجي', 'size': 'XXXL', 'quantity': 2},
+        ])
+        by_sz26 = {r['size']: r['quantity'] for r in norm26}
+        self.assertEqual(by_sz26['36 شهر'], 1)
+        self.assertEqual(by_sz26['48 شهر'], 1)
+        self.assertEqual(by_sz26['84 شهر'], 2)
+        # P036 (6-12y) with plain years '6','8','10','12' -> 72..144 شهر
+        p036 = dict(store_id='baraah-kids', product_id='P036', sizes='من 6 الى 12 سنة',
+                    selection_mode='age', size_system='age', colors='ابيض')
+        norm36 = warehouse_sync.normalize_variants_for_product(p036, [
+            {'color': 'ابيض', 'size': '6', 'quantity': 1},
+            {'color': 'ابيض', 'size': '10', 'quantity': 1},
+        ])
+        self.assertEqual({r['size'] for r in norm36}, {'72 شهر', '120 شهر'})
+
+    def test_22_post_booking_upsell_checks_live_warehouse_stock_and_formats_1000_cleanly(self):
+        # Live R#8 fix: Order for age 8 (size='8 سنوات', age_months=None!) MUST NOT offer P024
+        # when P024's live warehouse variant_stock only has 60 شهر (5y) and 72 شهر (6y)!
+        db = _make_db()
+        prods = _sample_baraah_products()
+        for p in prods:
+            if p['product_id'] == 'P034':
+                p['size_system'] = 'legacy'
+            if p['product_id'] == 'P024':
+                p['clearance'] = True
+                p['_warehouse_live'] = {'enabled': True}
+                p['variant_stock'] = [
+                    {'color': 'وردي', 'size': '60 شهر', 'quantity': 1},
+                    {'color': 'بنفسجي', 'size': '72 شهر', 'quantity': 3},
+                ]
+        entry = Entrypoint(
+            db, lambda s: prods, lambda s, p: 5000,
+            decide=lambda ctx: dict(
+                intent='buy',
+                changes=[dict(values=dict(product_id='P034', color='أسود', size='8 سنوات'))],
+                contact={}, answer=dict(facts=[], question_field=None),
+            ),
+            writer=FakeWriter(), product_photos=_photos_fn,
+        )
+        entry.migrate()
+        r = entry.receive(
+            store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-upsell-age8',
+            message_id='m1', text='احجزلي قمصلة مدرسة اسود عمر 8 سنوات بغداد المنصور 07711223344',
+            ad={'ad_id': '120252420612220095'},
+        )
+        self.assertEqual(r['action'], 'booked')
+        sk = Scope('baraah-kids', 'zernio', 'acc', 's-upsell-age8').key
+        out = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? ORDER BY id", (sk,)
+        ).fetchall()]
+        upsell_pids = [p.get('post_booking_upsell', {}).get('product_id') for p in out if p.get('post_booking_upsell')]
+        self.assertNotIn('P024', upsell_pids, f'OOS age-8 warehouse item P024 must NOT be offered as upsell! got {out}')
+        self.assertFalse(any('1 ألف' in p.get('text', '') for p in out), 'Discount must never print "1 ألف"!')
+
+    def test_23_ghost_booking_guard_and_baghdad_street_province_inference(self):
+        from account_app import checkout
+        # Ghost bookings MUST be rejected by copy_guard before order_saved=True!
+        with self.assertRaises(ValueError):
+            copy_guard.validate_copy(
+                [dict(type='text', text='تدللين من عيوني، سجلت يمي قياس 10 سنوات باللون الأسود 🌸')],
+                None, dict(order_saved=False, store_id='baraah-kids'),
+            )
+        with self.assertRaises(ValueError):
+            copy_guard.validate_copy(
+                [dict(type='text', text='تدلل أخي، اعتمدتلك اللون الأبيض للقطعتين وراح نجهزهن إلك 🌷')],
+                None, dict(order_saved=False, store_id='baraah-kids'),
+            )
+        # Raw adult XXXL on baraah-kids MUST be rejected by copy_guard!
+        with self.assertRaises(ValueError):
+            copy_guard.validate_copy(
+                [dict(type='text', text='القياسات المتوفرة XL، XXL عيوني 🌷')],
+                None, dict(order_saved=False, store_id='baraah-kids'),
+            )
+        # Famous Baghdad landmarks MUST infer province='بغداد' automatically!
+        parsed = checkout.contact_fields('شارع فلسطين ساحة بيروت 07732744467', {})
+        self.assertEqual(parsed.get('province'), 'بغداد')
+
+    def test_24_male_gender_correction_overrides_stale_female_and_alawan_typo_detected(self):
+        from account_app import owner_sales, sales_answers
+        g = owner_sales.address_gender(
+            'حساب عام', explicit='female',
+            text='شكد سعره',
+            history=[{'role': 'user', 'text': 'اني رجال مو مره وكل شويه كتولي حبيبتي'}],
+            store_id='baraah-kids',
+        )
+        self.assertEqual(g, 'male')
+        self.assertIn('colors', sales_answers.topics('هذا بعد بي الاوان'))
+
+    def test_25_iraqi_bargain_and_thnihum_typo_resolves_pending_multiphoto(self):
+        from account_app.sales_runtime.runtime import Runtime
+        cat = Catalog('baraah-kids', _sample_baraah_products())
+        picks1 = Runtime.resolved_multi_photo_picks(cat, ['P034', 'P039'], 'ثنينات هم ب ٣٠ يصير', has_contact=True)
+        self.assertEqual(set(picks1), {'P034', 'P039'})
+        picks2 = Runtime.resolved_multi_photo_picks(cat, ['P034', 'P039'], 'اي هسه ثنيهم سعرهم كم حتى احجز')
+        self.assertEqual(set(picks2), {'P034', 'P039'})
+
 
 if __name__ == '__main__':
     unittest.main()

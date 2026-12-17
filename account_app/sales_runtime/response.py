@@ -167,6 +167,8 @@ class Responses:
         age_years = (req_age_months / 12.0) if req_age_months is not None else (
             product_variants.child_age(req_size) if req_size else None
         )
+        if req_age_months is None and age_years is not None:
+            req_age_months = round(float(age_years) * 12)
         age_label = (f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
                      if age_years is not None else '')
         ordered_groups = set(ordered_prod.get('recommendation_groups') or [])
@@ -189,8 +191,9 @@ class Responses:
             if product_albums.stock_state(prod) != 'available':
                 continue
             cand_fam = catalog_profile.effective_family(prod)
-            # STRICTLY DIFFERENT CATEGORY: never suggest outerwear on outerwear, dress on dress, etc.
-            if not cand_fam or cand_fam == ordered_fam:
+            # STRICTLY DIFFERENT CATEGORY: never suggest outerwear on outerwear, dress on dress,
+            # or tracksuit/set on tracksuit/set!
+            if not cand_fam or cand_fam == ordered_fam or {cand_fam, ordered_fam} <= {'sets', 'tracksuits'}:
                 continue
             if (prod.get('selection_mode') or 'legacy') != ordered_mode:
                 continue
@@ -198,8 +201,9 @@ class Responses:
                 cand_aud = product_links._audience(prod)
                 if cand_aud and not catalog_profile.compatible_audience(cand_aud, target_aud):
                     continue
-            # Verify fit for the booked age / size / weight
-            if req_age_months is not None and ordered_mode == 'age':
+            # Verify fit for the booked age / size / weight against LIVE warehouse variant_stock FIRST!
+            is_age_item = bool(ordered_mode == 'age' or prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids')
+            if req_age_months is not None and is_age_item:
                 if prod.get('variant_stock'):
                     inv_sz = variant_inventory.size_key(prod, age_months=req_age_months)
                     if not variant_inventory.choices(prod, size=inv_sz):
@@ -249,29 +253,46 @@ class Responses:
         label = customer_copy.fact(best_prod.get('product_name') or '') or customer_copy.reply_category(best_prod) or 'هالموديل'
         price_txt = customer_copy.chat_amount(unit_price)
         gender = self._customer_gender(scope, cust_blob, recent_msgs)
+        # Extract verified live colors for the customer's exact age/size so they can pick in 1 turn!
+        up_colors = []
+        if best_prod.get('variant_stock'):
+            if req_age_months is not None and (ordered_mode == 'age' or best_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids'):
+                up_sz = variant_inventory.size_key(best_prod, age_months=req_age_months)
+                up_colors = list(dict.fromkeys(r['color'] for r in variant_inventory.choices(best_prod, size=up_sz) if r.get('color')))
+            elif req_size:
+                up_colors = list(dict.fromkeys(r['color'] for r in variant_inventory.choices(best_prod, size=req_size) if r.get('color')))
+            if not up_colors:
+                up_colors = list(dict.fromkeys(r['color'] for r in variant_inventory.choices(best_prod) if r.get('color')))
+        else:
+            up_colors = product_variants.colors(best_prod.get('colors'))
+        colors_bit = f" بلون ({'، '.join(up_colors[:3])})" if up_colors else ''
+        ask_tail_m = 'تحب أضيفه ويا شحنتك ويا لون تفضل؟' if len(up_colors) >= 2 else 'تحب أضيفه ويا شحنتك قبل التجهيز؟'
+        ask_tail_f = 'تحبين أضيفه ويا شحنتج ويا لون تفضلين؟' if len(up_colors) >= 2 else 'تحبين أضيفه ويا شحنتج قبل التجهيز؟'
         if is_clear and addon_disc > 0:
             new_price_txt = customer_copy.chat_amount(max(0, unit_price - addon_disc))
-            disc_txt = customer_copy.chat_amount(addon_disc)
+            disc_txt = ('ألف دينار' if addon_disc == 1000
+                        else 'ألفين دينار' if addon_disc == 2000
+                        else customer_copy.chat_amount(addon_disc))
             if gender == 'male':
                 upsell_txt = (
-                    f'وبمناسبة تثبيت طلبك 🌷 قبل ما نجهز الشحنة شوف هالموديل ({label}) متوفر بنفس القياس '
-                    f'بخصم تصفية خاص {disc_txt} (يصير بـ{new_price_txt} بدل {price_txt}) وعلى نفس التوصيل بدون أي أجرة إضافية، تحب نضيفه ويا طلبك؟'
+                    f'وبمناسبة تثبيت طلبك أخي 🌷 مادام التوصيل محسوب مرة وحدة، شوف وياك ({label}) متوفر لنفس القياس{colors_bit} '
+                    f'وعليه خصم تصفية خاص {disc_txt} (يصير بـ{new_price_txt} بدل {price_txt}) وعلى نفس التوصيل بدون أي أجرة إضافية، {ask_tail_m}'
                 )
             else:
                 upsell_txt = (
-                    f'وبمناسبة تثبيت طلبج 🌷 قبل ما نجهز الشحنة شوفي هالموديل ({label}) متوفر بنفس القياس '
-                    f'بخصم تصفية خاص {disc_txt} (يصير بـ{new_price_txt} بدل {price_txt}) وعلى نفس التوصيل بدون أي أجرة إضافية، تحبين نضيفه ويا طلبج؟'
+                    f'وبمناسبة تثبيت طلبج عيوني 🌷 مادام التوصيل محسوب مرة وحدة، شوفي وياج ({label}) متوفر لنفس القياس{colors_bit} '
+                    f'وعليه خصم تصفية خاص {disc_txt} (يصير بـ{new_price_txt} بدل {price_txt}) وعلى نفس التوصيل بدون أي أجرة إضافية، {ask_tail_f}'
                 )
         else:
             if gender == 'male':
                 upsell_txt = (
-                    f'وبمناسبة تثبيت طلبك 🌷 قبل ما نجهز الشحنة شوف هالموديل ({label}) متوفر بنفس القياس '
-                    f'بـ{price_txt} وتكدر تضيفه على نفس التوصيل بدون أي أجرة إضافية، تحب نضيفه ويا طلبك؟'
+                    f'وبمناسبة تثبيت طلبك أخي 🌷 مادام التوصيل محسوب مرة وحدة، شوف وياك ({label}) متوفر لنفس القياس{colors_bit} '
+                    f'بـ{price_txt} فقط وعلى نفس التوصيل بدون أي أجرة إضافية، {ask_tail_m}'
                 )
             else:
                 upsell_txt = (
-                    f'وبمناسبة تثبيت طلبج 🌷 قبل ما نجهز الشحنة شوفي هالموديل ({label}) متوفر بنفس القياس '
-                    f'بـ{price_txt} وتگدرين تضيفينه على نفس التوصيل بدون أي أجرة إضافية، تحبين نضيفه ويا طلبج؟'
+                    f'وبمناسبة تثبيت طلبج عيوني 🌷 مادام التوصيل محسوب مرة وحدة، شوفي وياج ({label}) متوفر لنفس القياس{colors_bit} '
+                    f'بـ{price_txt} فقط وعلى نفس التوصيل بدون أي أجرة إضافية، {ask_tail_f}'
                 )
         photo_part = dict(best_photo, post_booking_upsell_order_id=order_id)
         text_part = dict(
@@ -397,8 +418,22 @@ class Responses:
                 elif product_variants.order_choice_error(up_prod, 'size', chosen_size):
                     size_err = True
             if size_err:
-                avail_sz_txt = customer_copy.fact(up_prod.get('sizes') or '')
-                range_bit = f' (قياساته {avail_sz_txt})' if avail_sz_txt else ''
+                if up_prod.get('variant_stock'):
+                    live_szs = list(dict.fromkeys(r['size'] for r in variant_inventory.choices(up_prod) if r.get('size')))
+                    human_szs = []
+                    for sz in live_szs:
+                        if str(sz).endswith(' شهر'):
+                            try:
+                                human_szs.append(product_variants.age_text(int(str(sz).split()[0]) / 12))
+                            except ValueError:
+                                human_szs.append(sz)
+                        else:
+                            human_szs.append(sz)
+                    avail_sz_txt = '، '.join(dict.fromkeys(s for s in human_szs if s))
+                    range_bit = f' (المتوفر حالياً: {avail_sz_txt})' if avail_sz_txt else ''
+                else:
+                    avail_sz_txt = customer_copy.fact(up_prod.get('sizes') or '')
+                    range_bit = f' (قياساته {avail_sz_txt})' if avail_sz_txt else ''
                 txt = (f'حبيبي قياس {chosen_size} ما متوفر حالياً بـ{up_name}{range_bit}، تحب أضيفلك قياس ثاني منه ويا طلبك لو نخلي طلبك الأول كما هو؟ 🌷'
                        if g_u == 'male'
                        else f'حبيبتي قياس {chosen_size} ما متوفر حالياً بـ{up_name}{range_bit}، تحبين أضيفلج قياس ثاني منه ويا طلبج لو نخلي طلبج الأول كما هو؟ 🌷')
@@ -532,13 +567,15 @@ class Responses:
             focus_faq_prod = catalog.products.get(focus_faq_id) if focus_faq_id else None
             if g_faq == 'male':
                 policy_line = (
-                    'هلا بيك أخي 🌷 ماكو استبدال أو إرجاع بعد الاستلام، لكن إلك حق الفحص كدام المندوب قبل الدفع؛ '
-                    'وإذا ما عجبتك القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفع ولا دينار حتى أجور التوصيل.'
+                    'اطمئن أخي، شرط عالفحص كدام المندوب قبل الدفع 🌸 تفتح القطعة وتفحصها براحتك، '
+                    'وإذا ما عجبتك أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفع ولا دينار حتى أجور التوصيل '
+                    '(علماً ماكو استبدال أو إرجاع بعد الاستلام).'
                 )
             else:
                 policy_line = (
-                    'هلا بيج عيوني 🌷 ماكو استبدال أو إرجاع بعد الاستلام، لكن إلج حق الفحص كدام المندوب قبل الدفع؛ '
-                    'وإذا ما عجبتج القطعة أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل.'
+                    'اطمئني عيوني، شرط عالفحص كدام المندوب قبل الدفع 🌸 تفتحين القطعة وتفحصينها براحتج، '
+                    'وإذا ما عجبتج أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل '
+                    '(علماً ماكو استبدال أو إرجاع بعد الاستلام).'
                 )
             faq_parts = [dict(type='text', text=policy_line)]
             if focus_faq_prod and product_albums.stock_state(focus_faq_prod) == 'available':
@@ -549,7 +586,14 @@ class Responses:
                 except Exception:
                     pr_faq_txt = ''
                 price_bit = f'سعر {nm_faq} {pr_faq_txt} والدفع عند الاستلام. ' if pr_faq_txt else 'والدفع عند الاستلام. '
-                if focus_faq_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
+                next_q_faq = str((outcome or {}).get('question') or '').strip()
+                if next_q_faq in {'contact.details', 'contact.phone', 'contact.address', 'contact.province'}:
+                    q_txt = f'{price_bit}{checkout_question(next_q_faq, g_faq, final_detail=next_q_faq != "contact.details")}'
+                    q_f = next_q_faq
+                elif next_q_faq.endswith('.color'):
+                    q_txt = f'{price_bit}شنو اللون اللي تحب{"ه أخي" if g_faq == "male" else "يه حياتي"}؟'
+                    q_f = next_q_faq
+                elif focus_faq_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
                     q_txt = f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟'
                     q_f = f'product.{focus_faq_id}.size'
                 elif focus_faq_prod.get('size_system') != 'none':
@@ -1559,7 +1603,7 @@ class Responses:
                 and product and product_albums.stock_state(product) == 'available'
                 and is_sales_objection_or_trust
                 and (question in {'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
-                     or question.startswith(f'product.{focus}.'))
+                     or question.startswith((f'product.{focus}.', 'cart.')))
             )
             if checkout_reassurance_bridge:
                 stage = 'checkout-bridge'
@@ -2677,7 +2721,7 @@ class Responses:
 
         # Try FREE deterministic recovery (greeting/courtesy/same-day/facts/soft-repair of safe draft)
         # BEFORE escalating to the expensive backup consultant model.
-        recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
+        recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts, last_error=error)
         if recovered:
             return recovered
         try:
@@ -2699,7 +2743,7 @@ class Responses:
                 except (ValueError, DecisionUnavailable) as exc:
                     raise BackupFailed('primary_reply_failed_after_consultation') from exc
         except BackupFailed:
-            recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts)
+            recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts, last_error=error)
             if recovered:
                 return recovered
             raise
@@ -2709,7 +2753,9 @@ class Responses:
             raise DecisionUnavailable('product_reply_retryable') from failure
         raise DecisionRejected('writer_invalid_after_validation') from failure
 
-    def recover_wording(self, context, catalog, strict, *, raw_parts=None):
+    def recover_wording(self, context, catalog, strict, *, raw_parts=None, last_error=''):
+        if str(last_error or '').startswith('reply.booking'):
+            return self.soft_repair_parts(raw_parts, context, catalog, strict) if raw_parts else None
         parts = self.same_day_recovery(context)
         if parts:
             return parts
@@ -2882,6 +2928,14 @@ class Responses:
                 elif err_txt.startswith(('reply.layout', 'reply.length')):
                     split_texts = self.split_short_bubbles([p['text'] for p in cleaned], max_len=115, max_parts=4)
                     cleaned = [dict(type='text', text=t) for t in split_texts if t.strip()]
+                elif err_txt.startswith('reply.booking') and not context.get('action_results', {}).get('order_saved'):
+                    for p in cleaned:
+                        p['text'] = re.sub(r'(?:سجلت(?:ه|ها|هم|هن)?|ثبتت)\s+يم[يى]', 'اخترنا', p['text'])
+                        p['text'] = re.sub(r'اعتمدت(?:ل[جچك]|لك)?\s+', 'اخترنا ', p['text'])
+                        p['text'] = re.sub(r'\s*و?راح\s+نجهز(?:ه|ها|هم|هن)?\s+(?:الج|الك|لج|لك|الچ|إلك|إلج)', '', p['text']).strip()
+                elif err_txt.startswith('reply.delivery_fee') and context.get('amounts', {}).get('delivery_fee'):
+                    for p in cleaned:
+                        p['text'] = re.sub(r'(?:ال)?توصيل\s+(?:مجاني|بلاش)', 'التوصيل مو مجاني، أجوره {{delivery_fee}}', p['text'])
                 elif fallback_ask and err_txt.startswith(('reply.next_step', 'reply.question')):
                     for p in cleaned:
                         p['text'] = re.sub(r'[؟?]+', '.', p['text']).strip()
@@ -2897,12 +2951,16 @@ class Responses:
     def courtesy_recovery(context):
         if context.get('mode') != 'continue':
             return None
+        g_c = context.get('customer_gender') or 'female'
         raw_msg = (context.get('customer_message') or '').strip()
         if raw_msg and re.fullmatch(r'[\s👍👌❤❤️🤍🌹🌸🌷🙏😊😍🥰👏✨]+', raw_msg):
             if context.get('question_field') == 'product':
-                return [dict(type='text', text='يا هلا بيج عيوني 🌷 دزّيلي صورة الموديل اللي عجبج أو گوليلي شكد عمر الطفل حتى أساعدج؟')]
+                txt_p = ('يا هلا بيك أخي 🌷 دزلي صورة الموديل اللي عجبك أو گوللي شكد القياس المطلوب حتى أساعدك؟'
+                         if g_c == 'male'
+                         else 'يا هلا بيج عيوني 🌷 دزّيلي صورة الموديل اللي عجبج أو گوليلي شكد عمر الطفل حتى أساعدج؟')
+                return [dict(type='text', text=txt_p)]
             if context.get('question_field') is None:
-                return [dict(type='text', text='تدللين عيوني، بأي وقت بالخدمة 🌷')]
+                return [dict(type='text', text='تدلل عيني، بأي وقت بالخدمة 🌷' if g_c == 'male' else 'تدللين عيوني، بأي وقت بالخدمة 🌷')]
         if context.get('question_field') is not None:
             return None
         clean = checkout.normalized(raw_msg).strip(' .!؟?،🌷🌹❤🌸')
@@ -2911,7 +2969,7 @@ class Responses:
             r'(?:\s+(?:تمام|اوكي|ماشي|شكرا|مشكور[هة]?|ممنون[هة]?|تسلم(?:ين|ون)?|عاشت\s+ايد[جچك]|يسلمو|عيني|عيوني|حبيبتي|حبي|عمري|حياتي|جزيلا|كلش|هوايه|ورد[هة]))*',
             clean,
         ):
-            return [dict(type='text', text='تدللين عيوني، بأي وقت بالخدمة 🌷')]
+            return [dict(type='text', text='تدلل عيني، بأي وقت بالخدمة 🌷' if g_c == 'male' else 'تدللين عيوني، بأي وقت بالخدمة 🌷')]
         return None
 
     @staticmethod
@@ -2926,33 +2984,43 @@ class Responses:
     def greeting_recovery(context):
         if context.get('mode') != 'continue':
             return None
+        g_gr = context.get('customer_gender') or 'female'
         clean = checkout.normalized(context.get('customer_message', '')).strip(' .!؟?،🌷🌹❤🌸').lower()
         clean = re.sub(r'\s+(?:حبيبتي|عيني|حبي|عمري|حياتي|خويه|اخي|اختي)$', '', clean).strip()
         if re.fullmatch(r'(?:(?:السلام|سلام)(?:\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?)?|مرحبا|مراحب|هلاو?|هلو+|الو+|الوو+|صباح (?:الخير|النور)|مساء (?:الخير|النور)|شلونكم|شخباركم|hi|hello|hey)', clean):
-            greeting = ('وعليكم السلام، يا هلا بيج 🌷' if clean.startswith(('السلام', 'سلام')) else
+            welcome_bit = 'يا هلا بيك أخي 🌷' if g_gr == 'male' else 'يا هلا بيج 🌷'
+            greeting = (f'وعليكم السلام، {welcome_bit}' if clean.startswith(('السلام', 'سلام')) else
                         'صباح النور 🌷' if clean == 'صباح الخير' else
-                        'مساء النور 🌷' if clean == 'مساء الخير' else 'يا هلا بيج 🌷')
+                        'مساء النور 🌷' if clean == 'مساء الخير' else welcome_bit)
             q_field = context.get('question_field')
             if q_field == 'product':
                 action_res = context.get('action_results') or {}
                 if action_res.get('photos_attached'):
-                    ask_p = ('تحبين نثبتلج هالموديل حياتي؟ 🌷'
+                    ask_p = (('تحب نثبتلك هالموديل أخي؟ 🌷' if g_gr == 'male' else 'تحبين نثبتلج هالموديل حياتي؟ 🌷')
                              if action_res.get('photos_attached_count') == 1
-                             else 'يا موديل عجبج أكثر من هذني حياتي؟ 🌷')
+                             else ('يا موديل عجبك أكثر من هذني أخي؟ 🌷' if g_gr == 'male' else 'يا موديل عجبج أكثر من هذني حياتي؟ 🌷'))
                     return [dict(type='text', text=f'{greeting} {ask_p}')]
-                return [dict(type='text', text=f'{greeting} دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟')]
+                ask_img = ('دزلي صورة الموديل اللي عجبك حتى أشوفلك تفاصيله وتوفره فوراً؟'
+                           if g_gr == 'male'
+                           else 'دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟')
+                return [dict(type='text', text=f'{greeting} {ask_img}')]
             if q_field is None:
                 return [dict(type='text', text=greeting)]
             g_leaf = (q_field or '').rsplit('.', 1)[-1]
             cur_prod = context.get('current_product') or {}
             if g_leaf == 'color' and len(product_variants.colors(cur_prod.get('colors'))) <= 1:
                 g_leaf = 'age_months' if cur_prod.get('size_system') == 'age' else 'size'
-            tail = {
-                'color': 'يا لون عجبج أكثر حتى نعتمدلج إياه؟',
+            tail = ({
+                'color': 'يا لون عجبك أكثر حتى نختاره إلك؟',
+                'size': 'شنو القياس اللي يناسبك عيني؟',
+                'age_months': 'شكد عمر الطفل أخي حتى أشوفلك القياس المضبوط إله؟',
+                'weight_kg': 'شكد الوزن تقريباً حتى أختارلك القياس المضبوط؟',
+            } if g_gr == 'male' else {
+                'color': 'يا لون عجبج أكثر حتى نختاره إلج؟',
                 'size': 'شنو القياس اللي يناسبج عيوني؟',
                 'age_months': 'فدوة شكد عمر الطفل حتى أشوفلج القياس المضبوط إله؟',
                 'weight_kg': 'شكد الوزن تقريباً حتى أختارلج القياس المضبوط؟',
-            }.get(g_leaf)
+            }).get(g_leaf)
             if tail:
                 return [dict(type='text', text=f'{greeting} {tail}')]
             return [dict(type='text', text=greeting)]
@@ -3046,7 +3114,11 @@ class Responses:
                     clean_copy):
                 raise ValueError('reply.stock: conflicting staff and catalog stock require checking')
             for sentence in re.split(r'[.!\n،؛]', checkout.normalized(text)):
-                if re.search(r'توصيل.{0,12}(?:مو|ماكو|ليس)\s*(?:بلاش|مجاني)', sentence):
+                if re.search(
+                    r'توصيل.{0,24}(?:مو|ماكو|ليس|غير)\s*(?:بلاش|مجاني)|'
+                    r'(?:ماكو|لا\s+يوجد|مو|ليس|ما\s*عدنا|ما\s*اكو)\s+(?:اي\s+)?توصيل\s*(?:بلاش|مجاني)',
+                    sentence,
+                ):
                     continue
                 free_claim = re.search(r'توصيل.{0,12}(?:بلاش|مجاني|(?<!\d)0(?!\d))|(?:مجاني|بلاش)\s+(?:ال)?توصيل', sentence)
                 if free_claim and context['amounts'].get('delivery_fee') != 0:

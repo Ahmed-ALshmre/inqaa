@@ -74,7 +74,7 @@ STORE_PROFILES = {
         'voice': 'دافئ وعفوي وخاطف (حياتي/عيوني، وأخي/أستاذ للرجال)، بفقاعة أو فقاعتين قصار جداً (وسيط الموظف 25 حرفاً).',
         'addressing': 'محايد للأطفال: اسألي دائماً «شكد عمر الطفل حياتي؟» وممنوع افتراض «بنوتج» إذا ما ذكرت الزبونة.',
         'upsell_style': 'فقط قطعة وحدة تحبين أجهزلج لو تاخذين اللونين/قطعتين سوة بنفس التوصيل؟',
-        'close_style': 'من عيوني، بس أحتاج رقمكم وعنوانكم الكامل حتى أجهزلكم الطلب مباشرةً قبل النفاذ 🌷',
+        'close_style': 'من عيوني، بس دزّيلي الرقم والعنوان الكامل حتى أثبتلج الحجز قبل النفاذ 🌷',
         'price_hook_example': 'حالياً عليه تخفيض، القطعة بـ{{unit_price}} 🌷 شكد عمر الطفل حياتي؟',
     },
     'default': {
@@ -208,7 +208,7 @@ SITUATION_PLAYBOOK = {
             'مديح لطيف سريع («من عيوني / ذوقج كلش حلو») ثم طلب الرقم والعنوان الكامل مباشرة مع إحساس الاستعجال قبل النفاذ.'
         ),
         'example': (
-            'من عيوني، بس أحتاج رقمكم وعنوانكم الكامل حتى أجهزلكم الطلب مباشرةً قبل النفاذ 🌷'
+            'من عيوني، بس دزّيلي الرقم والعنوان الكامل حتى أثبتلج الحجز قبل النفاذ 🌷'
         ),
     },
     'kids_fabric_safety_bridge': {
@@ -690,7 +690,8 @@ def _candidate_fits_constraints(prod, *, req_size='', req_weight=None, req_age_m
                 return False
     if req_age_months is not None:
         if prod.get('variant_stock'):
-            if not variant_inventory.choices(prod, color=req_color or '', size=f'{int(req_age_months)} شهر'):
+            inv_age_sz = variant_inventory.size_key(prod, age_months=req_age_months)
+            if not inv_age_sz or not variant_inventory.choices(prod, color=req_color or '', size=inv_age_sz):
                 return False
         else:
             a_min = prod.get('age_min_months')
@@ -847,7 +848,10 @@ def find_smart_alternatives(catalog, current_product, customer_message, *, state
         cur_fam = _cp.effective_family(current_product)
         cross_pool = [
             (p, pr) for p, pr in available
-            if not cur_fam or _cp.effective_family(p) != cur_fam
+            if not cur_fam or (
+                _cp.effective_family(p) != cur_fam
+                and not {cur_fam, _cp.effective_family(p)} <= {'sets', 'tracksuits'}
+            )
         ]
         if cross_pool:
             def cross_score(item):

@@ -283,7 +283,7 @@ class WarehouseClientAndOverlayTests(unittest.TestCase):
         self.assertEqual(variant_inventory.choices(loaded_kids, size='80')[0]['quantity'], 2)
         self.assertEqual(variant_inventory.choices(loaded_kids, size='سنتين'), [])
         self.assertEqual(variant_inventory.choices(loaded_kids, size='3 سنوات')[0]['quantity'], 3)
-        self.assertEqual(variant_inventory.sales_view(loaded_kids)['sizes'], 'من 1 الى 7 سنوات')
+        self.assertEqual(variant_inventory.sales_view(loaded_kids)['sizes'], 'سنة، 3 سنوات')
         annotated = warehouse_sync.annotate_link_for_product(link, kids_product)
         self.assertEqual([v.get('mapped_size') for v in annotated['last_variants']], ['سنة', 'سنتين', '3 سنوات'])
 

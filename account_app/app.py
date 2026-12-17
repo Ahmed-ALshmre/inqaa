@@ -13364,7 +13364,7 @@ def process_webhook(db, body, use_debounce: bool = True, send_direct_facebook_im
             )
             reply = f"تمام، غيّرت الموديل إلى {replacement.get('product_name')} 🌸 شنو تحبين تعرفين عنه؟"
         else:
-            reply = "تمام، ألغيت الموديل السابق. أرسلي صورة أو اسم الموديل الجديد حتى أربطه إلج بدقة."
+            reply = "تدللين عيوني 🌷 دزيلي صورة الموديل اللي يعجبج أو گوليلي شنو تدورين عليه وأشوفلج أحلى الموديلات المتوفرة."
         save_message(
             db, ev["sender_id"], "outgoing", "text",
             reply, None, None, None,

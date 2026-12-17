@@ -174,12 +174,12 @@ def checkout_question(field, gender, *, final_detail):
               'contact.province': 'المحافظة', 'contact.details': 'العنوان الكامل ورقم الموبايل'}
     if gender == 'female':
         request = 'باقي بس' if final_detail else 'دزّيلي'
-        return f'من عيوني، {request} {labels[field]} حتى أثبتلج الحجز مباشرة 🌷'
+        return f'عيوني، {request} {labels[field]} حتى أثبتلج الحجز قبل النفاذ 🌷'
     if gender == 'male':
         request = 'باقي بس' if final_detail else 'دزلي'
-        return f'عيني، {request} {labels[field]} حتى أثبتلك الحجز مباشرة 🌷'
+        return f'تدلل أخي، {request} {labels[field]} حتى أثبتلك الحجز قبل النفاذ 🌷'
     request = 'باقي بس' if final_detail else 'دزّولنا'
-    return f'من عيوني، {request} {labels[field]} حتى أثبت الحجز مباشرة 🌷'
+    return f'عيوني، {request} {labels[field]} حتى أثبت الحجز قبل النفاذ 🌷'
 
 
 def fact_recovery_parts(context):
@@ -263,7 +263,9 @@ def fact_recovery_parts(context):
         if selected_value:
             label = 'اللون' if feedback['field'] == 'color' else 'القياس'
             lines.append(f'حبيبتي {label} {selected_value} للأسف مخلص بهالموديل حالياً.')
-            covered.add('colors' if feedback['field'] == 'color' else 'sizes')
+            # Only suppress printing available colors/sizes when customer did NOT explicitly ask for them!
+            if not re.search(r'شنو|ايش|يا\s*(?:ال)?(?:الوان|اعمار|قياسات)|المتوفر', checkout.normalized(message)):
+                covered.add('colors' if feedback['field'] == 'color' else 'sizes')
     if ('availability' in sales_answers.topics(message) and selected_color and selected_size
             and not context.get('stock_conflict') and {'colors', 'sizes'}.issubset(requested)):
         known = inventory is not None or context.get('catalog_stock') == 'out'

@@ -466,10 +466,10 @@ class Runtime:
         )
         if on_photo_turn and is_pure_question:
             return []
-        # 1) Collective / multi-item assignment signals ("ثنينهم", "ثلاثتهم", "كلهم", "الأول ... والثاني ...", "اثنين ... ووحدة ...")
+        # 1) Collective / multi-item assignment signals ("ثنينهم", "ثنيهم", "اثنيهن", "ثنيناتهم", "ثلاثتهم", "كلهم", "الأول ... والثاني ...", "اثنين ... ووحدة ...")
         collective = bool(
             re.search(
-                r'(?<!\w)(?:ثنينهم|اثنينهم|تنينهم|ثنتينهم|اثنتينهم|اثنينهن|ثنينهن|ثلاثتهم|اربعتهم|كلهم|كلهن|'
+                r'(?<!\w)(?:ثنينهم|ثنيهم|اثنينهم|اثنيهم|تنينهم|ثنتينهم|اثنتينهم|اثنينهن|اثنيهن|ثنينهن|ثنينات(?:هم|هن)?|ثلاثتهم|اربعتهم|كلهم|كلهن|'
                 r'الموديلين|الموديلان|اريدهم|اريدهن|اثبتهم|ثبتيهم|ثبتيهن|احجزيهم|اخذهم|ناخذهم)(?!\w)',
                 clean,
             )
@@ -515,7 +515,10 @@ class Runtime:
             or collective
             or purchase_selected(clean)
             or re.search(r'(?:اريد|نريد|خل(?:ي|يلي)|اثبت|ثبت|احجز|حجز|هس[هة]\s+عرفتي)', clean)
-            or (not on_photo_turn and (product_variants.child_ages(clean) or asked_colors))
+            or (not on_photo_turn and (
+                product_variants.child_ages(clean) or asked_colors
+                or re.search(r'ب\s*\d+|ع\s*\d+|على\s*\d+|يصير|تحسب|خصم|تخفيض|كامل|مفرد|بس\s+قمصل', clean)
+            ))
         )
         if not has_action:
             return []
@@ -533,7 +536,7 @@ class Runtime:
         clean_p = checkout.normalized(text or '').strip(' .،!؟?')
         bare_both = bool(re.fullmatch(
             r'(?:(?:اي|أي|نعم|اريد|نريد|اخذ|ناخذ|ثبت(?:ي|يلي)?|احجز(?:ي|يلي)?)\s+)*'
-            r'(?:ال)?(?:ثنينهم|اثنينهم|تنينهم|ثنتينهم|اثنتينهم|اثنينهن|ثنينهن|كلاهما|كلهم|كلهن)',
+            r'(?:ال)?(?:ثنينهم|ثنيهم|اثنينهم|اثنيهم|تنينهم|ثنتينهم|اثنتينهم|اثنينهن|اثنيهن|ثنينهن|ثنينات(?:هم|هن)?|كلاهما|كلهم|كلهن)',
             clean_p,
         ))
         if not bare_both and (not purchase_selected(text) or not re.search(
@@ -1225,16 +1228,37 @@ class Runtime:
                 or recent_pitched_ids
                 or staff_pitched_other
             )
+            explicit_alt_models_words = bool(re.search(
+                r'(?:الموديلات|موديل(?:ات)?\s*(?:ثاني|غير|بديل)|غير\s*موديل|وريني|راويني|شوفيني|شوفيلي|شوفو|دوريلي|دورلي|دوري|اشوف|وينهم|صورهم)',
+                text_now_norm_w,
+            ))
+            refers_to_current_item = bool(re.search(r'(?<!\w)(?:بيه|بيها|منه|منها|هذا|هاي|هذي)(?!\w)', text_now_norm_w))
+            focus_in_stock = bool(focus_product and product_albums.stock_state(focus_product) == 'available')
+            req_v_now = product_variants.requested(text_now)
+            same_item_variant_available = False
+            if focus_in_stock and (req_v_now['sizes'] or req_v_now['colors']) and not explicit_alt_models_words:
+                sz_probe = req_v_now['sizes'][0] if len(req_v_now['sizes']) == 1 else ''
+                col_probe = req_v_now['colors'][0] if len(req_v_now['colors']) == 1 else ''
+                if focus_product.get('variant_stock'):
+                    inv_sz_p = variant_inventory.size_key(focus_product, sz_probe) if sz_probe else ''
+                    if variant_inventory.choices(focus_product, color=col_probe, size=inv_sz_p):
+                        same_item_variant_available = True
+                else:
+                    sz_ok = not sz_probe or not product_variants.order_choice_error(focus_product, 'size', sz_probe)
+                    col_ok = not col_probe or col_probe in product_variants.colors(focus_product.get('colors'))
+                    if sz_ok and col_ok:
+                        same_item_variant_available = True
             alt_filter_reply = bool(
                 alt_question_active and not decline and not captured.get('fields')
+                and not (focus_in_stock and (refers_to_current_item or same_item_variant_available) and not explicit_alt_models_words)
                 and (
                     skirt_length_request(text_now)
-                    or product_variants.requested(text_now)['colors']
-                    or product_variants.requested(text_now)['sizes']
-                    or re.search(
-                        r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3}|الموديلات|وريني|راويني|شوفيني|شوفيلي|شوفو|دوريلي|دورلي|دوري|اشوف|وينهم|صورهم)',
-                        text_now_norm_w,
-                    )
+                    or explicit_alt_models_words
+                    or (not focus_in_stock and (
+                        req_v_now['colors']
+                        or req_v_now['sizes']
+                        or re.search(r'(?:بس\s+عفي[ةه]|اريد|اكو|عندكم|عدكم|متوفر|طول\s*\d{2,3})', text_now_norm_w)
+                    ))
                 )
             )
             pitched_photo_want = bool(
@@ -1511,6 +1535,19 @@ class Runtime:
                                 )
                     if allocation and not business_feedback and not state.get('order_id'):
                         plan['changes'] = allocated_color_changes(state['cart'], focus_product, allocation)
+                    # Never pollute the active cart with a brand-new line for a completely SOLD-OUT product
+                    # when the customer also chose an in-stock item (prevents OOS lines from blocking booking!).
+                    if plan.get('changes') and not state.get('order_id'):
+                        existing_pids = {row['product_id'] for row in state['cart']}
+                        kept_changes = []
+                        for ch in plan['changes']:
+                            pid_c = (ch.get('values') or {}).get('product_id')
+                            if (not ch.get('remove') and not ch.get('line_ref') and pid_c
+                                    and pid_c not in existing_pids and pid_c in catalog.products
+                                    and product_albums.stock_state(catalog.products[pid_c]) == 'out'):
+                                continue
+                            kept_changes.append(ch)
+                        plan['changes'] = kept_changes
                     def apply_proposal(state):
                         if self.orders.allow_write and not self.orders.allow_write(scope):
                             raise Conflict('turn_superseded')
