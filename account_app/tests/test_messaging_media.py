@@ -195,7 +195,7 @@ class MessagingMediaTests(unittest.TestCase):
         self.assertTrue(result['product_found'])
         content = post.call_args.kwargs['json']['messages'][0]['content']
         images = [item['image_url']['url'] for item in content if item['type']=='image_url']
-        self.assertEqual(images, ['https://images.test/customer.jpg'] + references)
+        self.assertEqual(images, references + ['https://images.test/customer.jpg'])
 
     def test_lamsa_uses_labelled_photos_including_unavailable_identity_not_stale_sheets(self):
         products = [dict(product_id='P007',status='active',image_url='https://images.test/active.jpg'),

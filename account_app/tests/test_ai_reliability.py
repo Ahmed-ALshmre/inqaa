@@ -30,6 +30,7 @@ class ProviderReliabilityTests(unittest.TestCase):
             self.assertEqual(ai_transport.post('https://example.test').status_code, 200)
             self.assertEqual(post.call_count, 2)
         for status in (400, 401, 402, 403, 404):
+            ai_transport.reset_billing_cooldown()
             with patch.object(ai_transport.requests, 'post', return_value=response(status)) as post:
                 self.assertEqual(ai_transport.post('https://example.test').status_code, status)
                 post.assert_called_once()

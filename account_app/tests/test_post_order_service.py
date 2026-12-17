@@ -142,7 +142,7 @@ class PostOrderServiceTests(unittest.TestCase):
             self.m.call_main_ai(event,'text',self.customer,[],[],None,None,'',[])
         prompt=post.call_args.kwargs['json']['messages']
         self.assertIn('requires_human',prompt[0]['content'])
-        self.assertIn('لا تنشئ طلباً جديداً',prompt[0]['content'])
+        self.assertIn('لا تنشئ طلباً جديداً',prompt[-1]['content'])
         self.assertIn(str(self.order['id']),prompt[-1]['content'])
 
     def test_request_does_not_leak_store_into_next_request(self):

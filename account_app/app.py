@@ -6121,6 +6121,7 @@ def build_product_vision_candidates(products, limit=10):
             "product_name"       : p.get("product_name"),
             "image_url"          : image_urls[0],
             "image_urls"         : image_urls,
+            "image_colors"       : p.get("image_colors") or {},
             "visual_description" : p.get("visual_description"),
             "description"        : p.get("description"),
             "price"              : p.get("price"),
@@ -6223,10 +6224,11 @@ def _vision_image_fingerprint(image_ref):
 
 def _vision_catalog_fingerprint(candidates):
     parts = [
-        (str(c.get("product_id") or ""), tuple(c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else [])))
+        (str(c.get("product_id") or ""), tuple(c.get("image_urls") or ([c["image_url"]] if c.get("image_url") else [])),
+         c.get("image_colors"), c.get("colors"), c.get("status"), c.get("product_type"), c.get("product_name"))
         for c in sorted(candidates or [], key=lambda x: str(x.get("product_id") or ""))
     ]
-    return "v2:" + hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    return "v2:" + hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 def _verify_vision_match_pairwise(customer_image_url, matched_cand, *, verify_model, related_customer_images=()):
@@ -6867,11 +6869,12 @@ def _match_customer_image_with_catalog_once(customer_image_url, products):
             now_mono = time.monotonic()
             with _VISION_RESULT_DEDUP_LOCK:
                 entry = _VISION_RESULT_DEDUP_CACHE.get(dedup_key)
-                if entry and (now_mono - entry[0]) < _VISION_RESULT_DEDUP_TTL:
+                if entry and (now_mono - entry[0]) < (_VISION_RESULT_DEDUP_TTL if entry[1].get('product_found') else 30):
                     return dict(entry[1])
 
     def _save_to_local_cache(res):
-        if isinstance(res, dict) and dedup_key and not res.get("service_error") and not res.get("pending"):
+        if (isinstance(res, dict) and dedup_key and (res.get("product_found") or res.get("reason"))
+                and not res.get("service_error") and not res.get("pending")):
             now_mono = time.monotonic()
             with _VISION_RESULT_DEDUP_LOCK:
                 if len(_VISION_RESULT_DEDUP_CACHE) >= 512:
@@ -16789,7 +16792,7 @@ def api_ask_ai(sender_id):
                       'messages': [{'role': 'system', 'content': prompt},
                                    {'role': 'user', 'content': ai_efficiency.dumps(context)}],
                       'max_tokens': get_ai_max_tokens(db, 'main', 1500),
-                      'temperature': 0.2}, timeout=45)
+                      'temperature': 0.2}, timeout=45, allow_fallback=False)
             response.raise_for_status()
             payload = response.json()
             choice = payload['choices'][0]

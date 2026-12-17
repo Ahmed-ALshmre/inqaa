@@ -68,7 +68,15 @@ def main(test_names=None):
             suite = (unittest.defaultTestLoader.loadTestsFromNames(test_names) if test_names else
                      unittest.defaultTestLoader.discover(str(Path(__file__).parent)))
             with patch('account_app.app._download_image_to_data_url', side_effect=fixture_image):
-                result = unittest.TextTestRunner(verbosity=1).run(suite)
+                from account_app import ai_transport
+
+                class IsolatedResult(unittest.TextTestResult):
+                    def startTest(self, test):
+                        # Keep real cooldown behavior within a case, isolate simulated billing errors across cases.
+                        ai_transport.reset_billing_cooldown()
+                        super().startTest(test)
+
+                result = unittest.TextTestRunner(verbosity=1, resultclass=IsolatedResult).run(suite)
         return 0 if result.wasSuccessful() else 1
 
 

@@ -177,7 +177,11 @@ class DirectVoicePipelineTests(unittest.TestCase):
     def test_missing_voice_metadata_and_partial_transcript_require_human(self):
         self.generated.pop('voice')
         self.assert_handoff(self.process())
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 2)
+        retry = self.requests[1]['messages']
+        self.assertEqual(['user'], [msg['role'] for msg in retry])
+        self.assertTrue(retry[0]['content'][0]['text'].startswith(voice.FOCUSED_VOICE_PROMPT))
+        self.assertEqual(0, self.db.execute('SELECT COUNT(*) FROM voice_interpretations').fetchone()[0])
 
     def test_expired_voice_url_goes_to_human_without_model_request(self):
         with patch.object(inbound_media, 'fetch', return_value=None):

@@ -162,7 +162,17 @@ def _screenshot_match(picture, screen, catalog):
     coarse.sort()
     if not coarse or coarse[0][0] > len(points) * 3 * 24:
         return False
-    for cost, x, y, w, h in nsmallest(12, set(refined(coarse))):
+    # A carousel badge can skew the sparse score toward a wider crop. Try
+    # centered crops anchored by both post edges, under the same pixel checks.
+    paired = set()
+    for _, top in edges:
+        for _, bottom in edges:
+            h = bottom - top
+            w = round(h * ratio)
+            if width * .84 <= w <= width and h <= height * .90:
+                x = (width - w) // 2
+                paired.add((score(x, top, w, h), x, top, w, h))
+    for cost, x, y, w, h in sorted(set(nsmallest(12, set(refined(coarse))) + nsmallest(8, paired))):
         if cost > len(points) * 3 * 18:
             break
         bounds = (round(x * scale), round(y * scale),

@@ -114,8 +114,8 @@ class DecisionPipelineTests(unittest.TestCase):
         response.json.return_value={'choices':[{'message':{'content':json.dumps({'reply':'السعر يحتاج مراجعة','create_order':False})}}]}
         with patch.object(self.m,'OPENROUTER_KEY','test-key'),patch.object(self.m.ai_transport,'post',return_value=response) as provider:
             self.m._call_main_ai_once(dict(sender_id='decision-prompt',text='ليش مو كاتبين سعر 10؟'), 'text',{},[],[PRODUCT],PRODUCT,None,'',[])
-        system=provider.call_args.kwargs['json']['messages'][0]['content']
-        self.assertIn('الزبون يعترض على اختلاف السعر',system)
+        turn=provider.call_args.kwargs['json']['messages'][-1]['content']
+        self.assertIn('الزبون يعترض على اختلاف السعر',turn)
 
     def test_advertised_price_dispute_gets_facts_and_real_review_before_checkout(self):
         self.customer('ad-price-dispute')

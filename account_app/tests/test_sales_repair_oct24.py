@@ -151,12 +151,12 @@ class DialogueTests(unittest.TestCase):
         response = dict(choices=[dict(message=dict(content='A'), finish_reason='stop')])
         with patch.object(self.m, 'OPENROUTER_KEY', 'test'), \
              patch.object(self.m, 'is_store_feature_enabled', return_value=True), \
-             patch.object(vision_payload, 'MAX_REQUEST_BYTES', 20_000), \
+             patch.object(vision_payload, 'MAX_REQUEST_BYTES', 32_000), \
              patch.object(self.m.ai_transport, 'post', return_value=Mock(json=lambda: response)) as provider:
             references = ['https://images.test/' + str(i) + '/' + 'x' * 6000 for i in range(6)]
             candidates = [dict(PRODUCT, image_urls=references)]
-            result = self.m.confirm_with_vision('https://images.test/customer', candidates)
-        self.assertEqual(result['product_id'], 'A')
+            result = self.m.confirm_with_vision('https://images.test/customer', candidates, catalog_model=self.m.MAIN_MODEL)
+        self.assertEqual(result['product_id'], 'A', result.get('reason'))
         self.assertGreater(provider.call_count, 1)
         sent = [part['image_url']['url'] for call in provider.call_args_list
                 for part in call.kwargs['json']['messages'][-1]['content']

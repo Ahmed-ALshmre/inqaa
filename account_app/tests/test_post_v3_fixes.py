@@ -373,7 +373,10 @@ class PostV3FixesTests(unittest.TestCase):
             "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='queued' ORDER BY id",
             (sk25,),
         ).fetchall()]
-        self.assertTrue(out and 'تراك ولادي بناتي' in out[0]['text'] and 'قمصلة بناتي فرو' in out[0]['text'])
+        self.assertEqual(3, len(out))
+        self.assertIn('تراك ولادي بناتي', out[0]['text'])
+        self.assertIn('قمصلة بناتي فرو', out[1]['text'])
+        self.assertEqual('photo-compare', out[-1]['question_stage'])
 
     def test_10_vision_choice_prose_wrapped_json_and_transport_fallback_chain(self):
         # Prose-wrapped JSON must parse cleanly instead of invalid_vision_response!
