@@ -91,6 +91,15 @@ def delivery_line(line):
     return parts[0] if len(parts) == 2 and checkout_followup(parts[1]) else line
 
 
+def _locality(line, province):
+    # "سماوي" alone also means sky blue. Require the locality, or its declared province.
+    clean = checkout.normalized(line).strip(' .،,:')
+    if (re.fullmatch(r'(?:سماوي|السماو[هة]|سماو[هة]|المثن[يى])\s+المملح[هة]', clean)
+            or province == 'المثنى' and re.fullmatch(r'المملح[هة]', clean)):
+        return dict(province='المثنى', address='السماوة المملحة')
+    return {}
+
+
 def declarations(text, previous):
     # Messaging apps wrap pasted phone numbers in bidi formatting characters.
     text = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', text)
@@ -100,6 +109,7 @@ def declarations(text, previous):
         current = {**previous, **fields}
         line = delivery_line(shipping_selection(line)[1])
         parsed = checkout.contact_fields(PHONE_LABEL.sub('', line.translate(checkout.DIGITS)), current)
+        parsed.update(_locality(checkout.PHONE.sub('', line.translate(checkout.DIGITS)), current.get('province')))
         # A standalone Iraqi mobile can arrive without its initial zero.
         local_mobile = LOCAL_MOBILE.fullmatch(checkout.normalized(line).strip(' .،,:'))
         if local_mobile:
@@ -140,6 +150,7 @@ def contact_only(text, *, quoted_total=None):
     text = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', text)
     address = ''
     contact_found = False
+    previous_province = None
     address_text, _ = delivery_note(text)
     raw_lines = [line for line in address_text.splitlines() if line.strip()]
     lines = []
@@ -180,10 +191,13 @@ def contact_only(text, *, quoted_total=None):
             continue
         if re.search(r'[؟?]|اريد|احجز|ثبتي|لون|قياس|وزن|سعر|خلاص|بشرط|توصيل|اخر|غير|تاخر|اذا', remainder):
             return False
-        parsed = checkout.contact_fields(remainder)
+        parsed = checkout.contact_fields(remainder) or _locality(remainder, None)
+        if contact_found and _locality(remainder, previous_province):
+            continue
         if not parsed.get('address') and not parsed.get('province'):
             return False
         contact_found = True
+        previous_province = parsed.get('province')
         address = parsed.get('address') or address
     return contact_found
 

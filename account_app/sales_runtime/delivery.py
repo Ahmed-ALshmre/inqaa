@@ -1,7 +1,7 @@
 """Durable confirmation delivery; unknown outcomes require reconciliation."""
 import json
 
-from ..checkout import COLOR_REVIEW_STATUS
+from .orders import verified_order
 from .store import Conflict
 
 
@@ -29,6 +29,18 @@ def deliver_replies(entry, scope, send, can_send, *, record=None):
         if part is None:
             break
         payload = part['payload']
+        receipt = payload.pop('addition_receipt', None)
+        expected_order = payload.pop('requires_order', None)
+        if expected_order and not verified_order(entry.store.db, scope, expected_order):
+            entry.store.settle_reply(scope, part['id'], 'superseded', None)
+            return results + ['rejected']
+        if receipt:
+            order = verified_order(entry.store.db, scope, receipt['order_id'])
+            if (not order or order['total'] != receipt['total'] or not any(
+                    item.get('line_id') == receipt['line_id'] and item['product_id'] == receipt['product_id']
+                    for item in order['items'])):
+                entry.store.settle_reply(scope, part['id'], 'superseded', None)
+                return results + ['rejected']
         status, provider_id = _send_once(send, payload, f'reply:{scope.key}:{part["id"]}')
         on_accepted = (lambda: record(payload, provider_id)) if record else None
         entry.store.settle_reply(scope, part['id'], 'superseded' if status == 'paused' else status,
@@ -60,9 +72,7 @@ def deliver_confirmation(store, scope, task_id, send, can_send, *, record=None, 
             return dict(status=row[2])
         if not staff_override and store.snapshot(scope)['data']['control_mode'] != 'active':
             return dict(status='paused')
-        order = store.db.execute('SELECT status FROM orders WHERE id=? AND store_id=? AND sender_id=?',
-                                 (row[0], scope.store, scope.sender)).fetchone()
-        if not order or order[0] not in {'new', COLOR_REVIEW_STATUS}:
+        if not verified_order(store.db, scope, row[0]):
             return dict(status='order_changed')
         store.db.execute("UPDATE sales_v2_order_tasks SET status='sending' WHERE id=?", (task_id,))
     payload = json.loads(row[1])

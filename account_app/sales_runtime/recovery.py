@@ -65,6 +65,12 @@ def recoverable_turn(context):
             and (direct_color(text) or direct_clothing_size(text))):
         return grounded_plan(context)
     product = next((product for product in context['products'] if product['product_id'] == focus), None)
+    if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
+            and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
+            and product_variants.child_age(text) is not None and not constraint(text)
+            and re.fullmatch(r'[\s،.0-9ء-ي]+', checkout.normalized(text))
+            and re.fullmatch(r'(?:(?:اقصد|قصدي)\s+)?عمر(?:ه|ها)?\s+\d+\s+سنوات', product_variants.age_choice_text(text).strip())):
+        return grounded_plan(context)
     if not purchase_selected(text) and weight_fit(product, text):
         return grounded_plan(context)
     if not text.strip() and event.get('media_kind') in {'text', 'file'}:

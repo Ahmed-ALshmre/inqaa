@@ -40,7 +40,8 @@ class Entrypoint:
         self.media = media
         from .response import Responses
         self.responses = Responses(self.store,self.load_catalog,writer,self.policy_loader,backup=backup,
-                                   product_photos=product_photos, history_loader=history_loader) if writer else None
+                                    product_photos=product_photos, history_loader=history_loader,
+                                    allow_write=allow_write) if writer else None
 
     def migrate(self):
         self.store.migrate()
@@ -247,6 +248,18 @@ class Entrypoint:
             if fresh_order and self.responses and (self.responses.policy_loader(store_id) or {}).get('delivery_time'):
                 outcome = dict(action='order_eta', state_version=self.store.snapshot(scope)['version'])
                 return dict(action='order_eta', reply=self.responses.prepare(scope, event['id'], outcome))
+        if (state.get('order_status') == checkout.COLOR_REVIEW_STATUS and media_kind == 'text'
+                and not (prior_order or delay_complaint or carrier_request or explicit_cancellation(text))
+                and not re.search(r'طلب|حجز|مندوب|يوصل|شحن|توصيل|تغيير|تبديل|بدلي', clean)
+                and re.search(r'شوفني|دزي|ارسل|وين|صور', clean)
+                and (product_variants.requested(text)['colors'] or re.search(r'الوان|اللون', clean))
+                and self.responses):
+            row = self.store.db.execute('SELECT status FROM orders WHERE id=? AND store_id=? AND sender_id=?',
+                                        (state['order_id'], store_id, sender_id)).fetchone()
+            if row and row[0] == checkout.COLOR_REVIEW_STATUS:
+                outcome = dict(action='order_status', state_version=self.store.snapshot(scope)['version'],
+                               status=row[0], held_palette=True)
+                return dict(action='order_status', reply=self.responses.prepare(scope, event['id'], outcome))
         if prior_order or ((tracking or delay_complaint or carrier_request) and looking_for_order and not sending_checkout
                            and not explicit_cancellation(text)):
             return self.handoff_service(scope,event['id'],'order_tracking')
@@ -341,6 +354,9 @@ class Entrypoint:
                 return self.finish_turn(scope, event['id'])
             if observed['status'] == 'unsupported':
                 return self.handoff_service(scope, event['id'], 'media_type_requires_staff')
+            if media_kind == 'image' and isinstance(media_ref, list) and len(media_ref) > 8:
+                capture_contact(self.store, scope, event['id'], self.runtime.orders.allow_write)
+                return self.clarify_image(scope, event['id'], multiple=True)
             if observed['status'] != 'matched':
                 capture_contact(self.store, scope, event['id'], self.runtime.orders.allow_write)
                 current = self.store.snapshot(scope)['data']
@@ -462,6 +478,9 @@ class Entrypoint:
         def handle(state):
             if self.runtime.orders.allow_write and not self.runtime.orders.allow_write(scope):
                 raise Conflict('turn_superseded')
+            if kind == 'order_cancellation_requires_fulfillment_review' and state.get('order_id'):
+                from .amendments import record_request
+                record_request(self.store.db, scope, state['order_id'], 'cancel', '')
             review=self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
                 VALUES(?,?,?,?,'pending',?)''',(scope.sender,scope.store,self.store.evidence(scope,event_id)['payload'].get('text',''),
                 'خدمة مطلوبة: '+kind,datetime.now(ZoneInfo('Asia/Baghdad')).isoformat())).lastrowid

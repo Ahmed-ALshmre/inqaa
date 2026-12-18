@@ -119,7 +119,9 @@ def open_order(db, store_id, sender_id, exclude=0):
 
 
 def start_new_purchase(db, scope, incoming_id, text, allowed):
-    if (not purchase_selected(text) or checkout.is_existing_order_followup(text)
+    price_inquiry = bool(re.fullmatch(r'(?:بكم|بشكد|شكد|اشكد|كم|شنو)\s*(?:ال)?سعر(?:ه|ها)?[؟?!. ]*',
+                                      checkout.normalized(text).strip()))
+    if ((not purchase_selected(text) and not price_inquiry) or checkout.is_existing_order_followup(text)
             or re.search(r'طلبي|حجزي|الطلب\s+(?:السابق|القديم)|استبدال|ارجاع|الغاء|ترجيع|ارجع القطع[ةه]',
                          checkout.normalized(text))):
         return
@@ -431,8 +433,9 @@ def notify_orders(module, db, scope):
     for task in tasks:
         with db:
             claimed = db.execute("""UPDATE sales_v2_order_tasks SET status='sending'
-                WHERE id=? AND status='queued' AND EXISTS
-                (SELECT 1 FROM orders WHERE id=sales_v2_order_tasks.order_id AND status='new')""", (task['id'],)).rowcount
+                WHERE id=? AND status='queued' AND payload=? AND EXISTS
+                (SELECT 1 FROM orders WHERE id=sales_v2_order_tasks.order_id AND status='new')""",
+                (task['id'], task['payload'])).rowcount
         if not claimed:
             continue
         booking = json.loads(task['payload'])
@@ -712,6 +715,7 @@ def drain(module, db, entry, scope, incoming_id, enabled):
         if status == 'order_changed':
             with db:
                 db.execute("UPDATE sales_v2_order_tasks SET status='superseded' WHERE id=? AND status='queued'", (pending[0],))
+            return ['rejected']
         elif status != 'accepted':
             return [status]
     results = deliver_replies(entry, scope, send, enabled, record=record)

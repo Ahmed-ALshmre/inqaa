@@ -32,12 +32,32 @@ def validate_material(text, recorded, requested=False):
             raise ValueError('reply.fabric: use only the verified material for the current product')
 
 
+def validate_order_claims(text, proof):
+    # A previous booking never proves that a new line or a change was saved.
+    clean = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeffـ]', '', normalized(text))
+    clean = re.sub(r'\s+', ' ', clean)
+    if re.search(r'(?<!\w)و?(?:انضاف\w*|اضفنا\w*|ضفنا\w*|اضفت\w*|ضفت\w*|'
+                 r'تم(?:ت)?\s+(?:ال)?(?:اضاف[هة]|ضم|دمج|تعديل|تغيير|تبديل)|'
+                 r'(?:عدلت|بدلت|غيرت|دمجت|عدلنا|بدلنا|غيرنا)\w*\s+(?:ال)?(?:لون|قياس|طلب|حجز))', clean):
+        raise ValueError('reply.booking: an existing order cannot prove an amendment')
+    if not proof.get('order_changed') and re.search(
+            r'(?<!\w)و?(?:تم\s+(?:ال)?الغاء|(?:لغيت|الغيت|لغينا|الغينا|انلغ[ىي]|اتلغ[ىي]|تلغ[ىي])\w*\s+(?:ال)?(?:طلب|حجز))', clean):
+        raise ValueError('reply.booking: cancellation requires proof')
+    if not proof.get('order_saved') and re.search(
+            r'(?<!\w)و?(?:تم(?:ت)?\s+(?:ال)?(?:تثبيت|حجز|تاكيد|تسجيل)|(?:انثبت|تثبت|محجوز|مثبت)\w*\s+(?:ال)?(?:طلب|حجز))|'
+            r'(?<!\w)و?(?:ثبتت|ثبتنا|سجلت|سجلنا|اكدت|حجزت|حجزنا)\w*\s+(?:كل\s+|جميع\s+)?'
+            r'(?:ال)?(?:بيانات|معلومات|تفاصيل|طلبات|طلب|حجز|رقم|عنوان|قطعتين)|'
+            r'(?<!\w)(?:تم|تمام)\s+(?:الحجز|الطلب)(?!\w)', clean):
+        raise ValueError('reply.booking: no persisted order')
+
+
 def validate_fulfillment(parts, proof):
     if not isinstance(parts, list) or not 1 <= len(parts) <= 5 or any(
             not isinstance(part, dict) or part.get('type') not in {'text', 'image'}
             or part['type'] == 'text' and not isinstance(part.get('text'), str) for part in parts):
         raise ValueError('reply.parts: expected valid text/image parts')
     text = normalized('\n'.join(part.get('text', '') for part in parts if part.get('type') == 'text'))
+    validate_order_claims(text, proof)
     if re.search(r'[\u0621-\u064a][a-zA-Z]{3,}[\u0621-\u064a]', text):
         raise ValueError('reply.language: rewrite corrupted mixed-script word in Iraqi Arabic')
     if not proof.get('order_saved') and re.search(

@@ -6266,7 +6266,7 @@ def _verify_vision_match_pairwise(customer_image_url, matched_cand, *, verify_mo
     verify_body = {
         "model": verify_model,
         "messages": [{"role": "user", "content": content}],
-        "max_tokens": 220,
+        "max_tokens": 650,
         "temperature": 0,
     }
     if "gemini" in str(verify_model).lower():
@@ -6282,6 +6282,8 @@ def _verify_vision_match_pairwise(customer_image_url, matched_cand, *, verify_mo
         data = resp.json()
         logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(verify_model, verify_model)
         record_response_usage(None, 'vision_verify', logged_model, data)
+        if (data.get('choices') or [{}])[0].get('finish_reason') == 'length':
+            return False
         raw = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         if isinstance(raw, list):
             raw = "".join(p.get("text", "") for p in raw if isinstance(p, dict))
@@ -6399,7 +6401,7 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         payload = {
             "model": model_name,
             "messages": [_vision_system_message(system_prompt, model_name)],
-            "max_tokens": max(250, min(600, get_ai_max_tokens(None, "vision", 250))),
+            "max_tokens": max(750, min(1500, get_ai_max_tokens(None, "vision", 750))),
             "temperature": get_ai_temperature(None, "vision", 0),
         }
         if "gemini" in str(model_name or "").lower():
@@ -6434,6 +6436,15 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
             response_data = resp.json()
             logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(payload['model'], payload['model'])
             record_response_usage(None, 'vision_match', logged_model, response_data)
+            if (response_data.get('choices') or [{}])[0].get('finish_reason') == 'length':
+                retry = dict(post_kwargs, json=dict(post_kwargs['json'], model=payload['model'], max_tokens=1800),
+                             max_attempts=1, allow_fallback=False)
+                resp = ai_transport.post(OPENROUTER_URL, **retry)
+                resp.raise_for_status()
+                response_data = resp.json()
+                record_response_usage(None, 'vision_match', logged_model, response_data)
+                if (response_data.get('choices') or [{}])[0].get('finish_reason') == 'length':
+                    return dict(product_found=False, service_error=True, reason='truncated_vision_response')
             batch_candidates = [json.loads(part['text'].split('\n', 1)[1])
                 for part in request_body['messages'][-1]['content']
                 if part.get('type') == 'text' and part.get('text', '').startswith('PRODUCT_CANDIDATE:\n')]

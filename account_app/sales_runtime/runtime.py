@@ -359,6 +359,18 @@ class Runtime:
             reference = refs.resolve(scope, media=payload.get('observation'), text=text)
         if pending and len(pending.get('positions', [])) >= 2 and not state.get('order_id'):
             positions = pending.get('positions') or []
+            # Standalone product noun in reply to an album ("التراك"). Do not
+            # conflate suits with tracksuits when both are in the same album.
+            noun = re.fullmatch(r'(?:ال)?(تراك|سوت|تنور[هة]|قميص|فستان|قمصل[هة]|جاكيت|دشداش[هة]|بنطلون|طقم)',
+                                checkout.normalized(text).strip(' .،!'))
+            if noun and not payload.get('observation') and all(positions):
+                matching = {p['product_id'] for p in positions if p.get('product_id') and re.search(
+                    r'(?<!\w)(?:ال)?' + re.escape(noun[1]) + r'(?!\w)',
+                    checkout.normalized(catalog.products.get(p['product_id'], {}).get('product_name') or ''))}
+                if len(matching) == 1:
+                    chosen_pid = next(iter(matching))
+                    catalog.get(chosen_pid)
+                    return dict(status='known', source='image', product_id=chosen_pid)
             ordinal_text = text
             if re.fullmatch(r'[1-8]', checkout.normalized(text).strip()):
                 previous = self.store.db.execute("""SELECT payload FROM sales_v2_outbox
@@ -627,6 +639,15 @@ class Runtime:
                                     (scope.key, key + ':done')).fetchone()
         if done:
             return json.loads(done[0])['outcome']
+        # An amendment and its writer record commit together. On redelivery,
+        # recover that exact reply even if the worker died before enqueueing it.
+        written = self.store.db.execute(
+            'SELECT result FROM sales_v2_operations WHERE scope=? AND operation_key=?',
+            (scope.key, f'writer-v3:{event_id}')).fetchone()
+        if written:
+            record = json.loads(written[0])
+            if record.get('amendment'):
+                return dict(action='continue', state_version=record['state_version'])
         booking = self.store.db.execute(
             'SELECT result FROM sales_v2_operations WHERE scope=? AND operation_key=?',
             (scope.key, key + ':booking')).fetchone()
@@ -658,6 +679,17 @@ class Runtime:
             outcome=dict(result,action='cancelled',state_version=result['state_version']+1)
             self.store.apply(scope,key+':done',result['state_version'],dict(event_id=event_id),lambda state:dict(outcome=outcome))
             return outcome
+        if (snap_now['data'].get('order_status') == checkout.COLOR_REVIEW_STATUS
+                and evidence['payload'].get('media_kind') == 'text'
+                and (color := self.orders.selected_color(scope, event_id, snap_now['data']['order_id']))
+                and not re.search(r'قياس|مقاس|سايز', text_now)):
+            missing = [line for line in snap_now['data']['cart'] if not line.get('color')
+                       and catalog.products.get(line['product_id'], {}).get('colors')]
+            if len(missing) == 1 and not product_variants.order_choice_error(
+                    catalog.get(missing[0]['product_id']), 'color', color):
+                result = self.orders.complete_color(scope, key+':booking', snap_now['version'], event_id, color)
+                return dict(action='booked', **result['result'])
+            return dict(action='order_status', status=checkout.COLOR_REVIEW_STATUS, state_version=snap_now['version'])
         if prior:
             saved = json.loads(prior[0])
             plan, version = saved['plan'], saved['state_version']
@@ -721,6 +753,24 @@ class Runtime:
                 return dict(action='media_unresolved', state_version=snap['version'], multiple_images=True)
             pending_id, pending = self.pending_photo(state)
             reference = self.reference_for(scope, catalog, state, dict(evidence['payload'], observation=media))
+            add_media = media
+            if (state.get('order_id') and not media and not evidence['payload'].get('ad')
+                    and re.search(r'(?<!\w)(?:هذا|هذي|هاي|هاذا|الصوره|الصورة)(?!\w)', text_now)):
+                previous = self.store.db.execute("""SELECT prev.id,prev.actor,cur.received_at-prev.received_at
+                    FROM sales_v2_events prev JOIN sales_v2_events cur ON prev.scope=cur.scope
+                    WHERE cur.scope=? AND cur.id=? AND prev.id<cur.id AND prev.kind='message'
+                    ORDER BY prev.id DESC LIMIT 1""", (scope.key, event_id)).fetchone()
+                if previous and previous[1] == 'customer' and 0 <= previous[2] <= 600:
+                    add_media = state.get('media_observations', {}).get(str(previous[0]))
+            if (state.get('order_id') and add_media and add_media.get('status') == 'matched'
+                    and len(add_media.get('product_ids', [])) == 1 and not constraint(text_now)
+                    and not any(not pos for pos in add_media.get('positions', []))
+                    and not re.search(r'[؟?]|(?:سعر|شكد|بكم|ارخص|تبديل|بدل|ما\s*(?:اريد|رايد)|لا\s*تضيف|صورت|صور|متوفر|موجود|يمكن|اذا|الغاء|الغي|اشوف|اعرف|انتظر|عرض|خصم|(?<!\w)لو(?!\w))', text_now)
+                    and re.search(r'(?<!\w)و?(?:اريد|رايد|ضيف|ضيفي|ضيفلي|ضيفيلي|اضيفي)(?!\w)', text_now)):
+                pid = add_media['product_ids'][0]
+                if pid in catalog.products and not any(row['product_id'] == pid for row in state['cart']):
+                    return dict(action='continue', state_version=snap['version'], post_booking_upsell_reply=dict(
+                        order_id=state['order_id'], product_id=pid, from_photo=True, explicit=True))
             if reference.get('status') == 'unavailable':
                 if state['cart']:
                     has_complete_selection = any(
@@ -900,7 +950,9 @@ class Runtime:
                         or checkout.is_confirmation(text_now)
                         or re.search(r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها)|وي[اه]?\s+(?:ال)?طلب|نعم|اي|اوكي?|تمام)', clean_u)
                     )
-                    if declines_u or gives_choice_u:
+                    add_now = bool(re.search(r'(?<!\w)(?:و?ضيف\w*|اضيف\w*|اريد\w*|وي[اه]?\s+(?:ال)?طلب)', clean_u))
+                    if declines_u or (gives_choice_u and not re.search(
+                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|صور|بشرط|اذا|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
                         return dict(
                             action='continue',
                             state_version=snap['version'],
@@ -908,6 +960,10 @@ class Runtime:
                                 order_id=state['order_id'],
                                 product_id=active_upsell['product_id'],
                                 price_iqd=active_upsell.get('price_iqd'),
+                                selected_size=active_upsell.get('selected_size'),
+                                selected_color=active_upsell.get('selected_color'),
+                                explicit=add_now or bool(active_upsell.get('explicit')) or bool(
+                                    active_upsell.get('awaiting_consent') and checkout.is_confirmation(clean_u)),
                                 declined=declines_u,
                             ),
                         )
@@ -1706,6 +1762,15 @@ class Runtime:
                                            if item.get('size') and item['size'] not in documented_labels}
                             if preferences:
                                 state['stated_clothing_size'] = dict(product_id=focus, by_color=preferences)
+                        if not withdrawn and not media and not captured.get('fields'):
+                            from .intent import check_palette
+                            check_palette(state, catalog.products.get(focus), text_now, event_id)
+                        if not state.get('order_id') and re.search(
+                                r'(?<!\w)(?:بس|خلي|خليني)\s+ا(?:ش|س)وف\s+(?:اختي|امي|زوجي|بنتي|صديقتي)|'
+                                r'(?<!\w)(?:انتظري|انتظريني|تمهلي|تريثي|لا\s+تثبتي)(?!\w)', text_now):
+                            state.update(purchase_event=None)
+                            state.pop('checkout_prompt', None)
+                            withdrawn = True
                         return dict(plan=plan,invalid_fields=invalid_fields,business_feedback=business_feedback,
                                     quote=None if keep_draft else price,recovered=recovered,withdrawn=withdrawn,
                                     separate_photo_product=keep_draft,contact_turn=contact_turn,

@@ -109,6 +109,9 @@ def normalize_age_words(value):
              'ست': 6, 'سته': 6, 'سبع': 7, 'سبعه': 7, 'ثمان': 8, 'ثماني': 8,
              'ثمانيه': 8, 'تسع': 9, 'تسعه': 9, 'عشر': 10, 'عشره': 10}
     words.update({word[:-1] + 'ة': number for word, number in list(words.items()) if word.endswith('ه')})
+    text = re.sub(r'(?<!\w)(عمر(?:ه|ها)?\s+)(' + '|'.join(sorted(words, key=len, reverse=True)) +
+                  r')(?=\s*(?:[،,.!?؟]|$|اقصد|قصدي))',
+                  lambda m: m[1] + str(words[m[2]]) + ' سنوات', text)
     text = re.sub(r'((?:قياس|عمر(?:ه|ها)?)\s+)ال(سنتين|سنتان|سن[هة]|شهرين|شهر)(?!\w)',r'\1\2',text)
     text = re.sub(r'(?<!\w)(و?)(?:ال)?(' + '|'.join(sorted(words, key=len, reverse=True)) +
                   r')(?=\s*(?:سنوات|سنين|سن[هة]|اشهر|شهور|شهر)(?!\w))',
@@ -136,6 +139,8 @@ def age_choice_text(value):
     if re.search(r'[؟?]|(?<!\w)(?:اذا|لو|او)(?!\w)', text):
         return text
     atom = r'(?:\d{1,2}(?:\.\d+)?\s*(?:سنوات|سنين|سن[هة]|اشهر|شهور|شهر)|سنتين|سنتان|سن[هة])'
+    text = re.sub(r'(?<!\w)عمر(?:ه|ها)?\s*' + atom + r'[\s،,.]+(?:اقصد|قصدي)\s+عمر(?:ه|ها)?\s*('
+                  + atom + r')(?!\w)', lambda m: 'عمر ' + m[1], text)
     return re.sub(r'(?<!\w)(?:عمر(?:ه|ها)?\s*)?(' + atom + r')\s+(?:بدل|مو|وليس)\s*(?:عمر(?:ه|ها)?\s*)?' + atom + r'(?!\w)',
                   lambda hit: 'عمر ' + hit[1], text)
 

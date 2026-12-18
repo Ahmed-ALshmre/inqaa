@@ -2240,7 +2240,11 @@ async function closeReviewWithCompletion(senderId, {confirmCompletion = true} = 
   if (response.status !== 409) return response;
   const data = await response.clone().json();
   if (!confirmCompletion || !data.can_confirm_completion || !data.pending_actions?.length) return response;
-  const actions = data.pending_actions.map(action => `الطلب #${action.order_id}: ${action.kind === 'cancel' ? 'إلغاء الطلب' : 'تعديل القياس إلى ' + action.value}`).join('\n');
+  const actions = data.pending_actions.map(action => {
+    const label = action.kind === 'cancel' ? 'إلغاء الطلب'
+      : action.kind === 'add' ? 'إضافة قطعة ' + action.value : 'تعديل القياس إلى ' + action.value;
+    return 'الطلب #' + action.order_id + ': ' + label;
+  }).join('\n');
   if (!confirm(`هذه المهام ما زالت معلّقة بالسجل:\n${actions}\n\nهل نفّذتها بالفعل خارج النظام؟ التأكيد يسجل إنجازها ويغلق المراجعة، ولا يرسل تعديلًا أو إلغاءً إلى شركة الطلبات.`)) return null;
   return apiFetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({completed_action_ids:data.pending_actions.map(action => action.id)})});
 }

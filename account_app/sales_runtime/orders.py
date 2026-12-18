@@ -1,5 +1,6 @@
 """Atomic booking into the existing orders table, without history extraction."""
 from datetime import datetime
+import json
 from zoneinfo import ZoneInfo
 
 from ..checkout import COLOR_REVIEW_STATUS
@@ -10,6 +11,32 @@ from .store import Conflict, encode
 
 CONFIRMATION = ('تم تثبيت الطلب. يرجى فحص الطلب بحضور المندوب والتأكد من الموديل والقياس. '
                 'إذا لم يطابق الطلب يرجع مع المندوب بدون دفع. أهم شي فحص الطلب قبل دفع المبلغ.')
+
+
+def verified_order(db, scope, order_id):
+    if not order_id:
+        return None
+    row = db.execute('''SELECT status,order_items,total_amount,phone,province,address FROM orders
+        WHERE id=? AND store_id=? AND sender_id=?''', (order_id, scope.store, scope.sender)).fetchone()
+    if not row or row[0] != 'new' or not all(str(v or '').strip() for v in row[3:6]):
+        return None
+    try:
+        items = json.loads(row[1])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) and i.get('product_id') for i in items):
+        return None
+    task = db.execute("""SELECT payload FROM sales_v2_order_tasks
+                         WHERE scope=? AND order_id=? AND kind='fulfillment'""", (scope.key, order_id)).fetchone()
+    if task:
+        try:
+            payload = json.loads(task[0])
+            if (payload['items'] != items or payload['total_amount'] != row[2]
+                    or any(payload.get(field) != value for field, value in zip(('phone','province','address'), row[3:6]))):
+                return None
+        except (ValueError, TypeError, KeyError):
+            return None
+    return dict(items=items, total=row[2])
 
 
 def only_color_missing(readiness):
@@ -56,13 +83,17 @@ class Orders:
                                      (order_id,scope.sender,scope.store)).fetchone()
             if not row:raise ServiceRequired('order_cancellation_requires_lookup')
             if row[0]=='cancelled':return dict(order_id=order_id,cancelled=True)
-            pending=self.store.db.execute("SELECT status FROM sales_v2_order_tasks WHERE order_id=? AND kind='fulfillment'",(order_id,)).fetchone()
+            from .amendments import editable_task
+            pending = editable_task(self.store.db, scope, order_id)
             held_for_color = row[0] == COLOR_REVIEW_STATUS
-            if not held_for_color and (row[0]!='new' or not pending or pending[0]!='queued'):
+            if not held_for_color and (row[0]!='new' or not pending):
                 raise ServiceRequired('order_cancellation_requires_fulfillment_review')
+            if pending and pending[1]:
+                self.store.db.execute("""UPDATE menger_deliveries SET status='cancelled'
+                    WHERE order_id=? AND status='pending' AND attempts=0""",(order_id,))
             self.store.db.execute("UPDATE orders SET status='cancelled' WHERE id=?",(order_id,))
             variant_inventory.allocate(self.store.db, order_id, scope.store, (), ())
-            self.store.db.execute("UPDATE sales_v2_order_tasks SET status='superseded' WHERE order_id=? AND status='queued'",(order_id,))
+            self.store.db.execute("UPDATE sales_v2_order_tasks SET status='superseded' WHERE order_id=? AND status IN ('queued','prepared')",(order_id,))
             if held_for_color:
                 self.store.db.execute("""UPDATE human_reviews SET status='reviewed'
                     WHERE sender_id=? AND store_id=? AND reason=? AND status='pending'""",
@@ -70,6 +101,94 @@ class Orders:
             state.update(order_status='cancelled',purchase_event=None,conditions=[])
             return dict(order_id=order_id,cancelled=True)
         return self.store.apply(scope,key,version,dict(event_id=event_id,action='cancel_order'),handle)
+
+    def selected_color(self, scope, event_id, oid):
+        from .intent import direct_color
+        from ..checkout import is_confirmation
+        event = self.store.evidence(scope, event_id)
+        text = event['payload']['text']
+        if not is_confirmation(text):
+            return direct_color(text)
+        # A bare yes only authorizes the single option actually sent in the immediately preceding turn.
+        previous = self.store.db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted'
+                                           ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
+        if not previous:
+            return ''
+        offer = json.loads(previous[0]).get('held_color_offer') or {}
+        prior = self.store.db.execute("""SELECT id FROM sales_v2_events WHERE scope=? AND kind='message'
+                                        AND id<? ORDER BY id DESC LIMIT 1""", (scope.key, event_id)).fetchone()
+        if prior and offer.get('turn') == prior[0] and offer.get('order_id') == oid:
+            return offer['color']
+        return ''
+
+    def complete_color(self, scope, key, version, event_id, color):
+        """Finalize the same held order only for a single, explicit, unambiguous choice."""
+        from .contracts import ServiceRequired
+        from .. import product_albums
+        db = self.store.db
+
+        def handle(state):
+            oid = state['order_id']
+            latest = db.execute("SELECT MAX(id) FROM sales_v2_events WHERE scope=? AND kind<>'receipt'",
+                                (scope.key,)).fetchone()[0]
+            event = self.store.evidence(scope, event_id)
+            if (event_id != latest or state['control_mode'] != 'active' or event['actor'] != 'customer'
+                    or not color or self.selected_color(scope, event_id, oid) != color
+                    or (self.allow_write and not self.allow_write(scope))):
+                raise Conflict('turn_superseded')
+            row = db.execute("""SELECT order_items,product_total,delivery_fee,total_amount,phone,province,address,
+                                created_at,customer_name,notes FROM orders WHERE id=? AND sender_id=? AND store_id=?
+                                AND status=?""", (oid, scope.sender, scope.store, COLOR_REVIEW_STATUS)).fetchone()
+            if not row or db.execute('SELECT 1 FROM sales_v2_order_tasks WHERE order_id=?', (oid,)).fetchone():
+                raise ServiceRequired('order_change_requires_lookup')
+            catalog = self.catalog_loader(scope.store)
+            cart = CartService(self.store, catalog)
+            check = cart.readiness(scope)
+            if not only_color_missing(check) or len(check['missing_fields']) != 1:
+                raise ServiceRequired('order_change_requires_lookup')
+            items = json.loads(row[0])
+            missing = [i for i in items if not i.get('color') and catalog.get(i['product_id']).get('colors')]
+            if len(missing) != 1:
+                raise ServiceRequired('order_change_requires_lookup')
+            selected = missing[0]
+            line = next((i for i in state['cart'] if i['line_id'] == selected.get('line_id')), None)
+            if not line or line.get('color') or line['product_id'] != selected['product_id']:
+                raise ServiceRequired('order_change_requires_lookup')
+            quote = cart.quote(scope, self.delivery_fee(scope.store, row[5]))
+            if (tuple(row[1:4]) != (quote['product_total'], quote['delivery_fee'], quote['total'])
+                    or len(items) != len(quote['items']) or any(
+                        any(item.get(k) != current.get(k) for k in ('product_id','line_id','quantity','unit_price','color'))
+                        for item, current in zip(items, quote['items']))):
+                raise ServiceRequired('quoted_price_changed_before_booking')
+            line['color'] = selected['color'] = color
+            product = catalog.validate(line)
+            if product_albums.stock_state(product) != 'available':
+                raise ServiceRequired('order_change_stock_changed')
+            variant_inventory.allocate(db, oid, scope.store, items, catalog.products.values())
+            notes = (row[9] or '').removeprefix(COLOR_REVIEW_STATUS).strip()
+            db.execute("""UPDATE orders SET order_items=?,color=?,notes=?,status='new' WHERE id=? AND status=?""",
+                       (encode(items), color if len(items)==1 else 'متعدد', notes, oid, COLOR_REVIEW_STATUS))
+            booking = dict(id=oid, sender_id=scope.sender, store_id=scope.store, created_at=row[7], items=items,
+                           product_total=row[1], delivery_fee=row[2], total_amount=row[3], phone=row[4],
+                           province=row[5], address=row[6], customer_name=row[8], notes=notes, _booking_actor='ai')
+            db.execute("""UPDATE human_reviews SET status='reviewed' WHERE sender_id=? AND store_id=?
+                          AND reason=? AND status='pending'""",
+                       (scope.sender, scope.store, f'تدقيق لون القطعة للطلب {oid}'))
+            self.queue_booking(scope, booking, catalog)
+            state['order_status'] = 'new'
+            return dict(order_id=oid, total=row[3], held_for_color=False, catalog_revision=catalog.revision)
+        return self.store.apply(scope, key, version, dict(action='complete_color', event_id=event_id, color=color), handle)
+
+    def queue_booking(self, scope, booking, catalog, held=False):
+        oid = booking['id']
+        if not held:
+            for kind, payload in [('confirmation', dict(text=self.confirmation)), ('fulfillment', booking)]:
+                self.store.db.execute('''INSERT INTO sales_v2_order_tasks(scope,order_id,kind,payload)
+                    VALUES(?,?,?,?)''', (scope.key, oid, kind, encode(payload)))
+        if self.on_booking:
+            self.on_booking(scope, booking, list(catalog.products.values()), held)
+        if not held and verified_order(self.store.db, scope, oid) != dict(items=booking['items'], total=booking['total_amount']):
+            raise Conflict('order_persistence_mismatch')
 
     def commit(self, scope, key, version, *, allow_color_hold=False):
         # All callbacks here must be local reads; no network and no commits.
@@ -139,7 +258,6 @@ class Orders:
                            product_total=quote['product_total'], delivery_fee=quote['delivery_fee'],
                            total_amount=quote['total'], _booking_actor='ai')
             # Durable tasks survive later state versions, unlike a disposable reply draft.
-            tasks = [('confirmation', dict(text=self.confirmation))]
             if held_for_color:
                 self.store.db.execute("""INSERT INTO human_reviews
                     (sender_id,store_id,message_text,reason,status,created_at)
@@ -147,13 +265,7 @@ class Orders:
                     (scope.sender, scope.store, 'الطلب محفوظ وبانتظار تحديد لون القطعة',
                      f'تدقيق لون القطعة للطلب {order_id}', now))
                 state['order_status'] = status
-            else:
-                tasks.append(('fulfillment', booking))
-            for kind, payload in tasks:
-                self.store.db.execute('''INSERT INTO sales_v2_order_tasks(scope,order_id,kind,payload)
-                    VALUES(?,?,?,?)''', (scope.key, order_id, kind, encode(payload)))
-            if self.on_booking:
-                self.on_booking(scope, booking, list(catalog.products.values()), held_for_color)
+            self.queue_booking(scope, booking, catalog, held_for_color)
             state['order_id'] = order_id
             return dict(order_id=order_id, total=quote['total'], catalog_revision=catalog.revision,
                         held_for_color=held_for_color)

@@ -86,7 +86,9 @@ class ContinuityTests(unittest.TestCase):
 
     def test_unknown_middle_slot_does_not_shift_numbering_or_book_all(self):
         self.positions.insert(1, {})
-        self.album()
+        _, parts = self.album()
+        self.assertIn('رقم 2', parts[-1]['text'])
+        self.assertIn('رقم 3', next(p['text'] for p in parts if p.get('product_id') == 'P034' and p['type'] == 'text'))
         self.assertEqual([], Runtime.album_ordinals('الثانية', self.positions))
         self.assertEqual(['P034'], Runtime.album_ordinals('الصورة رقم ٣', self.positions))
         for message in ('اريد الثانية', 'احجزيلي كلهن', '07700000001 بغداد المنصور قرب مدرسة الاختبار'):
@@ -94,6 +96,21 @@ class ContinuityTests(unittest.TestCase):
             self.assertNotIn(result['action'], ('human', 'booked'), result)
             self.assertTrue(parts, message)
             self.assertFalse(self.state['cart'])
+
+    def test_partial_album_with_six_photos_and_sticker(self):
+        self.positions = [dict(product_id='P039'), dict(sticker=True), {}, dict(product_id='P034'),
+                          dict(product_id='P035'), dict(product_id='P024'), dict(product_id='P032')]
+        _, parts = self.album('شنو بيه قياسات')
+        self.assertEqual([p['product_id'] for p in parts if p['type']=='image'], ['P039','P034','P035','P024','P032'])
+        self.assertIn('رقم 2', parts[-1]['text'])
+        self.assertIn('رقم 6', parts[-2]['text'])
+        self.assertFalse(self.state['cart'])
+
+    def test_large_album_requests_smaller_batches_without_guessing(self):
+        self.positions *= 3
+        _, parts = self.album()
+        self.assertIn('8 صور', parts[-1]['text'])
+        self.assertFalse(self.state['cart'])
 
     def test_sticker_and_contact_do_not_take_a_position(self):
         slots = [dict(sticker=True), self.positions[1], dict(contact_image=True), self.positions[0]]
