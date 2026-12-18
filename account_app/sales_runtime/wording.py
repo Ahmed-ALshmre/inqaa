@@ -200,7 +200,10 @@ def fact_recovery_parts(context):
             for item in items:
                 status = 'متوفر' if item.get('stock') == 'available' else 'للأسف مخلص حالياً'
                 price_part = f" ({item['price_summary']})" if item.get('price_summary') and item.get('stock') == 'available' else ''
-                out_lines.append(f"{item['name']}: {status}{price_part}.")
+                if item.get('stock') == 'available' and 'sizes' in photo.get('requested_fields', []) and item.get('sizes'):
+                    price_part = '، ' + item['sizes'] + (price_part if 'price' in photo['requested_fields'] else '')
+                prefix = f"رقم {item['photo_number']}، " if photo.get('missing_photo_numbers') else ''
+                out_lines.append(f"{prefix}{item['name']} {status}{price_part}." if prefix else f"{item['name']}: {status}{price_part}.")
             if not avail_items:
                 closing = 'للأسف هالقطع مخلصة حالياً، تحبين أقترحلج موديلات ثانية متوفرة بنفس العمر أو القياس؟'
             elif len(avail_items) == 1:
@@ -262,6 +265,10 @@ def fact_recovery_parts(context):
         if selected_value:
             label = 'اللون' if feedback['field'] == 'color' else 'القياس'
             lines.append(f'حبيبتي {label} {selected_value} للأسف مخلص بهالموديل حالياً.')
+            if feedback.get('kind') == 'palette':
+                available = customer_copy.fact(feedback.get('available') or '')
+                if available and not feedback.get('reply_to_contact'):
+                    lines.append(f'المتوفر {available}.')
             # Only suppress printing available colors/sizes when customer did NOT explicitly ask for them!
             if not re.search(r'شنو|ايش|يا\s*(?:ال)?(?:الوان|اعمار|قياسات)|المتوفر', checkout.normalized(message)):
                 covered.add('colors' if feedback['field'] == 'color' else 'sizes')
@@ -386,6 +393,8 @@ def fact_recovery_parts(context):
             ask = asks.get(question) or by_field.get(field_leaf)
         if not ask and (question or '').startswith('alternative.') and feedback:
             ask = 'تحبين أراويج موديل ثاني متوفر يناسبج؟'
+    if feedback.get('kind') == 'palette' and feedback.get('reply_to_contact') and question and question.endswith('.color'):
+        ask = f"بدال {feedback['requested']} يا لون تختارين عيوني؟"
     unanswered = requested - covered
     if question == 'quote.province':
         unanswered.discard('delivery_fee')

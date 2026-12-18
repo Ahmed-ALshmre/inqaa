@@ -163,6 +163,18 @@ class DialogueTests(unittest.TestCase):
                 if part.get('type') == 'image_url' and part['image_url']['url'] != 'https://images.test/customer']
         self.assertEqual(sent, references)
 
+    def test_truncated_vision_is_not_an_identification(self):
+        clipped = Mock(json=lambda: dict(choices=[dict(message=dict(content='A'), finish_reason='length')]))
+        with patch.object(self.m, 'OPENROUTER_KEY', 'test'), \
+             patch.object(self.m, 'is_store_feature_enabled', return_value=True), \
+             patch.object(self.m.ai_transport, 'post', return_value=clipped) as provider:
+            candidates = [dict(PRODUCT, image_urls=['https://images.test/one'])]
+            result = self.m.confirm_with_vision('https://images.test/customer', candidates, catalog_model=self.m.MAIN_MODEL)
+        self.assertFalse(result['product_found'])
+        self.assertEqual(result['reason'], 'truncated_vision_response')
+        self.assertEqual(provider.call_count, 2)
+        self.assertEqual(provider.call_args.kwargs['max_attempts'], 1)
+
     def test_saved_legacy_word_limit_is_replaced(self):
         text = sales_strategy.upgrade_legacy_rules('الرد يجب أن يكون قصيراً جداً (جملة إلى جملتين، لا يتجاوز 30 كلمة).')
         self.assertNotIn('لا يتجاوز 30', text)

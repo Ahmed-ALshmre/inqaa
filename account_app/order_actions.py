@@ -33,7 +33,7 @@ def init(db):
         UNIQUE(order_id, kind, value))""")
 
 
-def record(db, sender, order_id, action, now):
+def record(db, sender, order_id, action, now, *, commit=True):
     init(db)
     # The same size/cancellation may be requested again after another change.
     # Keep pending duplicates idempotent, but never let a previously resolved
@@ -42,7 +42,8 @@ def record(db, sender, order_id, action, now):
         ON CONFLICT(order_id,kind,value) DO UPDATE SET status='pending',resolved_at=NULL,created_at=excluded.created_at
         WHERE order_action_requests.status<>'pending' AND order_action_requests.sender_id=excluded.sender_id""",
                (sender, order_id, action['kind'], action['value'], now))
-    db.commit()
+    if commit:
+        db.commit()
     return db.execute("SELECT id FROM order_action_requests WHERE order_id=? AND kind=? AND value=?", (order_id,action['kind'],action['value'])).fetchone()[0]
 
 

@@ -138,8 +138,11 @@ def requested_fields(text):
         fields.append('inspection_policy')
     if re.search(r'(?:ال)?توصيل\s+(?:بلاش|مجاني)|(?:بلاش|مجاني)\s+(?:ال)?توصيل', clean):
         fields.append('delivery_fee')
-    if re.search(r'(?:يمت[هةى]|شوكت|اشوكت|مت[ىي]|كم\s+يوم)\s+(?:توصل|يوصل|التوصيل|توصيل)', clean):
+    if re.search(r'(?:يمت[هةى]|شوكت|اشوكت|مت[ىي]|كم\s+يوم)\s+(?:توصل|يوصل|التوصيل|توصيل)|'
+                 r'توصيل\s+(?:ا?شوكت|يمت[هةى]|مت[ىي])', clean):
         fields.append('delivery_time')
+        if not re.search(r'سعر|اجور|اجر[هة]|كلف|شكد|بكم|مجاني|بلاش|فلوس|كم\s+(?:دينار|الف)', clean):
+            fields = [field for field in fields if field != 'delivery_fee']
     if re.search(r'صناعته|صناعتها|منشا|صيني\s*لو\s*تركي|تركي\s*لو\s*صيني',clean):fields.append('origin')
     if re.search(r'بس\s*هو.{0,20}(?:جوار|جنط)|تجي.{0,20}(?:وياه|هديه)',clean):fields.append('composition')
     return list(dict.fromkeys(fields))

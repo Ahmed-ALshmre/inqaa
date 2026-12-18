@@ -301,6 +301,34 @@ def snapshot_prices(order, catalog):
         item['unit_price'] = int(item['unit_price'])
 
 
+def fulfillment_name(db, store, product, item):
+    """Resolve a display-only stock suffix against a previously accepted receipt."""
+    name = str(item.get('order_name') or item['product_name']).strip()
+    if product.get('order_name') or name != product.get('product_name') or not product.get('product_id'):
+        return name
+    base = re.sub(r'\s+(?:ا|آ)خر\s+(?:قطعتين|قطعة|قطعه|\d+\s+قطع)\s*$', '', name)
+    if base == name or not base:
+        return name
+    cols = {row[1] for row in db.execute('PRAGMA table_info(orders)')}
+    if not {'id','store_id','order_items'} <= cols:
+        return name
+    rows = db.execute("""SELECT o.order_items,d.payload FROM menger_deliveries d JOIN orders o ON o.id=d.order_id
+        WHERE d.local_store=? AND o.store_id=? AND d.status='sent' AND d.remote_order_id IS NOT NULL
+        ORDER BY o.id DESC LIMIT 400""", (store, store))
+    for local, remote in rows:
+        try:
+            original, sent = json.loads(local), json.loads(remote)['items']
+            if not isinstance(original, list) or not isinstance(sent, list) or len(original) != len(sent):
+                continue
+            for line, delivered in zip(original, sent):
+                if (line.get('product_id') == product['product_id'] and line.get('product_name') == base
+                        and delivered.get('product_name') == base):
+                    return base
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return name
+
+
 def enqueue(db, order_id, order, catalog):
     init_db(db)
     if (order.get('store_id') or 'default') in TELEGRAM_ONLY_STORES:
@@ -314,7 +342,7 @@ def enqueue(db, order_id, order, catalog):
         if product.get('store_id') and product['store_id'] != (order.get('store_id') or 'default'):
             raise ValueError('لا يمكن إرسال منتج من متجر آخر ضمن هذا الطلب')
         price = str(item['unit_price'])
-        items.append(dict(product_name=item.get('order_name') or item['product_name'],
+        items.append(dict(product_name=fulfillment_name(db, order.get('store_id') or 'default', product, item),
                           quantity=int(item.get('quantity') or 1),
                           color=item.get('color') or '', size=item.get('size') or '',
                           size_type=item.get('size_type') or 'size', weight=item.get('weight') or '',
@@ -455,8 +483,8 @@ def deliver_due(db, post=None, now=None, order_id=None):
         else:
             payload.pop('store_name', None)
         # Atomic lease supports several server processes; destination stays fixed on retry.
-        claim = db.execute("UPDATE menger_deliveries SET status='sending', next_attempt=?, attempts=attempts+1,payload=? WHERE order_id=? AND status IN ('pending','retry','sending') AND next_attempt<=?",
-                           (now + 120, json.dumps(payload, ensure_ascii=False), row['order_id'], now))
+        claim = db.execute("UPDATE menger_deliveries SET status='sending', next_attempt=?, attempts=attempts+1,payload=? WHERE order_id=? AND status IN ('pending','retry','sending') AND next_attempt<=? AND payload=?",
+                           (now + 120, json.dumps(payload, ensure_ascii=False), row['order_id'], now, row['payload']))
         db.commit()
         if not claim.rowcount:
             continue
@@ -497,6 +525,13 @@ def deliver_due(db, post=None, now=None, order_id=None):
         delay = max(server_delay, min(3600, 60 * 2 ** min(row['attempts'], 6)))
         db.execute('UPDATE menger_deliveries SET status=?,remote_order_id=?,last_error=?,next_attempt=?,synced_at=? WHERE order_id=?',
                    (status, remote, error, now + delay, now if status == 'sent' else None, row['order_id']))
+        if status == 'blocked' and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='human_reviews'").fetchone():
+            reason = f"تعذر إرسال طلب #{row['order_id']} للتجهيز ({error.split(':')[0]})، راجع الربط قبل إعادة الإرسال"
+            db.execute("""INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                SELECT sender_id,store_id,?,?, 'pending',? FROM orders WHERE id=? AND store_id=?
+                AND NOT EXISTS(SELECT 1 FROM human_reviews WHERE store_id=? AND reason=? AND status='pending')""",
+                ('تدقيق بيانات التجهيز',reason,datetime.now(ZoneInfo('Asia/Baghdad')).isoformat(),
+                 row['order_id'],row['local_store'],row['local_store'],reason))
         db.commit()
 
 

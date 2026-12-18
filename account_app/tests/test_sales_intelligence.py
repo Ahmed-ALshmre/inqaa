@@ -111,8 +111,13 @@ def test_alternative_keeps_infant_age_across_intervening_product_question(db):
     assert [item['product_id'] for item in result['matches']] == ['C']
 
 
-def test_nightly_business_window_scope_and_retry_reuse(db):
+def test_nightly_business_window_scope_and_retry_reuse(db, monkeypatch):
     now = datetime.fromisoformat('2026-11-14T23:30:00+03:00')
+    class BusinessClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+    monkeypatch.setattr(intelligence, 'datetime', BusinessClock)
     intelligence.schedule(db, 'default', now.replace(minute=29))
     for _ in range(2):
         intelligence.schedule(db, 'default', now)
@@ -157,6 +162,22 @@ def test_nightly_business_window_scope_and_retry_reuse(db):
     intelligence.set_enabled(db, 'default', 'learned_rules', False)
     assert not intelligence.learned_tactics(db, 'default', 'شكد السعر؟', False)
     assert intelligence.settings(db, 'default', 'conversations') == (True, 0)
+    intelligence.set_enabled(db, 'default', 'learned_rules', True)
+    now = datetime.fromisoformat('2026-11-22T23:30:00+03:00')
+    assert not intelligence.learned_tactics(db, 'default', 'شكد السعر؟', False)
+
+
+@pytest.mark.parametrize('choice,error', [
+    ({'finish_reason': 'length'}, 'incomplete_review'),
+    ({'finish_reason': 'stop', 'message': {'content': '{'}}, 'invalid_report'),
+    ({'finish_reason': 'stop', 'message': {'content': '{"findings": [null], "tactics":[]}' }}, 'invalid_report'),
+])
+def test_invalid_nightly_results_never_become_tactics(choice, error):
+    from unittest.mock import Mock
+    response = Mock(status_code=200)
+    response.json.return_value = dict(choices=[choice])
+    with pytest.raises(ValueError, match=error):
+        intelligence.analyze(Mock(return_value=response), 'test', 'gemini', 'conversations', {}, [])
 
 
 def test_products_only_run_on_request_and_analysis_ignores_conversation_data(db):

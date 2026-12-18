@@ -242,6 +242,34 @@ def complete_choice(state):
         for line in state['cart'])
 
 
+def check_palette(state, product, text, event_id):
+    """Do not silently drop a requested second color just because one line was valid."""
+    if state.get('order_id') or not product or not product.get('colors'):
+        return
+    pid = product['product_id']
+    clean = normalized(text)
+    wanted = product_variants.requested(text)['colors']
+    if not wanted or re.search(r'[؟?]|(?<!\w)(?:لو|او|اذا|متوفر|موجود|بدل|مو)(?!\w)', clean):
+        return
+    rows = state['cart']
+    if len({line['product_id'] for line in rows} | {pid}) > 1:
+        return
+    available = product_variants.colors(product['colors'])
+    rejected = [c for c in wanted if c not in available]
+    conditions = state['conditions']
+    if (len(wanted) >= 2 and rejected and available
+            and re.search(r'قطعتين|ثنين|(?:^|\s)مع\s+|(?:احجز|ثبت|اريد)', clean)):
+        conditions[:] = [c for c in conditions if c.get('kind') != 'palette']
+        conditions.append(dict(kind='palette', status='pending', event_id=event_id, product_id=pid,
+                               field='color', requested=' و'.join(rejected), available=product['colors'],
+                               reason='لا تحجزي جزء من الاختيار ولا تستبدلي اللون بدون موافقة'))
+    elif not rejected and rows and not purchase_declined(text):
+        chosen = [line.get('color') or '' for line in rows for _ in range(line['quantity'])]
+        if (len(chosen) == len(wanted) and set(product_variants.colors('، '.join(chosen))) == set(wanted)
+                and (direct_color(text) or re.search(r'اريد|فقط|بس|وحد[هة]|بدال|اعتمد|احجز|ثبت', clean))):
+            conditions[:] = [c for c in conditions if c.get('kind') != 'palette']
+
+
 def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, confirmed_color_correction=False):
     from .negotiation import pushback, request
     text=evidence['payload'].get('text','');value=normalized(text)

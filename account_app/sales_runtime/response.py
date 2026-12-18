@@ -10,7 +10,8 @@ from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
 from .contracts import DecisionRejected, DecisionUnavailable, FACT_FIELDS, message_context
-from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material
+from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material, validate_order_claims
+from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
 from .intent import constraint, direct_clothing_size, direct_color, purchase_selected
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
@@ -55,12 +56,13 @@ def photo_stock(product, lines, text):
 
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
-                 history_loader=None):
+                 history_loader=None, allow_write=None):
         self.store, self.catalog_loader, self.writer = store, catalog_loader, writer
         self.policy_loader=policy_loader or (lambda sid:{})
         self.backup = backup
         self.product_photos = product_photos
         self.history_loader = history_loader
+        self.allow_write = allow_write
 
     def _customer_gender(self, scope, current, messages=()):
         """Resolve addressing gender from explicit state, messages, or profile name (never persists)."""
@@ -346,7 +348,8 @@ class Responses:
             snap_booked = self.store.snapshot(scope)
             if snap_booked['version'] == outcome['state_version']:
                 post_upsell_parts = self._post_booking_cross_category_upsell(scope, snap_booked, turn_id)
-        if not booking_eta and not post_upsell_parts and mode not in {'continue', 'withdrawn', 'cancelled', 'media_unresolved', 'order_status', 'order_eta'}:
+        color_hold = mode == 'booked' and outcome.get('held_for_color')
+        if not color_hold and not booking_eta and not post_upsell_parts and mode not in {'continue', 'withdrawn', 'cancelled', 'media_unresolved', 'order_status', 'order_eta'}:
             # Order confirmations use durable order tasks, never model rewriting.
             return dict(action=outcome['action'])
         reply_key = {
@@ -375,6 +378,27 @@ class Responses:
         snap = self.store.snapshot(scope)
         if snap['version'] != outcome['state_version']:
             raise Conflict('response_superseded')
+        if color_hold or (mode == 'order_status' and outcome.get('status') == checkout.COLOR_REVIEW_STATUS):
+            products = self.catalog_loader(scope.store).products
+            missing = [line for line in snap['data']['cart'] if not line.get('color')
+                       and products.get(line['product_id'], {}).get('colors')]
+            prod = products.get(missing[0]['product_id']) if missing else None
+            label = customer_copy.reply_category(prod) if prod else ''
+            colors = product_variants.colors(prod.get('colors')) if prod else []
+            options = ' لو '.join(colors[:4])
+            ask = f'عيوني، باقي لون {label or "القطعة"} حتى نكمّل الحجز، {options or "يا لون تختارين"}؟'
+            if outcome.get('held_palette') and len(missing) == 1 and prod and self.product_photos:
+                raw = self.store.evidence(scope, turn_id)['payload']['text']
+                wanted = product_variants.requested(raw)['colors']
+                allowed = [c for c in colors if not wanted or c in wanted]
+                photos = [p for p in self.product_photos(prod, allowed) if p.get('color') in allowed] if allowed else []
+                if photos:
+                    prompt = dict(type='text', text=ask)
+                    if len(allowed) == 1:
+                        prompt.update(text=f'هذا {allowed[0]} عيوني، أعتمده للحجز؟',
+                                      held_color_offer=dict(turn=turn_id, color=allowed[0], order_id=snap['data']['order_id']))
+                    return self.save(scope, key, reply_key, turn_id, snap['version'], photos[:4] + [prompt])
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=ask)])
         if booking_eta or post_upsell_parts:
             booked_parts = ([dict(type='text', text=booking_eta)] if booking_eta else []) + post_upsell_parts
             return self.save(scope, key, reply_key, turn_id, snap['version'], booked_parts[:5])
@@ -395,6 +419,9 @@ class Responses:
         # Never crash or pause silently when a booked customer accepts our own upsell!
         if mode == 'continue' and outcome.get('post_booking_upsell_reply'):
             up = outcome['post_booking_upsell_reply']
+            from .contracts import ServiceRequired
+            if not verified_order(self.store.db, scope, up['order_id']):
+                raise ServiceRequired('order_change_requires_lookup')
             catalog_u = self.catalog_loader(scope.store)
             ev_payload = self.store.evidence(scope, turn_id)['payload']
             raw_u_txt = (ev_payload.get('text') or '').strip()
@@ -411,28 +438,35 @@ class Responses:
             req_age = product_variants.child_age(raw_u_txt)
             req_sizes = product_variants.requested(raw_u_txt)['sizes']
             req_colors = product_variants.requested(raw_u_txt)['colors']
-            chosen_color = req_colors[0] if req_colors else ''
+            chosen_color = req_colors[0] if req_colors else up.get('selected_color') or ''
+            if (len(req_colors) > 1 or len(req_sizes) > 1 or len(product_variants.child_ages(raw_u_txt)) > 1
+                    or (sales_playbook.requested_quantity(raw_u_txt) or 1) > 1
+                    or up_prod.get('status', 'active') != 'active' or product_albums.stock_state(up_prod) != 'available'):
+                raise ServiceRequired('order_addition_needs_selection')
             avail_colors = (
                 list(dict.fromkeys(r['color'] for r in variant_inventory.choices(up_prod) if r.get('color')))
                 if up_prod.get('variant_stock')
                 else product_variants.colors(up_prod.get('colors'))
             )
-            if not chosen_color and len(avail_colors) == 1:
+            if chosen_color and not any(variant_inventory.color_key(c) == variant_inventory.color_key(chosen_color)
+                                        for c in avail_colors):
+                chosen_color = ''
+            elif not chosen_color and len(avail_colors) == 1:
                 chosen_color = avail_colors[0]
             # Infer default size/age from the booked order's line if customer simply replied "اي ضيفه"
-            booked_line = (snap['data'].get('cart') or [{}])[0]
-            chosen_size = ''
+            booked_line = {} if up.get('from_photo') else (snap['data'].get('cart') or [{}])[0]
+            chosen_size = up.get('selected_size') or ''
             if up_prod.get('selection_mode') == 'age':
                 if req_age is not None:
                     chosen_size = f'{int(req_age) if float(req_age).is_integer() else req_age} سنوات'
-                elif booked_line.get('age_months') is not None:
+                elif not chosen_size and booked_line.get('age_months') is not None:
                     yr = booked_line['age_months'] / 12.0
                     chosen_size = f'{int(yr) if float(yr).is_integer() else yr} سنوات'
-                elif booked_line.get('size'):
+                elif not chosen_size and booked_line.get('size'):
                     chosen_size = booked_line['size']
             elif req_sizes:
                 chosen_size = req_sizes[0]
-            elif booked_line.get('size'):
+            elif not chosen_size and booked_line.get('size'):
                 chosen_size = booked_line['size']
             # Validate requested size/color against the upsell product
             size_err = False
@@ -478,44 +512,53 @@ class Responses:
                           else f'من عيوني حياتي، بس گوليلي شكد العمر أو القياس المطلوب لـ{up_name} حتى أضيفه ويا طلبج؟ 🌷')
                 return self.save(scope, key, reply_key, turn_id, snap['version'], [
                     dict(type='text', text=ask_sz, post_booking_upsell=dict(
+                        selected_color=chosen_color, explicit=up.get('explicit'),
                         order_id=up['order_id'], product_id=up['product_id'], price_iqd=up.get('price_iqd'),
                     ))
                 ])
-            if not chosen_color and len(avail_colors) >= 2:
+            if not chosen_color and avail_colors:
                 cols_txt = ' لو '.join(avail_colors[:3])
                 ask_c = (f'من عيوني أخي، يا لون تختار لـ{up_name} ({cols_txt})؟ 🌷'
                          if g_u == 'male'
                          else f'من عيوني حياتي، يا لون تختارين لـ{up_name} ({cols_txt})؟ 🌷')
                 return self.save(scope, key, reply_key, turn_id, snap['version'], [
                     dict(type='text', text=ask_c, post_booking_upsell=dict(
+                        selected_size=chosen_size, explicit=up.get('explicit'),
                         order_id=up['order_id'], product_id=up['product_id'], price_iqd=up.get('price_iqd'),
                     ))
                 ])
-            # Save the reply FIRST (store.apply requires no open transaction), then log the staff add-on note!
-            from datetime import datetime
-            from zoneinfo import ZoneInfo
             details_bits = [b for b in (chosen_color, chosen_size) if b]
             details_str = ' / '.join(details_bits)
             note_reason = f"طلب إضافة بعد الحجز للطلب #{up['order_id']}: {up_name} ({up['product_id']}) - {details_str}"
             detail_phrase = f' ({details_str})' if details_str else ''
-            reply_txt = (
-                f'من عيوني أخي، سجلت رغبتك بإضافة {up_name}{detail_phrase} على نفس التوصيل بدون أجرة إضافية، وراح يدمجها القسم المختص ويا شحنتك 🌷'
-                if g_u == 'male'
-                else f'من عيوني حياتي، سجلت رغبتج بإضافة {up_name}{detail_phrase} على نفس التوصيل بدون أجرة إضافية، وراح يدمجها القسم المختص ويا شحنتج 🌷'
-            )
-            saved_up = self.save(scope, key, reply_key, turn_id, snap['version'], [
-                dict(type='text', text=reply_txt, post_booking_upsell_done_order_id=up['order_id'])
-            ])
-            try:
-                with self.store.db:
-                    self.store.db.execute(
-                        '''INSERT INTO human_reviews (sender_id, store_id, message_text, reason, status, created_at)
-                           VALUES (?, ?, ?, ?, 'pending', ?)''',
-                        (scope.sender, scope.store, raw_u_txt, note_reason, datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()),
-                    )
-            except Exception:
-                pass
-            return saved_up
+            if not up.get('explicit'):
+                # A size by itself can be a fit enquiry. It is not permission to edit an order.
+                verb = 'تحب' if g_u == 'male' else 'تحبين'
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f'{verb} نطلب إضافة {up_name}{detail_phrase} ويا نفس التوصيل؟',
+                    post_booking_upsell=dict(up, selected_color=chosen_color, selected_size=chosen_size,
+                                             awaiting_consent=True))])
+            line = dict(line_id=f'addition-{turn_id}', product_id=up['product_id'], quantity=1,
+                        color=chosen_color, size=chosen_size, size_system=up_prod.get('size_system') or 'legacy')
+            if line['size_system'] == 'age':
+                age = product_variants.child_age(chosen_size)
+                if age is None:
+                    raise ServiceRequired('order_addition_age_unclear')
+                line.update(size='', age_months=round(age * 12))
+            if line['size_system'] == 'weight':
+                raise ServiceRequired('order_addition_weight_check')
+            from .amendments import apply_addition
+            lead = 'من عيوني أخي' if g_u == 'male' else 'من عيوني حياتي'
+            target = 'طلبك' if g_u == 'male' else 'طلبج'
+            amend = dict(up, line=line, text=raw_u_txt, details=f"{up['product_id']} {details_str}",
+                         reason=note_reason, explicit=bool(up.get('explicit')),
+                         confirmed=f'{lead}، انضاف {up_name}{detail_phrase} لنفس {target} 🌷',
+                         pending=f'{lead}، خليت طلب إضافة {up_name}{detail_phrase} للقسم المختص، بعده يحتاج تأكيد منهم 🌷')
+            record = self.store.apply(scope, key, snap['version'], dict(turn_id=turn_id),
+                lambda state: apply_addition(self.store.db, scope, state, turn_id, self.catalog_loader(scope.store),
+                                             amend, allow_write=self.allow_write))['result']
+            self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
+            return dict(action='queued', parts=len(record['parts']))
         # Zero-risk post-booking pure courtesy/thanks fast-path (0 tokens, authentic Iraqi warmth)
         state_snap = snap['data']
         if (mode == 'continue' and state_snap.get('order_id')
@@ -567,7 +610,7 @@ class Responses:
                 p_row = json.loads(raw_img_row)
             except Exception:
                 continue
-            if isinstance(p_row, dict) and p_row.get('type') == 'image' and p_row.get('url'):
+            if isinstance(p_row, dict) and p_row.get('type') == 'image' and isinstance(p_row.get('url'), str):
                 sent_image_urls.add(p_row['url'])
         recent_cust_text_all = '\n'.join(
             m.get('text', '') for m in messages[-8:] if m.get('actor') == 'customer' and m.get('text')
@@ -1357,6 +1400,10 @@ class Responses:
                 elif has_measurement:
                     question = 'contact.details' if state.get('purchase_event') else 'purchase_intent'
         feedback = outcome.get('business_feedback')
+        palette = next((c for c in readiness['conditions'] if c.get('kind') == 'palette'
+                        and c.get('product_id') == focus), None)
+        if palette and (palette['event_id'] == turn_id or contact_turn or acknowledgment):
+            feedback = dict(palette, reply_to_contact=bool(contact_turn and accepted))
         if not feedback and set(requested).intersection({'sizes', 'colors'}) and not contact_turn:
             feedback = next((c for c in readiness['conditions'] if c.get('kind') == 'choice'), None)
         recommendations=choice_alternatives(catalog,feedback) if feedback else alternatives(catalog,focus,current)
@@ -1364,7 +1411,11 @@ class Responses:
             recommendations = dict(matches=market['matches'], searched=True)
         if feedback:
             question=('alternative.'+feedback['product_id']) if recommendations['matches'] else None
+            if feedback.get('kind') == 'palette':
+                question = 'product.' + feedback['product_id'] + '.color'
         stage = photo_stage
+        if feedback and feedback.get('kind') == 'palette' and contact_turn:
+            stage = 'replacement-color'
         if (feedback and product and product.get('selection_mode') == 'age'
                 and feedback.get('field') in {'size', 'age_months'}
                 and not state.get('order_id') and not photo_prefix
@@ -1933,7 +1984,7 @@ class Responses:
                           quantity_confirmed=one_piece or quantity_objection,
                           price_unit_quantity=price_units, negotiation=bargaining,
                           keep_selection_open=bool(cart_missing and not price_pending and contact_turn)),
-            action_results=dict(order_saved=bool(state.get('order_id')) and state.get('order_status')!='cancelled',
+            action_results=dict(order_saved=bool(verified_order(self.store.db, scope, state.get('order_id'))),
                                 store_id=scope.store,
                                 carrier_contacted=False, delivery_time=policy.get('delivery_time'),
                                 photos_attached=bool(photo_prefix and any(p.get('type') == 'image' for p in photo_prefix)),
@@ -2626,6 +2677,15 @@ class Responses:
 
     def ask_about_photo(self, scope, turn_id, version, catalog, current, messages, accepted, greeting,
                         stage, *, multiple=False, label='', unreadable=False, amounts=None, matched_product_ids=None):
+        from .preview import ImageObserver
+        refs = self.store.evidence(scope, turn_id)['payload'].get('media_ref')
+        if isinstance(refs, list) and len(refs) > ImageObserver.MAX_REFERENCES:
+            return [dict(type='text', text=f'عيوني، دزّيلي الصور على دفعات، كل دفعة لحد {ImageObserver.MAX_REFERENCES} صور حتى أشوفهن وحدة وحدة 🌷',
+                         reference_clarification=True, question_field='product', question_stage=stage)]
+        observation = self.store.snapshot(scope)['data'].get('media_observations', {}).get(str(turn_id), {})
+        slots = [p for p in observation.get('positions', []) if not p.get('sticker') and not p.get('contact_image')]
+        unknown = [str(i) for i, pos in enumerate(slots, 1) if not pos.get('product_id')]
+        partial = bool(multiple and unknown and matched_product_ids)
         # Rescue unresolved single-photo leads (82 lost buyers!) when customer gave a child age
         # or garment category (and is NOT asking a multi-product quantity quote):
         # immediately attach 2-3 matching available catalog photos with prices!
@@ -2699,14 +2759,14 @@ class Responses:
                 else:
                     price_text = customer_copy.fact(str(raw_price or ''))
             matched_products.append({
-                'photo_number': idx,
+                'photo_number': next((i for i, pos in enumerate(slots, 1) if pos.get('product_id') == pid), idx),
                 'product_id': pid,
                 'name': customer_copy.reply_category(prod) or customer_copy.fact(prod.get('product_name'))[:70].strip(),
                 'search_names': customer_copy.fact(str(prod.get('keywords') or ''))[:80],
                 'stock': product_albums.stock_state(prod),
                 'price_summary': price_text,
                 'colors': customer_copy.fact(prod.get('colors') or '')[:80],
-                'sizes': customer_copy.fact(prod.get('sizes') or '')[:80],
+                'sizes': customer_copy.fact(prod.get('sizes') or '', 'sizes')[:80],
             })
         per_model_photos = bool(self.product_photos and len(matched_products) >= 2)
         all_sold_out = bool(matched_products) and all(item.get('stock') != 'available' for item in matched_products)
@@ -2715,6 +2775,7 @@ class Responses:
                                    quantity_quote=stage == 'photo-quantity',
                                    per_model_photos=per_model_photos,
                                    all_sold_out=all_sold_out,
+                                   requested_fields=requested_fields(current),
                                    matched_products=matched_products)
         context = dict(mode='continue', customer_message=current, recent_messages=messages, recent_replies=accepted,
                        question_field=q_field, next_step=dict(field=q_field, options=[]),
@@ -2729,7 +2790,12 @@ class Responses:
                            photo_clarification=photo_clarification,
                            recent_messages=messages,
                        ))
-        parts = self.write(context, catalog, scope, turn_id, version)
+        if partial and matched_products:
+            # Preserve the customer's numbering, including the gaps in the album.
+            context['photo_clarification']['missing_photo_numbers'] = unknown
+            parts = fact_recovery_parts(context)
+        else:
+            parts = self.write(context, catalog, scope, turn_id, version)
 
         def _model_photo(prod):
             if not self.product_photos or not prod:
@@ -2775,6 +2841,13 @@ class Responses:
             photos = _model_photo(prod)
             if photos:
                 parts = [dict(photos[0]), *(dict(p, product_id=matched_products[0]['product_id']) for p in parts)]
+        if partial and matched_products:
+            if per_model_photos:
+                parts.pop()  # Replace the general choice prompt with the missing reference only.
+            else:
+                parts[-1]['text'] = parts[-1]['text'].rsplit('\n\n', 1)[0]
+            numbers = ' و'.join(unknown)
+            parts.append(dict(type='text', text=f'عيوني، ممكن تدزّيلي لقطة أوضح لرقم {numbers} بس؟'))
         for part in parts:
             part['reference_clarification'] = True
         parts[-1].update(question_field='product', question_key='product', question_stage=stage)
@@ -2818,6 +2891,7 @@ class Responses:
                     last_raw_parts = guided_parts
                     return self.validate_parts(guided_parts, guided, catalog, strict)
                 except (ValueError, DecisionUnavailable) as exc:
+                    error = str(exc)
                     raise BackupFailed('primary_reply_failed_after_consultation') from exc
         except BackupFailed:
             recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts, last_error=error)
@@ -2832,7 +2906,10 @@ class Responses:
 
     def recover_wording(self, context, catalog, strict, *, raw_parts=None, last_error=''):
         if str(last_error or '').startswith('reply.booking'):
-            return self.soft_repair_parts(raw_parts, context, catalog, strict) if raw_parts else None
+            # Never turn a fabricated receipt into a weaker promise by editing the verb.
+            if not context.get('question_field') and not context.get('facts'):
+                return None
+            raw_parts = None
         parts = self.same_day_recovery(context)
         if parts:
             return parts
@@ -3111,6 +3188,11 @@ class Responses:
                 if isinstance(p, dict) and isinstance(p.get('text'), str) else p for p in parts]
         copy_guard_enabled = os.getenv('SALES_VALIDATE_COPY', '1') != '0'
         validate_fulfillment(parts, context['action_results'])
+        feedback = context.get('business_feedback') or {}
+        if feedback.get('kind') == 'palette':
+            text = checkout.normalized(' '.join(p.get('text', '') for p in parts))
+            if not re.search(r'ما\s*(?:متوفر|موجود|اكو|عدنا)|مو\s*(?:متوفر|موجود)|نفذ|مخلص|خلص|غير\s*متوفر', text):
+                raise ValueError('reply.color: clarify unavailable color before checkout')
         if copy_guard_enabled:
             validate_copy(parts, question, context['action_results'])
         advice = (context.get('consultant_guidance') or {}).get('guidance', '')
@@ -3315,7 +3397,22 @@ class Responses:
             for lead in bubbles[:-1]:
                 cleaned_parts.append(dict(type='text', text=lead))
             cleaned_parts.append(dict(part, text=bubbles[-1]))
-        record = self.store.apply(scope, key, version, dict(turn_id=turn_id), lambda state: dict(parts=cleaned_parts))['result']
+        def persist(state):
+            if reply_key.startswith('cancellation:'):
+                if not self.store.db.execute("""SELECT 1 FROM orders WHERE id=? AND store_id=?
+                        AND sender_id=? AND status='cancelled'""", (state.get('order_id'), scope.store, scope.sender)).fetchone():
+                    raise Conflict('order_cancellation_not_saved')
+            else:
+                verified = verified_order(self.store.db, scope, state.get('order_id'))
+                try:
+                    validate_order_claims(' '.join(p.get('text') or '' for p in cleaned_parts), dict(order_saved=bool(verified)))
+                except ValueError as exc:
+                    raise DecisionRejected('unverified_order_claim') from exc
+                if verified:
+                    for part in cleaned_parts:
+                        part['requires_order'] = state['order_id']
+            return dict(parts=cleaned_parts)
+        record = self.store.apply(scope, key, version, dict(turn_id=turn_id), persist)['result']
         self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
         return dict(action='queued',parts=len(cleaned_parts))
 
