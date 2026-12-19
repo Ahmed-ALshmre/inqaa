@@ -702,6 +702,154 @@ class Dec16KillerFixesTests(unittest.TestCase):
         picks2 = Runtime.resolved_multi_photo_picks(cat, ['P034', 'P039'], 'اي هسه ثنيهم سعرهم كم حتى احجز')
         self.assertEqual(set(picks2), {'P034', 'P039'})
 
+    def test_26_dec19_kurdish_sorani_address_age_and_phone_followup(self):
+        from account_app import checkout, product_variants
+        # Hemn Mohamad Sharif: Kurdish Sorani age, confirmation, and Sulaymaniyah/Tasluja address
+        self.assertEqual(product_variants.child_age('4 سنە'), 4.0)
+        self.assertTrue(checkout.is_confirmation('زۆر باشە ئەمە وێت'))
+        self.assertTrue(checkout.explicit_purchase('زۆر باشە ئەمە وێت'))
+        for raw, expected_prov in (
+            ('سڵێمانی طاسلوجە', 'السليمانية'),
+            ('هەولێر عەنکاوە', 'أربيل'),
+            ('دهۆک سێمێل', 'دهوك'),
+            ('کەرکوک رەحیماوا', 'كركوك'),
+            ('زاخۆ بازار', 'دهوك'),
+            ('ڕانیە ناوبازار', 'السليمانية'),
+        ):
+            parsed = checkout.contact_fields(raw, {'phone': '07708271113'})
+            self.assertEqual(parsed.get('province'), expected_prov, raw)
+            self.assertEqual(parsed.get('address'), raw, raw)
+
+    def test_27_dec19_item_plus_delivery_total_question_computes_17k(self):
+        from account_app import sales_answers
+        from account_app.sales_runtime import hybrid_playbook
+        from account_app.sales_runtime.response import Responses
+        from account_app.sales_runtime.store import Store
+
+        for phrase in ('هيه وتوصيل شكد', 'هي والتوصيل شكد', 'هو وتوصيله شكد', 'بيش ويا التوصيل', 'الفستان والتوصيل شكد'):
+            t = sales_answers.topics(phrase)
+            self.assertIn('price', t, phrase)
+            self.assertIn('delivery', t, phrase)
+            self.assertTrue(hybrid_playbook.is_total_with_delivery_question(phrase), phrase)
+
+        # End-to-end Responses.prepare on P038 (12k) + 5k flat delivery -> amounts must contain total=17000!
+        db = _make_db()
+        prods = _sample_baraah_products()
+        cat = Catalog('baraah-kids', prods)
+        store = Store(db)
+        store.migrate()
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'u-yahussein')
+        ev = store.append(scope, 'm1', kind='message', actor='customer', payload={'text': 'هيه وتوصيل شكد', 'media_kind': 'text'})
+        snap = store.snapshot(scope)
+        st = snap['data']
+        st['focus_product_id'] = 'P038'
+        st['focus_source'] = 'image'
+        st['cart'] = [{'line_id': 'L1', 'product_id': 'P038', 'color': 'أسود', 'size': None, 'age_months': 60, 'size_system': 'age', 'quantity': 1}]
+        db.execute('UPDATE sales_v2_scopes SET data=? WHERE scope=?', (json.dumps(st, ensure_ascii=False), scope.key))
+        db.commit()
+
+        captured_ctx = {}
+
+        class CaptureWriter:
+            def __call__(self, context):
+                captured_ctx.update(context)
+                return [dict(type='text', text='سعره {{unit_price}} والتوصيل {{delivery_fee}}، يعني المجموع {{total}} واصل. تحبين نثبتلج الحجز؟')]
+
+        policy = {'delivery_fee': {'بغداد': 5000, 'البصرة': 5000}, 'delivery_time': '24 ساعة إلى يومين'}
+        responses = Responses(store, lambda s: cat, CaptureWriter(), lambda s: policy)
+        outcome = {
+            'action': 'continue', 'state_version': snap['version'],
+            'readiness': {'ready': False, 'missing_fields': ['contact.phone', 'contact.address', 'contact.province', 'purchase_intent'], 'conditions': []},
+            'answer_plan': {'facts': [{'product_id': 'P038', 'field': 'price'}, {'product_id': '@store', 'field': 'delivery_fee'}], 'question_field': 'purchase_intent'},
+        }
+        responses.prepare(scope, ev['id'], outcome)
+        self.assertEqual(captured_ctx.get('amounts', {}).get('delivery_fee'), 5000)
+        self.assertEqual(captured_ctx.get('amounts', {}).get('total'), 17000)
+
+    def test_28_dec19_older_kids_chinese_cm_120_to_170_covers_age_12_and_13(self):
+        from account_app import warehouse_sync
+        # Awtar Al-Farah: P028 (5-13y) has warehouse cm sizes 120..170; 160 & 170 MUST cover 11-13y (incl. age 12)!
+        p028 = {
+            'product_id': 'P028', 'store_id': 'baraah-kids', 'product_name': 'تراك ولادي بناتي',
+            'sizes': 'من 5 الى 13 سنة', 'colors': 'رصاص فستقي', 'price': '12000',
+            'stock': 'متوفر', 'status': 'active', 'size_system': 'age', 'selection_mode': 'age',
+        }
+        link = {
+            'enabled': True, 'warehouse_item_id': 'wh-p028', 'warehouse_item_name': 'تراك', 'warehouse_sku': '28',
+            'last_quantity': 15,
+            'last_variants': [
+                {'color': 'رصاصي', 'size': '130', 'quantity': 2},
+                {'color': 'رصاصي', 'size': '140', 'quantity': 1},
+                {'color': 'رصاصي', 'size': '150', 'quantity': 1},
+                {'color': 'رصاصي', 'size': '160', 'quantity': 0},
+                {'color': 'رصاصي', 'size': '170', 'quantity': 2},
+                {'color': 'فستقي', 'size': '120', 'quantity': 0},
+                {'color': 'فستقي', 'size': '140', 'quantity': 1},
+                {'color': 'فستقي', 'size': '150', 'quantity': 1},
+                {'color': 'فستقي', 'size': '160', 'quantity': 3},
+                {'color': 'فستقي', 'size': '170', 'quantity': 4},
+            ],
+        }
+        ov = warehouse_sync.overlay_product(p028, link)
+        self.assertIn('13 سنة', ov['sizes'])
+        self.assertGreaterEqual(ov['age_max_months'], 156)
+        # Age 12 (144 months) MUST be available in both رصاصي & فستقي (mapped to 170 = 156 شهر)
+        ch12 = variant_inventory.choices(ov, size='144 شهر')
+        self.assertEqual({r['color'] for r in ch12}, {'رصاصي', 'فستقي'})
+        # Age 5 (120 = qty 0) MUST remain OOS, and Age 14 (168 months) MUST remain OOS
+        self.assertEqual(variant_inventory.choices(ov, size='60 شهر'), [])
+        self.assertEqual(variant_inventory.choices(ov, size='168 شهر'), [])
+
+    def test_29_dec19_compact_total_with_delivery_and_post_booking_addon_offers(self):
+        from account_app import sales_answers
+        from account_app.sales_runtime import hybrid_playbook
+        # Ahmad Kareem: "يعني 20مع توصيل" (no space between 20 and مع) MUST detect both price & total_with_delivery!
+        for phrase in ('يعني 20مع توصيل', '20ويا التوصيل', 'يعني 17 مع توصيل'):
+            self.assertIn('price', sales_answers.topics(phrase), phrase)
+            self.assertTrue(hybrid_playbook.is_total_with_delivery_question(phrase), phrase)
+
+    def test_30_dec19_pending_photo_with_ad_provisional_product_and_age_confirms_instead_of_pausing(self):
+        from account_app.sales_runtime.response import Responses
+        from account_app.sales_runtime.store import Store
+
+        db = _make_db()
+        prods = _sample_baraah_products()
+        cat = Catalog('baraah-kids', prods)
+        store = Store(db)
+        store.migrate()
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'u-umm-mohammed')
+        ev = store.append(scope, 'm3', kind='message', actor='customer', payload={'text': '٣سنه', 'media_kind': 'text'})
+        snap = store.snapshot(scope)
+        policy = {'delivery_fee': {'بغداد': 5000}, 'delivery_time': '24 ساعة إلى يومين'}
+        writer = FakeWriter(lambda ctx: [dict(type='text', text='تقصدين هذا الموديل عيوني؟')])
+        responses = Responses(store, lambda s: cat, writer, lambda s: policy, product_photos=_photos_fn)
+        outcome = {
+            'action': 'continue', 'state_version': snap['version'],
+            'photo_pending': 2, 'provisional_product': 'P038', 'pending_matched_ids': [],
+        }
+        res = responses.prepare(scope, ev['id'], outcome)
+        self.assertEqual(res['action'], 'queued')
+        out = [json.loads(r[0]) for r in db.execute('SELECT payload FROM sales_v2_outbox WHERE scope=?', (scope.key,)).fetchall()]
+        self.assertTrue(any(p.get('confirm_photo_product', {}).get('product_id') == 'P038' for p in out))
+
+    def test_31_dec19_contradictory_bundle_price_text_is_never_leaked(self):
+        # لااحد لااحد: P028 card says "12000 قطعتين ب 25 الف" (25k > 2*12k=24k) -> facts MUST NOT leak "25 الف"!
+        bad_p028 = {
+            'product_id': 'P028', 'product_name': 'تراك ولادي بناتي',
+            'price': '12000 قطعتين ب 25 الف', 'stock': 'متوفر', 'status': 'active',
+        }
+        f = facts.product_fact(bad_p028, 'price')
+        self.assertIsNotNone(f)
+        self.assertIn('12000', f['value'])
+        self.assertNotIn('25', f['value'])
+        # Valid discount bundle ("15000 قطعتين ب 25 الف", 25k < 30k) stays untouched!
+        good_p = {
+            'product_id': 'P035', 'product_name': 'قمصلة بيبي',
+            'price': '15000 قطعتين ب 25 الف', 'stock': 'متوفر', 'status': 'active',
+        }
+        f_good = facts.product_fact(good_p, 'price')
+        self.assertIn('25', f_good['value'])
+
 
 if __name__ == '__main__':
     unittest.main()

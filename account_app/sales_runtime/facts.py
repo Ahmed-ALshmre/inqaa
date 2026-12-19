@@ -26,14 +26,22 @@ def staff_fabric_feel(product):
 
 
 def product_fact(product,field):
-    if product.get('discount_iqd') and field == 'price':
+    if field == 'price':
         from .. import pricing
         try:
             pieces, amount, _ = pricing.terms(product)
         except ValueError:
-            return None
-        unit = f'للبكج من {pieces} قطع' if pieces > 1 else 'لوحدة البيع'
-        return dict(field=field, value=f'{amount} دينار {unit}')
+            pieces, amount = None, None
+        if amount is not None:
+            if product.get('discount_iqd'):
+                unit = f'للبكج من {pieces} قطع' if pieces > 1 else 'لوحدة البيع'
+                return dict(field=field, value=f'{amount} دينار {unit}')
+            # Guard against contradictory card text like "12000 قطعتين ب 25 الف" where bundle >= units * unit_price
+            raw_price_txt = str(product.get('price') or '')
+            if pieces == 1 and re.search(r'قطعتين|قطعتان|\d+\s*قطع', customer_copy.normalized(raw_price_txt)):
+                valid_tiers = [t for t in pricing.offer_tiers(product) if t[0] > 1 and t[1] < t[0] * amount]
+                if not valid_tiers:
+                    return dict(field=field, value=f'{amount} دينار للقطعة')
     if product.get('variant_stock') and field in {'colors', 'sizes', 'stock'}:
         from .. import variant_inventory
         from ..product_albums import stock_state
@@ -45,6 +53,8 @@ def product_fact(product,field):
             return dict(field=field, value=product.get('sizes') or variant_inventory.WEIGHT_STOCK)
         key = 'color' if field == 'colors' else 'size'
         if key == 'size':
+            if str(product.get('sizes') or '').startswith('من ') and rows:
+                return dict(field=field, value=product['sizes'])
             options = list(dict.fromkeys(variant_inventory.friendly_size_label(row[key]) for row in rows if row[key]))
         else:
             options = list(dict.fromkeys(row[key] for row in rows if row[key]))

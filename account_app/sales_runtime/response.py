@@ -1026,10 +1026,41 @@ class Responses:
                                        if alt_gender == 'male'
                                        else f'{label_bit}تحبين نثبتلج هالموديل حياتي، بس گوليلي شنو القياس اللي يناسبج؟ 🌷')
                 else:
-                    ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
+                    if state.get('order_id'):
+                        bits = []
+                        for m_pic, _ in pictured[:4]:
+                            p_pic = catalog.get(m_pic['product_id']) or {}
+                            nm_pic = customer_copy.fact(p_pic.get('product_name') or '')
+                            try:
+                                _, pr_pic, _ = pricing.terms(p_pic)
+                                pr_pic_txt = customer_copy.chat_amount(pr_pic)
+                            except Exception:
+                                pr_pic_txt = ''
+                            if nm_pic and pr_pic_txt:
+                                bits.append(f'{nm_pic} ({pr_pic_txt})')
+                            elif nm_pic:
+                                bits.append(nm_pic)
+                        summary_pic = '، '.join(bits)
+                        if summary_pic:
+                            ask_txt = (
+                                f'المتوفر: {summary_pic} — وكلها تندز على نفس التوصيل بدون أي أجرة إضافية 🌷 يا موديل عجبك أكثر أخي؟'
+                                if alt_gender == 'male'
+                                else f'المتوفر: {summary_pic} — وكلها تندز على نفس التوصيل بدون أي أجرة إضافية 🌷 يا موديل عجبج أكثر حياتي؟'
+                            )
+                        else:
+                            ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
+                    else:
+                        ask_txt = 'يا موديل عجبك أكثر أخي؟ 🌷' if alt_gender == 'male' else 'يا موديل عجبج أكثر حياتي؟ 🌷'
                 alt_part = dict(type='text', text=ask_txt, question_field='product', question_key='product', question_stage='alternatives')
+                alt_part['offered_match_ids'] = [m['product_id'] for m, _ in pictured[:4]]
                 if len(pictured) == 1:
                     alt_part['offered_single_product'] = pictured[0][0]['product_id']
+                    if state.get('order_id'):
+                        alt_part['post_booking_upsell'] = dict(
+                            order_id=state['order_id'],
+                            product_id=pictured[0][0]['product_id'],
+                            price_iqd=single_pr if 'single_pr' in locals() else None,
+                        )
                 parts.append(alt_part)
             if not parts:
                 alt_gender = self._customer_gender(scope, current, messages)
@@ -1437,7 +1468,7 @@ class Responses:
                 stage = 'quantity'
             if not contact_turn and purchase_turn and checkout.explicit_purchase(current):
                 stage = 'checkout'
-            if contact_turn and lines and state.get('purchase_event'):
+            if contact_turn and lines and (state.get('purchase_event') or received):
                 question = next((field for field in ('contact.phone', 'contact.address', 'contact.province')
                                  if field in missing), question)
                 if not any(field.startswith('contact.') for field in missing) and cart_missing:
@@ -1760,8 +1791,19 @@ class Responses:
             separate_post_booking_photo = bool(
                 state.get('focus_source') in {'image', 'staff'} and focus and ordered_ids and focus not in ordered_ids
             )
+            recent_alt_offer = any(
+                p.get('question_stage') == 'alternatives'
+                or p.get('offered_single_product')
+                or p.get('offered_match_ids')
+                or p.get('post_booking_upsell')
+                for p in accepted[-4:]
+            )
+            asking_same_delivery_addon = bool(
+                re.search(r'نفس\s*(?:ال)?توصيل|اضيف|تضيف|قطعة\s+ثاني|موديل\s+ثاني|ويا\s*(?:ال)?طلب', clean)
+            )
             asking_other_product = bool(
                 market['matches'] or separate_post_booking_photo
+                or recent_alt_offer or asking_same_delivery_addon
                 or (asked_cat and ordered_cats and asked_cat not in ordered_cats)
             )
             if not asking_other_product:
@@ -2610,6 +2652,22 @@ class Responses:
             requested = ['price']
         if not requested and outcome.get('latest_verified_image') and weight_fit(product, current):
             requested = ['sizes']
+        if not requested and product and (
+            product_variants.child_age(current) is not None
+            or product_variants.requested(current)['colors']
+            or product_variants.requested(current)['sizes']
+        ):
+            target = {'event': outcome['photo_pending'], 'product_id': product_id}
+            if not (accepted and accepted[-1].get('confirm_photo_product') == target):
+                label = customer_copy.fact(product.get('product_name'))[:70].strip() or customer_copy.reply_category(product)
+                parts = self.ask_about_photo(scope, turn_id, outcome['state_version'], catalog, current, messages,
+                                             accepted, greeting, 'confirm-product', label=label)
+                parts[-1]['confirm_photo_product'] = target
+                return parts
+        if not requested and re.fullmatch(r'(?:هاي|هذا|هاذا|هاذي|هذي|هاذ|هذني|ذني|هذه)\s*[.!؟?]*', checkout.normalized(current).strip()):
+            if not (accepted and accepted[-1].get('question_stage') == 'product-detail'):
+                return self.ask_about_photo(scope, turn_id, outcome['state_version'], catalog, current, messages,
+                                            accepted, greeting, 'product-detail')
         if not requested:
             # NEVER go silent when a customer sends address/phone while a multi-photo batch is pending!
             from .contact import declarations as _contact_declarations

@@ -811,7 +811,26 @@ def _kids_warehouse_size_map(product, raw_variants):
     for rs in raw_sizes:
         if rs.isdigit() and 1 <= int(rs) <= 16:
             mapping[rs] = f'{int(rs) * 12} شهر'
-    # 2) Letter sizes S/M/L/XL/XXL/XXXL on kids age products
+    # 2) Older-kids Chinese height ladders (80..170 cm) when card upper age exceeds default 10y cap
+    # (e.g. P028 5-13y with 120..170 cm so 160/170 map to 11-13y instead of capping at 10y!)
+    cm_items = []
+    for rs in raw_sizes:
+        m_cm = re.fullmatch(r'(\d{2,3})\s*(?:سم|سانتي|سنتيمتر|cm)?', rs, re.I)
+        if m_cm:
+            cm_val = int(m_cm[1])
+            if cm_val in variant_inventory.CHINESE_KIDS_SIZE_MONTHS:
+                cm_items.append((rs, cm_val))
+    if len(cm_items) >= 2:
+        lo_y, hi_y = _product_age_bounds_years(product)
+        min_cm = min(c for _, c in cm_items)
+        max_cm = max(c for _, c in cm_items)
+        default_max_y = variant_inventory.CHINESE_KIDS_SIZE_MONTHS[max_cm] // 12
+        if max_cm >= 150 and lo_y is not None and hi_y is not None and hi_y > default_max_y and max_cm > min_cm:
+            for rs, cm_val in cm_items:
+                yr = round(lo_y + ((cm_val - min_cm) / (max_cm - min_cm)) * (hi_y - lo_y))
+                yr = max(lo_y, min(hi_y, yr))
+                mapping[rs] = f'{yr * 12} شهر'
+    # 3) Letter sizes S/M/L/XL/XXL/XXXL on kids age products
     letter_items = [(rs, rk) for rs in raw_sizes if (rk := _kids_letter_rank(rs)) is not None]
     if letter_items:
         lo_y, hi_y = _product_age_bounds_years(product)
@@ -969,12 +988,30 @@ def overlay_product(product, link):
                     except ImportError:
                         import product_variants as pv
                     sorted_m = sorted(set(month_vals))
-                    human_ages = list(dict.fromkeys(pv.age_text(m / 12) for m in sorted_m if pv.age_text(m / 12)))
-                    if human_ages:
-                        copy['sizes'] = '، '.join(human_ages)
-                    # Preserve owner-approved flexible kids age tolerance (-3 to +4 months)
-                    copy['age_min_months'] = max(1, sorted_m[0] - 3)
-                    copy['age_max_months'] = sorted_m[-1] + 4
+                    has_multi_year_steps = (
+                        len(sorted_m) >= 4
+                        and max(b - a for a, b in zip(sorted_m, sorted_m[1:])) <= 24
+                        and any(b - a > 12 for a, b in zip(sorted_m, sorted_m[1:]))
+                    )
+                    if has_multi_year_steps:
+                        all_m = sorted({
+                            int(str(r.get('size')).split()[0])
+                            for r in norm_variants
+                            if str(r.get('size') or '').endswith(' شهر')
+                        })
+                        low_span_m = sorted_m[0] - 12 if (sorted_m[0] >= 72 and (sorted_m[0] - 24) in all_m) else sorted_m[0]
+                        lo_lbl = pv.age_text(low_span_m / 12)
+                        hi_lbl = pv.age_text(sorted_m[-1] / 12)
+                        copy['sizes'] = f'من {lo_lbl} إلى {hi_lbl}'
+                        copy['age_min_months'] = max(1, low_span_m - 3)
+                        copy['age_max_months'] = sorted_m[-1] + 4
+                    else:
+                        human_ages = list(dict.fromkeys(pv.age_text(m / 12) for m in sorted_m if pv.age_text(m / 12)))
+                        if human_ages:
+                            copy['sizes'] = '، '.join(human_ages)
+                        # Preserve owner-approved flexible kids age tolerance (-3 to +4 months)
+                        copy['age_min_months'] = max(1, sorted_m[0] - 3)
+                        copy['age_max_months'] = sorted_m[-1] + 4
                 else:
                     try:
                         from . import product_variants as pv

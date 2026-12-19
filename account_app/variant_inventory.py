@@ -312,11 +312,19 @@ def resolve_age_stock_size(rows, requested_size):
         return req
     row_set = set(row_months)
     candidates = []
-    for m in row_months:
+    for idx, m in enumerate(row_months):
         if m < 12:
             lo, hi = max(1, m - 2), m + 2
         else:
-            lo = (m - 7) if (m >= 24 and (m - 12) in row_set) else (m - 3)
+            prev_m = row_months[idx - 1] if idx > 0 else None
+            prev_gap = (m - prev_m) if prev_m is not None else None
+            if m >= 24 and prev_gap == 12:
+                lo = m - 7
+            elif m >= 84 and prev_gap is not None and 12 < prev_gap <= 24:
+                # Older-kids multi-year bracket (e.g. P028 11y=132m & 13y=156m -> 12y=144m fits 156m)
+                lo = prev_m + 5
+            else:
+                lo = m - 3
             hi = m + 4
         if lo <= req_m <= hi:
             # Prefer smallest absolute gap; slight upward preference for kids growing room on exact ties.

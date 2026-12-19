@@ -16,6 +16,23 @@ def normalized(value):
     return re.sub(r"[ـ\u064b-\u065f\u0670]", "", text).translate(str.maketrans('أإآیک', 'ااايك')).lower()
 
 
+_KURDISH_GEO_FOLD = str.maketrans({
+    'ڵ': 'ل',
+    'ێ': 'ي',
+    'ۆ': 'و',
+    'ە': 'ه',
+    'ڕ': 'ر',
+    'ک': 'ك',
+    'ڤ': 'ف',
+    'پ': 'ب',
+    'ژ': 'ز',
+})
+
+
+def _fold_kurdish_geo(value):
+    return normalized(value).translate(_KURDISH_GEO_FOLD)
+
+
 def explicit_purchase(value):
     """Direct Iraqi purchase requests; capability questions and negation are not consent."""
     text = re.sub(r'(?<!\w)اثيبت(?!\w)', 'ثبتي', normalized(value))
@@ -27,7 +44,11 @@ def explicit_purchase(value):
     direct = r'(?<!\w)(?:ثبتي(?:لي|ه|ها|هن|هم)?|ثبت(?:\s*لي|ولي|وا)|ا?حجزي(?:لي|لنا|ه|ها|هن|هم)?|احجز(?:يلي|ي|لي|ولي|وا)?)(?!\w)'
     requested = (r'(?<!\w)(?:اريد(?:ج|ك)?|ممكن)\s+(?:ان\s+)?'
                  r'(?:ت?حجز(?:ينلي|يلي|لي|ولي|ين|ون)?|ت?ثبت(?:ينلي|يلي|لي|ولي|ين|ون|ي)?|اطلب|احجز|اشتري)(?!\w)')
-    return bool(re.search(direct + '|' + requested + r'|(?<!\w)ثبت\s+(?:الطلب|الحجز)(?!\w)', text))
+    kurdish_buy = r'(?<!\w)(?:ئەمە\s*وێت|ئەمەوێت|دەمە\s*وێت|دەمەوێت|بۆم\s+بنێرە|بینێرە|حجز\s+بکە|تۆماری\s+بکە)(?!\w)'
+    return bool(
+        re.search(direct + '|' + requested + r'|(?<!\w)ثبت\s+(?:الطلب|الحجز)(?!\w)', text)
+        or re.search(kurdish_buy, normalized(value))
+    )
 
 
 def declared_variant_purchase(value):
@@ -49,8 +70,8 @@ PHONE = re.compile(rf"(?<!\d)(?:(?:\+?964|00964){_PHONE_SEPARATOR}*7|0{_PHONE_SE
 PROVINCES = {
     "بغداد": ("بغداد",), "البصرة": ("البصرة", "البصره", "بصره", "بصرة"),
     "نينوى": ("نينوى", "الموصل", "موصل"), "أربيل": ("اربيل", "هولير", "هەولێر", "هه ولير"),
-    "دهوك": ("دهوك", "دهۆك"), "السليمانية": ("السليمانية", "سليمانية", "سليمانيه", "سليماني", "سلێماني"),
-    "كركوك": ("كركوك", "كەركوك"), "الأنبار": ("الانبار", "انبار"),
+    "دهوك": ("دهوك", "دهۆك", "دهۆک"), "السليمانية": ("السليمانية", "سليمانية", "سليمانيه", "سليماني", "سلێماني", "سڵێمانی", "سڵێماني"),
+    "كركوك": ("كركوك", "كەركوك", "کەرکوک", "كركووك"), "الأنبار": ("الانبار", "انبار"),
     "النجف": ("النجف", "نجف"), "كربلاء": ("كربلاء", "كربلا"),
     "بابل": ("بابل", "الحلة", "حلة", "حله"), "واسط": ("واسط", "الكوت", "كوت"),
     "ميسان": ("ميسان", "العمارة", "عمارة"), "ذي قار": ("ذي قار", "الناصرية", "ناصرية"),
@@ -83,10 +104,10 @@ DISTRICT_PROVINCES = {
     "كربلاء": ("طويريج", "طوريج", "الطوريج", "عين التمر", "الحر", "الهندية", "الجدول الغربي"),
     "الديوانية": ("الشامية", "شامية", "عفك", "غماس", "السنية", "الدغارة", "دغارة", "الحمزة الشرقي", "المهناوية", "مهناوية", "الصلاحية"),
     "المثنى": ("الرميثة", "رميثة", "الخضر", "السلمان", "الوركاء", "المجد", "الهلال"),
-    "دهوك": ("زاخو", "زاخۆ", "عقرة", "ئاكرێ", "العمادية", "عمادية", "سميل", "بردرش"),
-    "أربيل": ("سوران", "سۆران", "شقلاوة", "شەقڵاوە", "كويسنجق", "خبات", "جومان", "عينكاوة"),
-    "السليمانية": ("حلبجة", "هەڵەبجە", "كلار", "كەلار", "رانية", "ڕانيە", "جمجمال", "چەمچەماڵ", "دوكان", "قلعة دزة", "دربندخان"),
-    "كركوك": ("الحويجة", "حويجة", "داقوق", "دبس"),
+    "دهوك": ("زاخو", "زاخۆ", "عقرة", "ئاكرێ", "ئاکرێ", "اكري", "العمادية", "عمادية", "ئامێدی", "سميل", "سێمێل", "سيميل", "بردرش", "بەردەڕەش", "دوميز", "دۆمیز", "باتيفا", "سرسنك", "سەرسەنگ"),
+    "أربيل": ("سوران", "سۆران", "شقلاوة", "شەقڵاوە", "شقلاوه", "كويسنجق", "كوية", "کۆیە", "كويه", "خبات", "خەبات", "جومان", "چۆمان", "عينكاوة", "عنكاوة", "عەنکاوە", "عنكاوه", "كسنزان", "کەسنەزان", "دارتو", "دارەتوو", "بحركة", "بحركه", "بەحرکە", "رواندوز", "ڕواندز", "حرير", "هەریر", "بنصلاوة", "بنصلاوه", "بەنسڵاوە", "مصيف"),
+    "السليمانية": ("طاسلوجة", "طاسلوجه", "طاسڵوجە", "تاسلوجة", "تاسلوجه", "تاسڵوجە", "حلبجة", "حلبجه", "هەڵەبجە", "هلبجه", "كلار", "كەلار", "کەلار", "رانية", "رانيه", "ڕانيە", "ڕانیە", "جمجمال", "چەمچەماڵ", "چمچمال", "دوكان", "دوکان", "قلعة دزة", "قەڵادزێ", "دربندخان", "دربنديخان", "دەربەندیخان", "بكرجو", "بەکرەجۆ", "بكرهجو", "بازيان", "بازیان", "شورش", "شۆڕش", "عربت", "عەربەت", "سيد صادق", "سەید سادق", "بنجوين", "پێنجوێن"),
+    "كركوك": ("الحويجة", "حويجة", "داقوق", "دبس", "رحيماوة", "رحيماوه", "رەحیماوا", "شورجة", "شورجه", "شۆرجە", "التون كوبري", "پردێ"),
 }
 
 
@@ -104,9 +125,9 @@ def phone_number(text):
 
 def invalid_shipping_address(text):
     """Reject known non-address declarations, including saved model guesses."""
-    clean = re.sub(r"^محافظ[ةه]\s+", "", normalized(text).strip(" ,،.\n"))
+    clean = re.sub(r"^محافظ[ةه]\s+", "", _fold_kurdish_geo(text).strip(" ,،.\n"))
     return (not clean or
-            any(clean.replace('ة', 'ه') == normalized(alias).replace('ة', 'ه') for aliases in PROVINCES.values() for alias in aliases) or
+            any(clean.replace('ة', 'ه') == _fold_kurdish_geo(alias).replace('ة', 'ه') for aliases in PROVINCES.values() for alias in aliases) or
             bool(re.search(r"(?:ليش\s+انتو|انتو\s+(?:في|ب)|وين\s+(?:مكانكم|محلكم)|لو\s+خارجها)", clean)))
 
 
@@ -150,14 +171,16 @@ def contact_fields(text, previous=None):
             result.update(contact_fields(prefix, previous))
     province = ""
     # A mall/hospital name must not overrule the city at the start of an address.
-    locality = re.split(r"(?:قرب|مقابل|مقابيل|خلف|يم|مجاور|شارع|مول|جامع|مستشفى)\s", clean, maxsplit=1)[0]
-    if not locality.strip():
-        locality = clean
+    locality_raw = re.split(r"(?:قرب|مقابل|مقابيل|خلف|يم|مجاور|شارع|مول|جامع|مستشفى)\s", clean, maxsplit=1)[0]
+    if not locality_raw.strip():
+        locality_raw = clean
+    locality = _fold_kurdish_geo(locality_raw)
     if declaration or not is_question:
         province_hits = []
         for canonical, aliases in PROVINCES.items():
             for alias in aliases:
-                pat = r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)"
+                folded_alias = _fold_kurdish_geo(alias)
+                pat = r"(?<!\w)(?:بال|ب)?" + re.escape(folded_alias).replace('ة', '[ةه]') + r"(?!\w)"
                 for m in re.finditer(pat, locality):
                     # "حي القادسية" is a common neighborhood in Tikrit/Baghdad/Karbala, not Al-Diwaniyah province.
                     if alias == "القادسية" and re.search(r'(?<!\w)حي\s+$', locality[:m.start()]):
@@ -171,7 +194,8 @@ def contact_fields(text, previous=None):
             district_hits = []
             for canonical, aliases in DISTRICT_PROVINCES.items():
                 for alias in aliases:
-                    pat = r"(?<!\w)(?:بال|ب)?" + re.escape(alias).replace('ة', '[ةه]') + r"(?!\w)"
+                    folded_alias = _fold_kurdish_geo(alias)
+                    pat = r"(?<!\w)(?:بال|ب)?" + re.escape(folded_alias).replace('ة', '[ةه]') + r"(?!\w)"
                     m = re.search(pat, locality)
                     if m:
                         district_hits.append((m.start(), canonical))
@@ -204,7 +228,8 @@ def contact_fields(text, previous=None):
                 break
     # A province on its own is not a delivery address.
     address_words = re.findall(r"\w+", normalized(address))
-    province_only = any(re.sub(r"^محافظ[ةه]\s+", "", normalized(address)).replace('ة', 'ه') == normalized(alias).replace('ة', 'ه') for aliases in PROVINCES.values() for alias in aliases)
+    folded_addr = _fold_kurdish_geo(address)
+    province_only = any(re.sub(r"^محافظ[ةه]\s+", "", folded_addr).replace('ة', 'ه') == _fold_kurdish_geo(alias).replace('ة', 'ه') for aliases in PROVINCES.values() for alias in aliases)
     numbered_house = bool(re.search(r'(?:رقم\s*(?:ال)?دار|دار|زقاق)\s*\d+', normalized(address)))
     if address and not province_only and not invalid_shipping_address(address) and (len(address_words) >= 2 or numbered_house) and (location_marker or province or len(address_words) >= 3):
         # A landmark sent in the next bubble supplements the established area.
@@ -229,7 +254,7 @@ def is_confirmation(text):
     raw = str(text or "").strip()
     if re.fullmatch(r"(?:👍|👌|✅)[\U0001f3fb-\U0001f3ff\ufe0f\s]*", raw):
         return True
-    affirmative = r"(?:اي+|يي+|نعم|تمام|موافق|موافقة|اوكي|اوك|نكمل|كملي|ثبتي|ثبت|ثبتيه|ثبتوا|اعتمدي|اعتمديه|اعتمدها)"
+    affirmative = r"(?:اي+|يي+|نعم|تمام|موافق|موافقة|اوكي|اوك|نكمل|كملي|ثبتي|ثبت|ثبتيه|ثبتوا|اعتمدي|اعتمديه|اعتمدها|زۆر\s+باشە|زور\s+باشه|باشە|باشه|بەڵێ|بەلێ|ئەمە\s*وێت|ئەمەوێت|دەمە\s*وێت|دەمەوێت)"
     filler = r"(?:عيني|حياتي|حبيبتي|حبي|عمري|يمعوده|يمعودة|عفيه|عفية|الطلب|الحجز|هسه|رجاء|شكرا|والله|اكيد|بسرعه|بسرعة|زاد|فدوه|فدوة|بلا زحمه|بلا زحمة|ياريت|يا ريت|عادي|ماشي)"
     lead = r"(?:(?:يلا|يله|يالله)(?:\s+|\s*[,،]\s*))?"
     return bool(re.fullmatch(lead + affirmative + r"(?:\s+(?:" + affirmative + "|" + filler + r"))*[.!،\s]*",
