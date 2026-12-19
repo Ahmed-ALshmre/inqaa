@@ -713,6 +713,10 @@ class Responses:
             parts = self.write(context, catalog, scope, turn_id, snap['version'])
             parts[-1]['photo_order_gap'] = gap
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
+        if outcome.get('shown_alternatives'):
+            parts = self.album_followup(scope, turn_id, outcome, catalog, policy, current, messages,
+                                        accepted, greeting, outcome['shown_alternatives'])
+            return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('photo_pending'):
             result = self.answer_pending_photo(scope, turn_id, outcome, catalog, policy, current, messages,
                                                accepted, greeting, snap['data']['contact'])
@@ -1099,7 +1103,7 @@ class Responses:
                     rec_lbl = f'{int(rec_age) if float(rec_age).is_integer() else rec_age} سنوات'
                     if product_variants.order_choice_error(product, 'size', rec_lbl):
                         recent_focus_mismatch = True
-        if recent_focus_mismatch and self.product_photos:
+        if recent_focus_mismatch and self.product_photos and not purchase_selected(current):
             alt_hits = self._age_matched_photos(catalog, recent_c_blob, messages, exclude_id=focus, limit=3)
             if alt_hits:
                 g_m = self._customer_gender(scope, current, messages)
@@ -1192,8 +1196,9 @@ class Responses:
             requested.append('price')
         age_words = r'عمر|شهر|سنوات|سنه|سنة'
         previous_text = messages[-2].get('text', '') if len(messages) > 1 else ''
-        if product and product.get('selection_mode') == 'age' and not requested and (
-                re.search(age_words, clean) or clean == 'يصير' and re.search(age_words, previous_text)):
+        if (product and product.get('selection_mode') == 'age' and not requested
+                and not purchase_selected(current) and not state.get('purchase_event') and (
+                re.search(age_words, clean) or clean == 'يصير' and re.search(age_words, previous_text))):
             requested = ['sizes']
         quote = outcome.get('quote')
         missing = readiness['missing_fields']
@@ -1561,7 +1566,7 @@ class Responses:
                         attached_alt_products.append({
                             'photo_number': len(alt_imgs),
                             'product_id': p_alt['product_id'],
-                            'name': customer_copy.fact(p_alt.get('product_name') or ''),
+                            'name': self.album_label(p_alt) or f'قطعة الصورة {len(alt_imgs)}',
                             'price': alt_price_txt,
                             'sizes': customer_copy.fact(p_alt.get('sizes') or ''),
                             'colors': customer_copy.fact(p_alt.get('colors') or ''),
@@ -1709,11 +1714,17 @@ class Responses:
                     previous = [p for p in previous if p.get('quote_key') == offer_key]
                 if previous:
                     question = None
-        if (lines and state.get('purchase_event') and not state.get('order_id')
-                and not (cart_missing or readiness['conditions'] or feedback or quote_turn or requested)):
-            if received:
-                question = next((f for f in ('contact.phone', 'contact.address', 'contact.province')
-                                 if f in missing), question)
+        prior_purchase = any(message.get('actor') == 'customer' and purchase_selected(message.get('text', ''))
+                             for message in messages[-5:-1])
+        contact_progress = bool(received and contact_turn and (state.get('checkout_prompt') or prior_purchase
+                                or any(part.get('question_field', '').startswith('contact.')
+                                       for part in accepted[-4:] if part.get('question_field'))))
+        if (lines and (state.get('purchase_event') or contact_progress) and not state.get('order_id')
+                and not (product_unresolved or cart_missing or readiness['conditions'] or feedback or quote_turn or requested)):
+            if received or purchase_selected(current):
+                question = ('contact.details' if {'contact.phone', 'contact.address'}.issubset(missing)
+                            else next((f for f in ('contact.phone', 'contact.address', 'contact.province')
+                                       if f in missing), question))
             elif (question or '').startswith('contact.') and accepted and accepted[-1].get('question_field') == question:
                 question = None
         if outcome.get('soft_delivery_deadline') and not state.get('order_id'):
@@ -2080,6 +2091,15 @@ class Responses:
             context['reply_guidance'] = guidance_for(product,current)
         if photo_choice:
             context['verified_photo_choice'] = photo_choice
+        if (question == 'contact.details' and accepted and accepted[-1].get('purpose') == 'checkout_contacts'
+                and accepted[-1].get('question_field') == question
+                and not contact_turn and not quote_turn and not feedback and not cart_missing
+                and (purchase_selected(current) or set(requested) - {'sizes', 'colors'}
+                     or (requested and re.search(r'[؟?]|شكد|شنو|شلون', current))) and not readiness['conditions']
+                and getattr(type(self.writer), 'structured_sales', False)):
+            # Answer an intervening question without re-issuing the same checkout prompt.
+            question = None
+            context.update(question_field=None, next_step=dict(field=None, options=[]), contacts_already_requested=True)
         if (outcome.get('waiting_for_color') and self.product_photos and product
                 and question and question.endswith('.color') and not requested):
             photos = self.product_photos(product, [])[:4]
@@ -2090,8 +2110,9 @@ class Responses:
         elif (needs_weight and question == f'product.{focus}.weight_kg' and set(requested) <= {'sizes'}
               and 'verified_photo_product_id' not in context):
             parts = [dict(type='text', text='هالموديل قياساته حسب الوزن عيني، شكد الوزن تقريباً؟')]
-        elif (outcome.get('contact_turn') or (contact_turn and (question or '').startswith('contact.')
-              and state.get('purchase_event') and not readiness['conditions'])) and not requested and not quote_turn and not feedback and (
+        elif not context.get('contacts_already_requested') and (outcome.get('contact_turn') or ((contact_turn or purchase_selected(current))
+              and (question or '').startswith('contact.')
+              and (state.get('purchase_event') or contact_progress) and not readiness['conditions'])) and not requested and not quote_turn and not feedback and (
                 getattr(type(self.writer), 'structured_sales', False)):
             if not question:
                 if state.get('order_id'):
@@ -2109,9 +2130,9 @@ class Responses:
                                  else 'باقي بس تأكديلي القياس أو العمر المطلوب عيوني حتى أثبتلج الطلب مباشرةً 🌷')
                     parts = [dict(type='text', text=ask_c, question_field=miss_f, question_key=miss_f, question_stage='contact')]
                 else:
-                    ask_ok = ('وصلتني بياناتك أخي 🌷 تحب أثبتلك الطلب هسه؟'
+                    ask_ok = ('أخي، تحب أجهزلك الطلب؟'
                               if customer_gender == 'male'
-                              else 'وصلتني بياناتج عيوني 🌷 تحبين أثبتلج الطلب هسه؟')
+                              else 'عيوني، تحبين أجهزلج الطلب؟')
                     parts = [dict(type='text', text=ask_ok, question_field='purchase_intent', question_key='purchase_intent', question_stage='contact')]
             elif question.startswith('contact.'):
                 final_detail = set(missing) == {question} or (question == 'contact.address' and
@@ -2158,6 +2179,10 @@ class Responses:
             m['product_id'] for m in ((market.get('matches') or []) + ((recommendations or {}).get('matches') or []))
             if isinstance(m, dict) and m.get('product_id')
         ]
+        if attached_alt_products and not lines:
+            text_parts_alt = [p for p in parts if p['type'] == 'text']
+            if text_parts_alt:
+                text_parts_alt[-1]['shown_alternatives'] = [p['product_id'] for p in attached_alt_products]
         if offered_ids:
             text_parts_offer = [p for p in parts if p['type'] == 'text']
             if text_parts_offer:
@@ -2454,6 +2479,13 @@ class Responses:
             pid for pid in (outcome.get('pending_matched_ids') or [])
             if pid in catalog.products and catalog.products[pid].get('status', 'active') == 'active'
         ]
+        if (not product_id and len(pending_ids) >= 2 and current.strip()
+                and not wants_photos and not outcome.get('active_cart')
+                and not constraint(current) and not outcome.get('album_gap')
+                and (not requested or set(requested).difference(POLICY_FIELDS) or wants_purchase)
+                and not re.search(r'احسن|افضل|اجود|انصح|براي[جك]|الفرق|مقارن', checkout.normalized(current))):
+            return self.album_followup(scope, turn_id, outcome, catalog, policy, current, messages,
+                                       accepted, greeting, pending_ids)
         if outcome.get('unclear_album_choice') and not constraint(current):
             return self.ask_about_photo(scope, turn_id, outcome['state_version'], catalog, current, messages,
                                         accepted, greeting, 'photo-link', multiple=True, unreadable=True)
@@ -2675,6 +2707,66 @@ class Responses:
             return dict(action='photo_review')
         return parts
 
+    @staticmethod
+    def album_label(product):
+        label = customer_copy.reply_category(product)
+        if label:
+            return label
+        native_type = str(product.get('product_type') or '')
+        if native_type in {'تراك', 'طقم', 'بدلة', 'قمصلة', 'فستان', 'تنورة', 'قميص'}:
+            return native_type
+        family = catalog_profile.effective_family(product)
+        return catalog_profile.TYPES.get(family, '').split(' / ', 1)[0]
+
+    def album_followup(self, scope, turn_id, outcome, catalog, policy, current, messages, accepted, greeting, ids):
+        """Keep comparisons separate from purchase. Refresh SKU evidence on every turn."""
+        items = []
+        for number, pid in enumerate(ids[:8], 1):
+            p = catalog.products[pid]
+            item = dict(product_id=pid, name=self.album_label(p) or f'قطعة الصورة {number}',
+                        stock=product_albums.stock_state(p), fabric=customer_copy.fact(p.get('fabric') or ''),
+                        sizes=customer_copy.fact(p.get('sizes') or '', 'sizes'),
+                        colors=customer_copy.fact(p.get('colors') or ''))
+            if p.get('variant_stock'):
+                item['available'] = [dict(color=r.get('color'), size=r.get('size'))
+                                     for r in variant_inventory.choices(p)]
+            for field in ('season', 'lining', 'fabric_feel'):
+                fact = resolve_fact(catalog, pid, field, policy)
+                if fact:
+                    item[field] = fact['value']
+            try:
+                _, price, _ = pricing.terms(p)
+                if price and item['stock'] == 'available':
+                    item['price'] = customer_copy.chat_amount(price)
+            except (TypeError, ValueError):
+                pass
+            items.append(item)
+        # A follow-up about stock, fabric or sizing can be answered on its own.
+        # Keep the product choice pending without forcing the same closing question.
+        fields = requested_fields(current)
+        mixed_sizes = 'sizes' in fields and len({bool(p['sizes']) for p in items}) > 1
+        ask = 'product' if (mixed_sizes or purchase_selected(current)
+                            or checkout.normalized(current).strip() in {'تمام', 'اي', 'اوك'}) else None
+        accessory = (re.search(r'(?<!\w)(?:ال)?كلاو(?!\w)', current)
+                     and not re.search(r'منفصل|مفرد|وحد[هة]|مال|بيها|وياها|مثبت', current)
+                     and any(re.search(r'قمصل|جاكيت|معطف', item['name']) for item in items))
+        if accessory:
+            ask = 'accessory'
+        context = dict(mode='continue', customer_message=current, recent_messages=messages,
+                       recent_replies=accepted, greeting=greeting, action_results={},
+                       customer_gender=self._customer_gender(scope, current, messages),
+                       policies=policy, requested_fields=fields, amounts={}, copy_budget=360,
+                       album_followup=items, question_field=ask,
+                       next_step=dict(field=ask, options=[p['name'] for p in items if p['stock']=='available']))
+        if accessory:
+            context['clarify_accessory'] = 'استوضحي بسؤال قصير هل الكلاو مال القمصلة لو قبعة منفصلة، بدون افتراض توفر أو نفاد.'
+        parts = self.write(context, catalog, scope, turn_id, outcome['state_version'])
+        if ask:
+            parts[-1].update(question_field=ask, question_key=ask, question_stage='album-discussion')
+        if outcome.get('shown_alternatives'):
+            parts[-1]['shown_alternatives'] = ids
+        return parts
+
     def ask_about_photo(self, scope, turn_id, version, catalog, current, messages, accepted, greeting,
                         stage, *, multiple=False, label='', unreadable=False, amounts=None, matched_product_ids=None):
         from .preview import ImageObserver
@@ -2753,6 +2845,8 @@ class Responses:
                 price_text = ''
             if not price_text:
                 raw_price = prod.get('price')
+                if isinstance(raw_price, str) and raw_price.strip().isdigit():
+                    raw_price = int(raw_price)
                 if isinstance(raw_price, (int, float)) and raw_price > 0:
                     val = int(raw_price)
                     price_text = f'{val // 1000} ألف' if val >= 1000 and val % 1000 == 0 else f'{val:,} دينار'
@@ -2761,10 +2855,11 @@ class Responses:
             matched_products.append({
                 'photo_number': next((i for i, pos in enumerate(slots, 1) if pos.get('product_id') == pid), idx),
                 'product_id': pid,
-                'name': customer_copy.reply_category(prod) or customer_copy.fact(prod.get('product_name'))[:70].strip(),
+                'name': self.album_label(prod) or f'قطعة الصورة {idx}',
                 'search_names': customer_copy.fact(str(prod.get('keywords') or ''))[:80],
                 'stock': product_albums.stock_state(prod),
                 'price_summary': price_text,
+                'fabric': customer_copy.fact(prod.get('fabric') or '')[:100],
                 'colors': customer_copy.fact(prod.get('colors') or '')[:80],
                 'sizes': customer_copy.fact(prod.get('sizes') or '', 'sizes')[:80],
             })
@@ -2778,7 +2873,8 @@ class Responses:
                                    requested_fields=requested_fields(current),
                                    matched_products=matched_products)
         context = dict(mode='continue', customer_message=current, recent_messages=messages, recent_replies=accepted,
-                       question_field=q_field, next_step=dict(field=q_field, options=[]),
+                       question_field=q_field, next_step=dict(field=q_field, options=[],
+                           known_album=per_model_photos and not partial and not all_sold_out),
                        copy_budget=460 if len(matched_products) >= 2 else 145,
                        amounts=amounts or {}, greeting=greeting, action_results={},
                        photo_clarification=photo_clarification,
@@ -2905,6 +3001,31 @@ class Responses:
         raise DecisionRejected('writer_invalid_after_validation') from failure
 
     def recover_wording(self, context, catalog, strict, *, raw_parts=None, last_error=''):
+        if context.get('clarify_accessory'):
+            return [dict(type='text', text='تقصدون كلاو القمصلة لو قبعة وحدها؟')]
+        if context.get('album_followup'):
+            items = context['album_followup']
+            available = [p for p in items if p['stock']=='available']
+            fields = context.get('requested_fields', [])
+            key = next((f for f in ('price', 'lining', 'fabric_feel', 'season', 'fabric', 'colors', 'sizes')
+                        if f in fields), None)
+            if not available:
+                return None
+            summary = []
+            for item in items:
+                name = item['name']
+                if item['stock'] == 'out':
+                    summary.append(f'{name} مخلص هسه')
+                elif item in available:
+                    detail = item.get(key) if key else None
+                    summary.append(f'{name} {detail}' if detail else f'{name} متوفر')
+            if key not in {None, 'price', 'colors', 'sizes'} and any(not p.get(key) for p in available):
+                return None
+            result = [dict(type='text', text='، '.join(summary))]
+            if context.get('question_field'):
+                result.append(dict(type='text', text='يا قطعة تقصدون؟' if len(available)>1
+                                   else f"تقصدون {available[0]['name']}؟"))
+            return result
         if str(last_error or '').startswith('reply.booking'):
             # Never turn a fabricated receipt into a weaker promise by editing the verb.
             if not context.get('question_field') and not context.get('facts'):
@@ -3235,6 +3356,56 @@ class Responses:
             recorded_material = ' '.join(str(b) for b in extra_material_bits if b).strip() if base_fabric else ''
             validate_material(text, recorded_material, 'fabric' in context.get('requested_fields', ()))
             clean_copy = checkout.normalized(text)
+            size_question = checkout.normalized(context['customer_message'])
+            if (re.search(r'صور[هة]', size_question)
+                    and re.search(r'نفس\s+(?:ال)?صور[هة]\s+(?:بالضبط|تماما|حرفيا)', clean_copy)):
+                raise ValueError('reply.photo: do not guarantee an exact match to a photo')
+            age_stock = str((context.get('current_product') or {}).get('sizes', ''))
+            title = checkout.normalized(str((context.get('current_product') or {}).get('name', '')))
+            if not context.get('attached_alternative_products'):
+                for expected, opposite in (('بناتي', 'ولادي'), ('ولادي', 'بناتي')):
+                    if expected in title and opposite not in title and re.search(
+                            r'(?:الموديل|الطقم|التراك|اللبس|البدله)\s+' + opposite, clean_copy):
+                        raise ValueError('reply.product: keep the documented product audience')
+            if context.get('clarify_accessory') and (not re.search(r'لو|او', clean_copy)
+                    or re.search(r'متوفر|موجود|ماكو|مخلص|ماعدنا', clean_copy)):
+                raise ValueError('reply.accessory: clarify hood versus separate hat without stock claims')
+            inspection = str((context.get('policies') or {}).get('inspection_policy') or '')
+            if ('يطابق' in inspection and re.search(r'ما\s*(?:عجبت|ناسبت|عجب|ناسب)\w*', clean_copy)
+                    and re.search(r'ترجع|يرجع|تردي|رجعي', clean_copy)):
+                raise ValueError('reply.inspection: return only for mismatch, not personal preference')
+            if (re.search(r'وزن|كيلو|كغم', size_question)
+                    and not product_variants.size_data(age_stock)['weights']
+                    and re.search(r'مضبوط[هة]?\s+علي|يطلع.{0,25}(?:مضبوط|تمام)|راح\s+يناسب', clean_copy)
+                    and not re.search(r'ما\s*(?:نضمن|اكدر|اگدر|نقدر|نگدر)', clean_copy)):
+                raise ValueError('reply.fit: age availability does not guarantee fit by weight')
+            if (re.search(r'وزن|كيلو|كغم', size_question)
+                    and not product_variants.size_data(age_stock)['weights']
+                    and not context.get('progress', {}).get('fit')
+                    and re.search(r'(?:يجي|تجي|يرهم|يرتب|ترتب|يناسب)\w*\s*(?:علي\w*|الها|اله)?\s*(?:تمام|مضبوط|كلش حلو)', clean_copy)):
+                raise ValueError('reply.fit: confirm available age only, no weight-based fit guarantee')
+            if (re.search(r'نقش|ساد[هة]|بدون لون|بدون رسم', size_question)
+                    and not re.search(r'نقش|ساد[هة]|رسم|طبع', ' '.join(map(str, extra_material_bits + [
+                        (context.get('current_product') or {}).get('colors', '')])))
+                    and re.search(r'(?:بيها|عليها|بي[هة]|علي[هة])\s+(?:ال)?(?:نقش|رسم|طبع)|'
+                                  r'(?:ساد[هة]|نقش[هة])[^؟.،\n]{0,28}(?:متوفر|موجود)|(?:تجي|يجي)\s+ساد[هة]', clean_copy)):
+                raise ValueError('reply.pattern: only the colors are known. Do not infer plain or printed from color')
+            if (product_variants.size_data(age_stock)['years']
+                    and not product_variants.size_data(age_stock)['weights']
+                    and product_variants.weight_answer(size_question) is not None
+                    and re.search(r'(?:يرهم|يناسب|تلبس|يلبس)\w*\s+(?:للوَ?زن|على\s+(?:هال|ال)?وزن)', clean_copy)
+                    and not re.search(r'ما\s*(?:نضمن|نقدر|اكدر|اكد|نحدد|يناسب|يرهم)|مو\s*مضمون', clean_copy)):
+                raise ValueError('reply.fit: age sizes do not establish a match for a stated weight')
+            size_label = re.search(r'(?:قياس|مقاس|سايز)(?:هم|ه|ها)?\s*(1\d{2})(?!\d)', size_question)
+            fitting_label = re.search(r'يرهم|يناسب|مضبوط|متوفر|موجود', clean_copy)
+            if ((context.get('album_followup') or product_variants.size_data(age_stock)['years'])
+                    and size_label and fitting_label and re.search(r'(?<!\d)' + size_label[1] + r'(?!\d)', clean_copy)):
+                declared_sizes = [str((context.get('current_product') or {}).get('sizes', ''))]
+                declared_sizes += [p.get('sizes', '') for p in context.get('album_followup', [])]
+                if (not any(re.search(r'(?<!\d)' + size_label[1] + r'(?!\d)', s) for s in declared_sizes)
+                        and not re.search(r'ما\s*(?:متوفر|موجود|عدنا|مكتوب|موثق|اكدر|نضمن|مبين|مسجل)|'
+                                          r'مو\s*(?:متوفر|موجود|مكتوب|موثق|مسجل)|غير\s+متوفر', clean_copy)):
+                    raise ValueError('reply.size_label: numeric clothing label needs a catalog match')
             if not context.get('progress', {}).get('fit') and re.search(
                     r'(?:يناسب|يرهم|ي(?:لبس|جي)(?:لج|لچ)?|تلبسينه)[^؟?.،\n]{0,27}'
                     r'\d{2,3}\s*(?:كيلو|كغم)[^؟?.،\n]{0,14}(?:تمام|مضبوط|بكل راح[هة])',
@@ -3324,7 +3495,9 @@ class Responses:
                 raise ValueError('reply.length: shorten to the current answer and one relevant next step')
             sales_turn = context.get('mode') == 'continue' and not context['action_results'].get('order_saved')
             layout = reply_layout.plan_sales_bubbles(
-                {'_human_sales_voice': True, '_short_sales_bubbles': sales_turn}, text)
+                {'_human_sales_voice': True, '_short_sales_bubbles': sales_turn,
+                 '_semantic_parts': sales_turn and len(parts) > 1,
+                 'reply_parts': [p['text'] for p in parts]}, text)
             raw_parts = list(layout['reply_parts'])
             if sales_turn and not layout['exception']:
                 raw_parts = self.split_short_bubbles(raw_parts, max_len=115, max_parts=4)

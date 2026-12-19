@@ -111,21 +111,21 @@ class BurstTimingTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_twenty_seconds_after_latest_message_without_extra_old_jobs(self):
+    def test_ten_seconds_after_latest_message_without_extra_old_jobs(self):
         for value, kind in [('صورة','image'),('شنو قماشه؟','text'),('07701234567','text'),('', 'audio')]:
-            self.assertEqual(20, sales_progress.debounce_seconds(value,kind,35))
+            self.assertEqual(10, sales_progress.debounce_seconds(value,kind,35))
             self.assertEqual(0, sales_progress.debounce_seconds(value,kind,0))
         with patch.object(ai_jobs.time,'time',return_value=100):
-            first = ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=1),'1',delay=20)
+            first = ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=1),'1',delay=10)
         with patch.object(ai_jobs.time,'time',return_value=108):
-            latest = ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=2),'2',delay=20)
-        with patch.object(ai_jobs.time,'time',return_value=120):
+            latest = ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=2),'2',delay=10)
+        with patch.object(ai_jobs.time,'time',return_value=110):
             self.assertIsNone(ai_jobs.claim(self.db,'worker'))
-            ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=1),'1',delay=20)
+            ai_jobs.enqueue(self.db,'khuyoot','customer','sales_runtime',dict(incoming_id=1),'1',delay=10)
         self.assertEqual('done',self.db.execute('SELECT status FROM ai_jobs WHERE id=?',(first['id'],)).fetchone()[0])
-        with patch.object(ai_jobs.time,'time',return_value=127.99):
+        with patch.object(ai_jobs.time,'time',return_value=117.99):
             self.assertIsNone(ai_jobs.claim(self.db,'worker'))
-        with patch.object(ai_jobs.time,'time',return_value=128):
+        with patch.object(ai_jobs.time,'time',return_value=118):
             job = ai_jobs.claim(self.db,'worker')
         self.assertEqual(latest['id'],job['id'])
         self.assertEqual(2,json.loads(job['payload'])['incoming_id'])

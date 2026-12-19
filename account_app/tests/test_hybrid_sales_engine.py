@@ -669,7 +669,8 @@ class HybridSalesEngineTests(unittest.TestCase):
         self.assertNotIn('notes', sent_prods['P2'])  # Non-focus product keeps compact fields only
 
         # 4. Post-booking pure courtesy runs at 0 AI calls, while questions still invoke Gemini!
-        db.execute("CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, store_id TEXT, status TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, store_id TEXT, status TEXT,"
+                   "sender_id TEXT, order_items TEXT, total_amount INTEGER, phone TEXT, province TEXT, address TEXT)")
         db.execute("INSERT INTO orders (id, store_id, status) VALUES ('ORD-1', 'baraah-kids', 'new')")
         db.commit()
         snap = entry.store.snapshot(scope)
@@ -1984,7 +1985,8 @@ class HybridSalesEngineTests(unittest.TestCase):
         db.execute(
             "CREATE TABLE IF NOT EXISTS orders ("
             "id INTEGER PRIMARY KEY, store_id TEXT, sender_id TEXT, status TEXT, "
-            "product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER, created_at TEXT)"
+            "product_total INTEGER, delivery_fee INTEGER, total_amount INTEGER, created_at TEXT,"
+            "order_items TEXT, phone TEXT, province TEXT, address TEXT)"
         )
         db.execute(
             "INSERT INTO orders (id, store_id, sender_id, status, product_total, delivery_fee, total_amount, created_at) "
@@ -2045,7 +2047,8 @@ class HybridSalesEngineTests(unittest.TestCase):
         db = store.db
         db.execute(
             "CREATE TABLE IF NOT EXISTS orders ("
-            "id INTEGER PRIMARY KEY, store_id TEXT, sender_id TEXT, status TEXT, created_at TEXT)"
+            "id INTEGER PRIMARY KEY, store_id TEXT, sender_id TEXT, status TEXT, created_at TEXT,"
+            "order_items TEXT, total_amount INTEGER, phone TEXT, province TEXT, address TEXT)"
         )
         db.execute(
             "CREATE TABLE IF NOT EXISTS human_reviews ("

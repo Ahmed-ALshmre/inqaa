@@ -154,11 +154,13 @@ def validate_next_step(parts, step):
         'photo.reference': (r'صور|سكرين|لقط|قطع[هة]|موديل|لون|تقصد',),
         'inventory.alternative': (r'بديل|(?:لون|قياس|موديل)\s+(?:ثاني|اخر|غير)|تحب|تريد|يناسب',),
     }
+    if question == 'photo.reference' and step.get('known_album'):
+        required[question] = (r'قطع[هة]|موديل|لون|تقصد|صور|واحد|عجب|ياهو|ياهي|منهن|منهم|ثنين|سوي[هة]|سو[هة]|نكم[لّ]|نثبت',)
     field = question.rsplit('.', 1)[-1]
     if field == 'color' and question not in required:
         if not re.search(r'لون', last_bubble) and not set(step['options']).intersection(product_variants.colors(last_bubble)):
             raise ValueError('reply.next_step: ask about the color or its verified options')
-    if field == 'size' and not re.search(r'قياس|مقاس|سايز|عمر', last_bubble):
+    if field == 'size' and not re.search(r'قياس|مقاس|سايز|عمر|اعمار', last_bubble):
         if not any(re.search(r'(?<!\w)' + re.escape(checkout.normalized(option)) + r'(?!\w)', last_bubble)
                    for option in step['options']):
             raise ValueError('reply.next_step: ask about the size or its verified options')
@@ -316,6 +318,8 @@ def fact_recovery_parts(context):
         elif field == 'delivery_time':
             lines.append(format_delivery_time(value))
         elif field == 'sizes':
+            if str(question).startswith('contact.') and re.search(r'احجز|ثبتي', checkout.normalized(message)) and not re.search(r'[؟?]|شكد|شنو|متوفر', message):
+                continue
             lines.append(f'القياسات المتوفرة {value} عيوني 🌷')
         elif field in labels:
             lines.append(f'{labels[field]} {value}.')

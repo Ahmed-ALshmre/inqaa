@@ -552,6 +552,20 @@ class Runtime:
         if asked_fams & {'sets', 'tracksuits'}:
             asked_fams |= {'sets', 'tracksuits'}
         asked_colors = set(product_variants.requested(clean)['colors'])
+        # A named piece among previously displayed alternatives beats a
+        # shared family synonym (تراك/بدلة) or a color both pieces have.
+        if (not collective and not on_photo_turn and len(asked_colors) == 1
+                and purchase_selected(clean) and not re.search(r'(?<!\w)(?:مو|غير|ولا|لو|او|وال\w+)(?!\w)', clean)):
+            words = {re.sub(r'^ال', '', w) for w in re.findall(r'\w+', clean)}
+            matches = []
+            for pid in valid:
+                p = catalog.products[pid]
+                names = {re.sub(r'^ال', '', w) for w in checkout.normalized(p.get('product_name') or '').split()}
+                if ((names - stop) & words and asked_colors <= set(product_variants.colors(p.get('colors')))
+                        and product_albums.stock_state(p) == 'available'):
+                    matches.append(pid)
+            if len(matches) == 1 and len(asked_fams) <= 2:
+                return matches
         fam_counts = {}
         for pid in valid:
             pf = catalog_profile.effective_family(catalog.products[pid])
@@ -753,6 +767,29 @@ class Runtime:
                 return dict(action='media_unresolved', state_version=snap['version'], multiple_images=True)
             pending_id, pending = self.pending_photo(state)
             reference = self.reference_for(scope, catalog, state, dict(evidence['payload'], observation=media))
+            # Retain actual offered alternatives across short follow-ups. An age or
+            # price question on its own must not select the first photo.
+            if (not media and not pending and not state.get('cart') and not state.get('order_id')
+                    and not evidence['payload'].get('ad') and not purchase_declined(text_now)
+                    and not constraint(text_now) and not captured.get('fields')):
+                row = self.store.db.execute("""SELECT payload FROM sales_v2_outbox
+                    WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
+                offered = json.loads(row[0]).get('shown_alternatives', []) if row else []
+                offered = [pid for pid in offered if pid in catalog.products
+                           and catalog.products[pid].get('status', 'active') == 'active']
+                requested_families = set(catalog_profile.query_types(text_now))
+                offered_families = {catalog_profile.effective_family(catalog.get(pid)) for pid in offered}
+                same_family = not requested_families or bool(requested_families & offered_families)
+                if (len(offered) > 1 and same_family
+                        and reference.get('source') not in {'product_link', 'staff', 'ad'}
+                        and (reference.get('product_id') not in offered or purchase_selected(text_now))):
+                    picks = self.resolved_multi_photo_picks(catalog, offered, text_now)
+                    if len(picks) == 1:
+                        reference = dict(status='known', source='presentation', product_id=picks[0])
+                    elif (not picks and reference.get("product_id") not in offered and reference.get('source') not in {'keyword', 'product_link', 'staff', 'ad'}
+                          and not re.search(r'غير موديل|موديل ثاني|غير هذ', checkout.normalized(text_now))):
+                        return dict(action='continue', state_version=snap['version'],
+                                    shown_alternatives=offered)
             add_media = media
             if (state.get('order_id') and not media and not evidence['payload'].get('ad')
                     and re.search(r'(?<!\w)(?:هذا|هذي|هاي|هاذا|الصوره|الصورة)(?!\w)', text_now)):
@@ -852,6 +889,7 @@ class Runtime:
                     return dict(action='continue', state_version=snap['version'], alternatives_requested=True)
             if pending and reference['status'] not in {'known', 'multiple'} and len(pair) != 2 and not album_ids and not decline:
                 return dict(action='continue', state_version=snap['version'], photo_pending=pending_id,
+                            album_gap=bool(pending.get('partial_album') or any(not p for p in pending.get('positions', []))),
                             unclear_album_choice=(self.album_ordinals(text_now, pending.get('positions')) == []
                                 or (len(pending.get('product_ids', [])) >= 2 and not contact_only(text_now)
                                     and (purchase_selected(text_now) or wants_pair))),
@@ -1248,7 +1286,10 @@ class Runtime:
                                 include_prices=True,
                             ),
                         )
-            if (text_turn and market['browse'] and not decline
+            selected_known_variant = bool(focus and purchase_selected(text_now)
+                                          and (product_variants.child_age(text_now) is not None
+                                               or product_variants.requested(text_now)['colors']))
+            if (text_turn and market['browse'] and not decline and not selected_known_variant
                     and not checkout.is_existing_order_followup(text_now)):
                 # Catalog browsing supplies a reply, never a different cart reference.
                 return dict(action='continue', state_version=snap['version'], alternatives_requested=True)

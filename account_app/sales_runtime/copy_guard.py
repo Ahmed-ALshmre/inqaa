@@ -43,7 +43,9 @@ def validate_order_claims(text, proof):
     if not proof.get('order_changed') and re.search(
             r'(?<!\w)و?(?:تم\s+(?:ال)?الغاء|(?:لغيت|الغيت|لغينا|الغينا|انلغ[ىي]|اتلغ[ىي]|تلغ[ىي])\w*\s+(?:ال)?(?:طلب|حجز))', clean):
         raise ValueError('reply.booking: cancellation requires proof')
+    # Past-tense completion is a claim even when followed by a product name.
     if not proof.get('order_saved') and re.search(
+            r'(?<!\w)و?(?:ثبتت|ثبتنا|حجزت|حجزنا)(?:ه|ها|هن|هم)?(?:لج|لچ|لك|لكم)?(?!\w)|'
             r'(?<!\w)و?(?:تم(?:ت)?\s+(?:ال)?(?:تثبيت|حجز|تاكيد|تسجيل)|(?:انثبت|تثبت|محجوز|مثبت)\w*\s+(?:ال)?(?:طلب|حجز))|'
             r'(?<!\w)و?(?:ثبتت|ثبتنا|سجلت|سجلنا|اكدت|حجزت|حجزنا)\w*\s+(?:كل\s+|جميع\s+)?'
             r'(?:ال)?(?:بيانات|معلومات|تفاصيل|طلبات|طلب|حجز|رقم|عنوان|قطعتين)|'

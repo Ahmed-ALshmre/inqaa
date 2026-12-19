@@ -204,6 +204,25 @@ class HandoffReplayTests(unittest.TestCase):
         self.assertEqual(1, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
         self.active()
 
+    def test_known_album_answers_material_and_prices_without_creating_a_cart(self):
+        self.replay(facts=dict(fabric='قديفة'))
+        self.products[1].update(fabric='باربي', price='18000', clearance=False,
+                                product_name='تنورة باربي')
+        self.entry.media = lambda *_: dict(status='ambiguous', product_ids=['P1', 'P3'],
+                                           positions=[dict(product_id='P1'), dict(product_id='P3')])
+        self.send('متوفرات', kind='image', refs=['one', 'two'], ad=False)
+        _, parts = self.send('شنو قماشهن؟', ad=False)
+        text = ' '.join(p.get('text', '') for p in parts)
+        self.assertIn('قديفة', text)
+        self.assertIn('باربي', text)
+        self.assertNotIn('رابط', text)
+        _, parts = self.send('شكد سعرهن؟', ad=False)
+        text = ' '.join(p.get('text', '') for p in parts)
+        self.assertIn('15 ألف', text)
+        self.assertIn('18 ألف', text)
+        self.assertFalse(self.entry.store.snapshot(self.scope)['data']['cart'])
+        self.active()
+
     def test_mismatched_photo_offer_waits_for_an_accurate_quote(self):
         self.replay(facts=dict(sizes='3XL 5XL'))
         self.photo_checkout_models()
