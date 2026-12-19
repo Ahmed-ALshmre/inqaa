@@ -95,7 +95,7 @@ def explicit_photo_followup(text):
 def color_photo_request(text):
     """Short palette requests in the shop ask to see the available colors."""
     clean = normalized(text).strip(' .،,؟?!')
-    palette = r'(?:الوان(?:ه|ها|هن)?|الالوان)(?:\s+(?:المتوفر[ةه]|السوت|الطقم|الموديل|القطع[ةه]))?'
+    palette = r'(?:الوان(?:ه|ها|هن|هم)?|الالوان)(?:\s+(?:المتوفر[ةه]|السوت|الطقم|الموديل|القطع[ةه]|مالت(?:ه|ها|هم|هن)))?'
     ask = r'(?:(?:ممكن|اريد|دزي(?:لي)?|ارسلي|وريني|اشوف|شنو|شني|شو)\s+)*'
     return bool(re.fullmatch(rf'{ask}(?:صور\s+)?(?:(?:كل|جميع)\s+)?{palette}'
                              r'(?:\s+(?:كلهن|كلها|المتوفر[ةه]))?(?:\s+(?:عيني|حبيبتي))?', clean))
