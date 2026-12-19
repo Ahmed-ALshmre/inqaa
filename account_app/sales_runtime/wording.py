@@ -351,11 +351,24 @@ def fact_recovery_parts(context):
         }
         if amounts.keys() - price_lines.keys():
             return None
-        lines.extend(price_lines[field] for field in price_lines if field in amounts)
-        if amounts.keys() - {'delivery_fee'}:
-            covered.add('price')
-        if 'delivery_fee' in amounts:
-            covered.add('delivery_fee')
+        g_price = context.get('customer_gender') or 'female'
+        base_key = 'subtotal' if 'subtotal' in amounts else ('unit_price' if 'unit_price' in amounts else None)
+        if (base_key and {'delivery_fee', 'total'} <= amounts.keys() and not amounts.keys() - {base_key, 'delivery_fee', 'total', 'offer_total'}
+                and amounts.get('delivery_fee') != 0 and 'offer_total' not in amounts):
+            # Warm one-breath sales math instead of three dry itemized lines (staff style: short + closing hook).
+            opener = 'حسابك بسيط أخي' if g_price == 'male' else 'حسابج بسيط عيوني'
+            payer = 'تفحصها' if g_price == 'male' else 'تفحصينها'
+            lines.append(
+                f'{opener}: القطعة {{{{{base_key}}}}}{clearance_tag} + التوصيل {{{{delivery_fee}}}} = '
+                f'{{{{total}}}} واصلة لباب البيت 🌷 والدفع عند الاستلام بعد ما {payer} كدام المندوب.'
+            )
+            covered.update({'price', 'delivery_fee'})
+        else:
+            lines.extend(price_lines[field] for field in price_lines if field in amounts)
+            if amounts.keys() - {'delivery_fee'}:
+                covered.add('price')
+            if 'delivery_fee' in amounts:
+                covered.add('delivery_fee')
 
     asks = {
         'product': 'حبيبتي دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟',
