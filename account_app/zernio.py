@@ -26,6 +26,9 @@ STORE_FLAGS = {'al-fatena': 'ZERNIO_AL_FATENA_ENABLED',
                'baraah-kids': 'ZERNIO_BARAAH_KIDS_ENABLED'}
 API_URL = 'https://zernio.com/api/v1'
 PLATFORMS = ('facebook', 'instagram', 'tiktok')
+# Zernio officially supports send-side `replyTo` on Facebook Messenger and WhatsApp.
+# Instagram ignores `replyTo` on send (returns warning ignored_field).
+REPLY_TO_PLATFORMS = ('facebook', 'whatsapp')
 
 
 def account_bindings():
@@ -84,7 +87,150 @@ def init_db(db):
             event_id TEXT PRIMARY KEY, sender_id TEXT NOT NULL,
             occurred_at TEXT NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS zernio_ads_sender ON zernio_ad_events(sender_id, occurred_at);
+        CREATE TABLE IF NOT EXISTS zernio_message_products (
+            store_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            product_id TEXT,
+            direction TEXT NOT NULL DEFAULT 'outgoing',
+            text TEXT,
+            image_url TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (store_id, sender_id, external_id));
+        CREATE INDEX IF NOT EXISTS zernio_msg_prod_lookup
+            ON zernio_message_products(sender_id, external_id);
+        CREATE INDEX IF NOT EXISTS zernio_msg_prod_image
+            ON zernio_message_products(store_id, sender_id, image_url);
     ''')
+
+
+def _ensure_message_products_table(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS zernio_message_products (
+        store_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        product_id TEXT,
+        direction TEXT NOT NULL DEFAULT 'outgoing',
+        text TEXT,
+        image_url TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (store_id, sender_id, external_id))''')
+
+
+def record_message_product(db, store_id, sender_id, external_ids, *, product_id=None,
+                           direction='outgoing', text='', image_url='', created_at=''):
+    """Index Zernio message IDs scoped to (store_id, sender_id) for quotedMessageId lookup."""
+    if not db or not store_id or not sender_id or not external_ids:
+        return 0
+    if isinstance(external_ids, str):
+        external_ids = [external_ids]
+    clean_ids = list(dict.fromkeys(
+        ext.strip()[:500] for ext in external_ids
+        if isinstance(ext, str) and ext.strip()
+    ))
+    if not clean_ids:
+        return 0
+    _ensure_message_products_table(db)
+    pid = product_id.strip()[:120] if isinstance(product_id, str) and product_id.strip() else None
+    dir_val = 'incoming' if direction == 'incoming' else 'outgoing'
+    txt_val = str(text or '').strip()[:1000] or None
+    img_val = str(image_url or '').strip()[:1000] or None
+    stamp = created_at or datetime.now(timezone.utc).isoformat()
+    for ext_id in clean_ids:
+        db.execute('''INSERT INTO zernio_message_products
+            (store_id, sender_id, external_id, product_id, direction, text, image_url, created_at)
+            VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(store_id, sender_id, external_id) DO UPDATE SET
+                product_id=COALESCE(excluded.product_id, zernio_message_products.product_id),
+                text=COALESCE(excluded.text, zernio_message_products.text),
+                image_url=COALESCE(excluded.image_url, zernio_message_products.image_url)''',
+            (store_id, sender_id, ext_id, pid, dir_val, txt_val, img_val, stamp))
+    return len(clean_ids)
+
+
+def link_incoming_image_product(db, store_id, sender_id, image_url, product_id):
+    """Backfill product_id on an already-recorded incoming Zernio image message."""
+    if not db or not store_id or not sender_id or not image_url or not product_id:
+        return 0
+    try:
+        _ensure_message_products_table(db)
+        cur = db.execute('''UPDATE zernio_message_products
+            SET product_id=?
+            WHERE store_id=? AND sender_id=? AND image_url=? AND direction='incoming'
+              AND (product_id IS NULL OR product_id='')''',
+            (str(product_id).strip()[:120], store_id, sender_id, str(image_url).strip()[:1000]))
+        return cur.rowcount
+    except sqlite3.Error:
+        return 0
+
+
+def resolve_quoted_message(db, store_id, sender_id, quoted_message_id):
+    """Resolve a customer's Zernio quotedMessageId strictly within the same store and sender."""
+    if not db or not store_id or not sender_id or not isinstance(quoted_message_id, str):
+        return None
+    qid = quoted_message_id.strip()[:500]
+    if not qid:
+        return None
+    try:
+        _ensure_message_products_table(db)
+        row = db.execute('''SELECT external_id, product_id, direction, text, image_url, created_at
+            FROM zernio_message_products
+            WHERE store_id=? AND sender_id=? AND external_id=?
+            LIMIT 1''', (store_id, sender_id, qid)).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    return {
+        'id': row[0],
+        'product_id': row[1] or None,
+        'direction': row[2] or 'outgoing',
+        'text': row[3] or '',
+        'image_url': row[4] or '',
+        'created_at': row[5] or '',
+    }
+
+
+def extract_platform_message_id(raw_payload):
+    """Extract the native platformMessageId (preferred for Zernio replyTo) or provider_id."""
+    if isinstance(raw_payload, str):
+        try:
+            meta = json.loads(raw_payload)
+        except (ValueError, TypeError):
+            return ''
+    elif isinstance(raw_payload, dict):
+        meta = raw_payload
+    else:
+        return ''
+    if not isinstance(meta, dict):
+        return ''
+    for key in ('_platform_message_id', 'platform_message_id', 'provider_id'):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:500]
+    entries = meta.get('entry') or []
+    if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+        msging = entries[0].get('messaging') or []
+        if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+            msg = msging[0].get('message') or {}
+            if isinstance(msg, dict):
+                pmid = msg.get('platform_message_id')
+                if isinstance(pmid, str) and pmid.strip():
+                    return pmid.strip()[:500]
+                mid = str(msg.get('mid') or '')
+                if mid.startswith('zernio-'):
+                    parts = mid.split('-', 2)
+                    if len(parts) == 3 and parts[2].strip():
+                        return parts[2].strip()[:500]
+    return ''
+
+
+def resolve_reply_to_platform_id(db, store_id, sender_id, message_row):
+    """Return the safest replyTo identifier for a local messages row in the same store/sender."""
+    if not message_row:
+        return ''
+    raw = message_row['raw_payload'] if 'raw_payload' in message_row.keys() else ''
+    return extract_platform_message_id(raw)
 
 
 def seed_kids_bindings(db, entries):
@@ -381,7 +527,7 @@ def product_event(module, db, event, products):
     return result
 
 
-def send(module, sender_id, messages, *, post=None, operation_key=None):
+def send(module, sender_id, messages, *, post=None, operation_key=None, reply_to=None):
     post = post or requests.post
     result = {'ok': False, 'status_code': 0, 'status': 'configuration_error', 'message': '', 'response': None}
     store = sender_store(sender_id)
@@ -444,6 +590,11 @@ def send(module, sender_id, messages, *, post=None, operation_key=None):
                 payload['message'] = message['caption']
         else:
             return dict(result, status='unsupported_message')
+        item_reply_to = message.get('reply_to') if message.get('reply_to') is not None else (reply_to if index == 0 else None)
+        if (isinstance(item_reply_to, str) and item_reply_to.strip()
+                and row['platform'] in REPLY_TO_PLATFORMS):
+            payload['replyTo'] = item_reply_to.strip()[:500]
+            result['replied_to'] = payload['replyTo']
         key = hashlib.sha256(json.dumps([batch, sender_id, index, payload], sort_keys=True).encode()).hexdigest()
         if tiktok:
             reservation = zernio_tiktok.reserve(module.get_db(), sender_id, key)
@@ -474,6 +625,8 @@ def send(module, sender_id, messages, *, post=None, operation_key=None):
                 result['provider_id'] = str(data['messageId'])
             elif isinstance(ids, list) and len(ids) == 1 and ids[0]:
                 result['provider_id'] = str(ids[0])
+            if isinstance(data.get('platformMessageId'), str) and data['platformMessageId'].strip():
+                result['platform_message_id'] = data['platformMessageId'].strip()
             if tiktok:
                 if not result.get('provider_id'):
                     zernio_tiktok.finish(module.get_db(), key)
@@ -555,17 +708,43 @@ def install(module):
             return jsonify(ok=True, ignored=True)
         context = _ad_context(module, data, occurred_at)
         native_id = str(message.get('platformMessageId') or message['id'])
+        msg_meta = message.get('metadata') if isinstance(message.get('metadata'), dict) else {}
+        raw_quoted = msg_meta.get('quotedMessageId') or message.get('quotedMessageId') or ''
+        quoted_message_id = raw_quoted.strip()[:500] if isinstance(raw_quoted, str) else ''
+        provider_ids = [v for v in (message.get('id'), message.get('platformMessageId'))
+                        if isinstance(v, str) and v.strip()]
+        first_image_url = next((a['payload']['url'] for a in attachments if a.get('type') == 'image'), '')
+        try:
+            record_message_product(
+                module.get_db(), sender_store(sender_id), sender_id, provider_ids,
+                direction='incoming', text=text, image_url=first_image_url,
+                created_at=event_time(message.get('sentAt') or data['timestamp']),
+            )
+            module.get_db().commit()
+        except sqlite3.Error:
+            pass
         preview = module.app.extensions.get('sales_runtime_preview') if module.app.testing else None
         if preview is not None:
             return jsonify(preview.receive('zernio', sender_store(sender_id), account_id, sender_id,
                                            'zernio-' + account_id + '-' + native_id, text, attachments, context))
+        incoming_msg_obj = {'mid': 'zernio-' + account_id + '-' + native_id, 'text': text, 'attachments': attachments}
+        if quoted_message_id:
+            incoming_msg_obj['quoted_message_id'] = quoted_message_id
+        if isinstance(message.get('platformMessageId'), str) and message['platformMessageId'].strip():
+            incoming_msg_obj['platform_message_id'] = message['platformMessageId'].strip()[:500]
         body = {'_ad_context': context, 'object': 'page' if platform == 'facebook' else platform,
                 'entry': [{'id': 'zernio-' + account_id, '_store_id': sender_store(sender_id), 'messaging': [{
                     'sender': {'id': sender_id}, 'recipient': {'id': 'zernio-' + account_id},
                     'timestamp': int(datetime.fromisoformat(event_time(message.get('sentAt') or data['timestamp'])).timestamp() * 1000),
-                    'message': {'mid': 'zernio-' + account_id + '-' + native_id, 'text': text, 'attachments': attachments},
+                    'message': incoming_msg_obj,
                     'referral': {'ad_id': context.get('ad_id'), 'ref': context.get('ref')} if context else {},
                 }]}]}
+        if quoted_message_id:
+            body['_quoted_message_id'] = quoted_message_id
+        if isinstance(message.get('platformMessageId'), str) and message['platformMessageId'].strip():
+            body['_platform_message_id'] = message['platformMessageId'].strip()[:500]
+        if isinstance(message.get('id'), str) and message['id'].strip():
+            body['_provider_message_id'] = message['id'].strip()[:500]
         module._process_manychat_webhook_async(body, sender_id, platform, sender_id, background_after_intake=True,
                                               signed_channel=('zernio', account_id))
         return jsonify(ok=True)

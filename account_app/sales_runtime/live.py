@@ -369,7 +369,25 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
     text = '\n'.join(texts)
     if any(sales_playbook.human_requested(part) for part in texts):
         text = next(part for part in texts if sales_playbook.human_requested(part))
+    quoted_message = None
+    if row['channel'] == 'zernio' and hasattr(module, 'zernio'):
+        for message in reversed(rows):
+            raw_meta = delivery_state.metadata(message['raw_payload'])
+            qid = raw_meta.get('_quoted_message_id') or ''
+            if not qid:
+                entries = raw_meta.get('entry') or []
+                if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                    msging = entries[0].get('messaging') or []
+                    if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+                        qid = ((msging[0].get('message') or {}).get('quoted_message_id')) or ''
+            if isinstance(qid, str) and qid.strip():
+                resolved_q = module.zernio.resolve_quoted_message(db, row['store_id'], row['sender_id'], qid)
+                if resolved_q:
+                    quoted_message = resolved_q
+                    break
     payload = dict(text=text, ad=ad, media_kind=kind, media_ref=reference)
+    if quoted_message:
+        payload['quoted_message'] = quoted_message
     if kind == 'image' and image_sizes:
         payload['photo_sizes'] = [image_sizes.get(url, '') for url in reference]
     return payload, audio_pending
@@ -470,7 +488,15 @@ def make_entry(module, db, scope, allow_write):
     def media(current, kind, references, products):
         from .contracts import DecisionUnavailable
         try:
-            return observe(current, kind, references, products)
+            res = observe(current, kind, references, products)
+            if (current.channel == 'zernio' and isinstance(res, dict) and res.get('status') == 'matched'
+                    and isinstance(references, list) and len(references) == 1
+                    and len(res.get('product_ids') or []) == 1
+                    and hasattr(module, 'zernio')):
+                module.zernio.link_incoming_image_product(
+                    db, current.store, current.sender, references[0], res['product_ids'][0],
+                )
+            return res
         except DecisionUnavailable:
             return dict(status='unavailable')
 
@@ -612,16 +638,77 @@ def make_entry(module, db, scope, allow_write):
         product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history)
 
 
+def _outgoing_product_id(payload, db, scope):
+    """Determine the single unambiguous product_id represented by an outgoing message."""
+    for key in ('product_id', 'offered_single_product', 'photo_offer_product'):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    upsell = payload.get('post_booking_upsell')
+    if isinstance(upsell, dict) and isinstance(upsell.get('product_id'), str) and upsell['product_id'].strip():
+        return upsell['product_id'].strip()
+    # Never pin a multi-product comparison/album bubble to a single product.
+    if payload.get('offered_match_ids') or payload.get('pitched_product_ids') or payload.get('shown_alternatives'):
+        return None
+    if payload.get('type') == 'text' and payload.get('text'):
+        try:
+            snap_row = db.execute('SELECT data FROM sales_v2_scopes WHERE scope=?', (scope.key,)).fetchone()
+            if snap_row:
+                st = json.loads(snap_row[0])
+                focus_id = st.get('focus_product_id')
+                if isinstance(focus_id, str) and focus_id.strip():
+                    return focus_id.strip()
+        except Exception:
+            pass
+    return None
+
+
 def delivery_callbacks(module, db, scope, incoming_id, enabled):
+    last_platform_ids = {}
+    last_replied_to = {}
+    sent_quote_once = False
+    auto_reply_to_id = ''
+    if scope.channel == 'zernio' and incoming_id and hasattr(module, 'zernio'):
+        try:
+            in_row = db.execute(
+                'SELECT message_type, image_url, raw_payload FROM messages WHERE id=? AND store_id=? AND sender_id=?',
+                (incoming_id, scope.store, scope.sender),
+            ).fetchone()
+            if in_row:
+                in_meta = delivery_state.metadata(in_row['raw_payload'])
+                in_has_quote = bool(in_meta.get('_quoted_message_id'))
+                if not in_has_quote:
+                    entries = in_meta.get('entry') or []
+                    if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                        msging = entries[0].get('messaging') or []
+                        if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+                            in_has_quote = bool((msging[0].get('message') or {}).get('quoted_message_id'))
+                in_is_photo = (in_row['message_type'] == 'image' or bool(in_row['image_url']))
+                # Quote-reply natively on Messenger/WhatsApp when answering a quoted message or a photo!
+                if in_has_quote or in_is_photo:
+                    auto_reply_to_id = module.zernio.resolve_reply_to_platform_id(db, scope.store, scope.sender, in_row)
+        except Exception:
+            auto_reply_to_id = ''
+
     def send(payload, key):
+        nonlocal sent_quote_once
         if not enabled(scope):
             return dict(paused=True)
         part = {'type': 'text', **payload}
+        target_reply = None
+        if scope.channel == 'zernio' and auto_reply_to_id and not sent_quote_once:
+            target_reply = auto_reply_to_id
         if scope.channel == 'zernio':
-            response = module.zernio.send(module, scope.sender, [part], operation_key=key)
+            response = module.zernio.send(module, scope.sender, [part], operation_key=key, reply_to=target_reply)
         else:
             response = module.chatwoot.send(module, scope.sender, [part])
         if response.get('ok') and response.get('provider_id'):
+            pid_str = str(response['provider_id'])
+            if response.get('platform_message_id'):
+                last_platform_ids[pid_str] = str(response['platform_message_id'])
+            if response.get('replied_to'):
+                sent_quote_once = True
+                last_replied_to[pid_str] = str(response['replied_to'])
             return dict(accepted=True, provider_id=response['provider_id'])
         if response.get('status_code') in {400, 401, 403, 404, 422} or response.get('status') in {
                 'tiktok_reply_limit', 'tiktok_reply_window_closed', 'tiktok_no_customer_message'}:
@@ -637,7 +724,23 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
             meta['_partial_delivery_reply'] = True
         if order_id is not None:
             meta['_order_confirmation_id'] = order_id
+        replied_ext = last_replied_to.pop(str(provider_id), None) if provider_id else None
+        if replied_ext:
+            meta['_quoted_message_id'] = replied_ext
+            meta['_reply_to_local_id'] = incoming_id
         module.save_message(db, scope.sender, 'outgoing', kind, text, image_url, raw_payload=meta, commit=False)
+        if scope.channel == 'zernio' and provider_id and hasattr(module, 'zernio'):
+            ext_ids = [str(provider_id)]
+            plat_id = last_platform_ids.pop(str(provider_id), None)
+            if plat_id and plat_id != str(provider_id):
+                ext_ids.append(plat_id)
+            module.zernio.record_message_product(
+                db, scope.store, scope.sender, ext_ids,
+                product_id=_outgoing_product_id(payload, db, scope),
+                direction='outgoing',
+                text=text or '',
+                image_url=image_url or '',
+            )
         if text:
             module.save_conversation_message(db, scope.sender, 'assistant', text, commit=False)
 

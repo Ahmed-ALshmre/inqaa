@@ -30,7 +30,7 @@
   <script defer src="/static/js/ui.js?v=2"></script>
   <link rel="stylesheet" href="/static/css/mobile-shell.css?v=3">
   <link rel="stylesheet" href="/static/css/responsive-workspace.css?v=5">
-  <link rel="stylesheet" href="/static/css/conversation-workspace.css?v=5">
+  <link rel="stylesheet" href="/static/css/conversation-workspace.css?v=6">
 </head>
 <body class="messenger-page">
 
@@ -282,6 +282,16 @@
           <div class="voice-action-row"><button id="voiceDiscardBtn" type="button" class="voice-discard-button" onclick="discardRecordedVoice()" aria-label="حذف التسجيل" title="حذف التسجيل"><i class="bi bi-trash3"></i></button><button id="voiceRestartBtn" type="button" class="voice-restart-button" onclick="restartVoiceRecording()" hidden aria-label="إعادة التسجيل" title="إعادة التسجيل"><i class="bi bi-arrow-counterclockwise"></i></button><button id="voiceStopBtn" type="button" class="voice-stop-button" onclick="stopVoiceRecording()" hidden><i class="bi bi-stop-fill"></i> إيقاف ومراجعة</button><button id="voiceSendBtn" type="button" class="voice-send-button" onclick="sendRecordedVoice()" hidden><i class="bi bi-send-fill"></i><span>إرسال الصوت</span></button></div>
         </section>
         <section id="imagePreview" class="composer-attachments" hidden aria-label="الصور المحددة للإرسال"><div class="attachment-heading"><span id="imageUploadStatus" role="status" aria-live="polite"></span><button id="clearComposerImagesBtn" type="button" onclick="clearImage()" aria-label="إزالة جميع الصور">إزالة الكل</button></div><div id="composerImageList" class="composer-image-list"></div></section>
+        <div id="replyPreviewBar" class="reply-preview-bar" hidden aria-label="معاينة الرد على رسالة">
+          <div class="reply-preview-body">
+            <img id="replyPreviewThumb" class="reply-preview-thumb" alt="" hidden>
+            <div class="reply-preview-copy">
+              <strong id="replyPreviewSender">رد على رسالة</strong>
+              <span id="replyPreviewText"></span>
+            </div>
+          </div>
+          <button type="button" class="reply-preview-close" onclick="cancelReplyToMessage()" aria-label="إلغاء الرد" title="إلغاء الرد"><i class="bi bi-x-lg"></i></button>
+        </div>
         <div class="reply-shortcuts" aria-label="اختصارات الرد">
           {% if can('orders') %}<button type="button" onclick="openOrderModal()"><i class="bi bi-bag-check"></i> تثبيت طلب</button>{% endif %}
           <button type="button" onclick="toggleControl()"><i class="bi bi-person"></i> بيانات الزبون</button>
@@ -631,7 +641,7 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/mobile_app.js?v=5"></script>
 {% include "_mobile_nav.html" %}
-<script src="/static/js/dashboard.js?v=52"></script>
+<script src="/static/js/dashboard.js?v=53"></script>
 <script src="/static/js/image_composer.js?v=1"></script>
 <script src="/static/js/voice_composer.js?v=1"></script>
 <script src="/static/js/conversation_tools.js?v=6"></script>

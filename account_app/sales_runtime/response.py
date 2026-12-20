@@ -2056,6 +2056,12 @@ class Responses:
                 # Never mix the out-of-stock focus product's sizes/colors/price under the attached alternative's photo!
                 context['product_facts'] = {'stock': 'غير متوفر'}
                 context['facts'] = [f for f in context['facts'] if f.get('product_id') == '@store' or f.get('field') == 'stock']
+        ev_quoted = self.store.evidence(scope, turn_id)['payload'].get('quoted_message')
+        if isinstance(ev_quoted, dict) and (ev_quoted.get('text') or ev_quoted.get('image_url') or ev_quoted.get('product_id')):
+            q_wctx = {k: ev_quoted.get(k) for k in ('direction', 'text', 'image_url', 'product_id') if ev_quoted.get(k)}
+            if q_wctx.get('product_id') and q_wctx['product_id'] in catalog.products:
+                q_wctx['product_name'] = customer_copy.fact(catalog.products[q_wctx['product_id']].get('product_name') or '')
+            context['quoted_message'] = q_wctx
         if wants_real_photo:
             context['real_photo_requested'] = True
         if market['opportunity'] and question != 'catalog.show_option':

@@ -107,7 +107,8 @@ class Entrypoint:
 
     def _receive(self, *, store_id, channel, account_id, sender_id, message_id,
                 text='', ad=None, media_kind='text', actor='customer', ai_enabled=True, media_ref=None,
-                staff_sold_out_product=None, staff_verified_product=None, photo_sizes=None):
+                staff_sold_out_product=None, staff_verified_product=None, photo_sizes=None,
+                quoted_message=None):
         if channel not in {'chatwoot', 'zernio'}:
             raise ValueError('unsupported_channel')
         if media_kind not in {'text', 'image', 'sticker', 'video', 'audio', 'file'}:
@@ -121,6 +122,12 @@ class Entrypoint:
             payload['staff_sold_out_product'] = staff_sold_out_product
         if staff_verified_product:
             payload['staff_verified_product'] = staff_verified_product
+        if isinstance(quoted_message, dict) and (quoted_message.get('product_id') or quoted_message.get('text')):
+            payload['quoted_message'] = {
+                k: quoted_message.get(k)
+                for k in ('id', 'product_id', 'direction', 'text', 'image_url')
+                if quoted_message.get(k)
+            }
         event = self.store.append(scope, message_id, kind='message', actor=actor, payload=payload)
         if event['duplicate']:
             latest = self.store.db.execute("SELECT MAX(id) FROM sales_v2_events WHERE scope=? AND kind<>'receipt'",

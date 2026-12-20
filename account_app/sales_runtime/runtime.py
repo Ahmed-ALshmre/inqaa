@@ -347,6 +347,23 @@ class Runtime:
             product_id = payload['staff_verified_product']
             catalog.get(product_id)
             return dict(status='known', source='staff', product_id=product_id)
+        # Explicit Reply/Quote (Zernio message.metadata.quotedMessageId):
+        # directly identifies the intended product unless a new matched image arrived in the same turn.
+        obs_now = payload.get('observation')
+        quoted = payload.get('quoted_message')
+        if isinstance(quoted, dict) and not (isinstance(obs_now, dict) and obs_now.get('status') == 'matched'):
+            q_pid = quoted.get('product_id')
+            if not q_pid and isinstance(quoted.get('text'), str) and quoted['text'].strip():
+                code_hits = list(dict.fromkeys(
+                    code.upper() for code in re.findall(r'\b(P\d{3,4})\b', quoted['text'], re.I)
+                    if code.upper() in catalog.products
+                ))
+                if len(code_hits) == 1:
+                    q_pid = code_hits[0]
+            if q_pid and q_pid in catalog.products:
+                if catalog.products[q_pid].get('status', 'active') != 'active':
+                    return dict(status='unavailable', source='quoted_message', product_id=q_pid)
+                return dict(status='known', source='quoted_message', product_id=q_pid)
         pending_id, pending = self.pending_photo(state)
         if pending and len(pending.get('product_ids', [])) >= 2 and contact_only(text) and not purchase_selected(text):
             # A school, street colour or district number in the shipping address isn't an album pick.
@@ -1054,6 +1071,12 @@ class Runtime:
                            products=text_products, readiness=initial_readiness,
                            contact_received=captured.get('fields', []),
                            available_fact_fields={p['product_id']:[f for f in PRODUCT_FACT_FIELDS if resolve_fact(catalog,p['product_id'],f,policy)] for p in active_products})
+            quoted_ev = evidence['payload'].get('quoted_message')
+            if isinstance(quoted_ev, dict) and (quoted_ev.get('text') or quoted_ev.get('image_url') or quoted_ev.get('product_id')):
+                q_ctx = {k: quoted_ev.get(k) for k in ('direction', 'text', 'image_url', 'product_id') if quoted_ev.get(k)}
+                if q_ctx.get('product_id') and q_ctx['product_id'] in catalog.products:
+                    q_ctx['product_name'] = catalog.products[q_ctx['product_id']].get('product_name') or ''
+                context['quoted_message'] = q_ctx
             recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 14",
                                          (scope.key,)).fetchall()
             context['recent_messages']=(snap['data'].get('prior_conversation', []) +

@@ -816,9 +816,77 @@ function retryMedia(button) {
   else media.load();
 }
 
+let pendingReplyToMessage = null;
+const renderedMessagesById = new Map();
+
+function quoteSenderLabel(q) {
+  if (!q) return 'رسالة';
+  if (q.direction === 'incoming' || q.sender_type === 'customer') return 'رد على الزبون';
+  if (q.sender_type === 'staff') return 'رد على الموظف';
+  if (q.sender_type === 'ai') return 'رد على الذكاء الاصطناعي';
+  return 'رد على رسالة';
+}
+
+function quoteMarkup(q) {
+  if (!q) return '';
+  const thumbUrl = safeMediaUrl(q.image_url);
+  const thumb = thumbUrl ? `<img class="msg-quote-thumb" src="${esc(thumbUrl)}" alt="صورة مقتبسة" loading="lazy" referrerpolicy="no-referrer">` : '';
+  const snippet = q.text ? q.text : (thumbUrl ? '📷 صورة' : (q.message_type === 'audio' ? '🎤 تسجيل صوتي' : (q.message_type === 'video' ? '🎬 فيديو' : 'رسالة سابقة')));
+  const targetAttr = q.id ? `onclick="jumpToMessage(${Number(q.id)})" title="الانتقال إلى الرسالة الأصلية"` : 'title="الرسالة الأصلية خارج السجل المحمّل"';
+  return `<button type="button" class="msg-quote" ${targetAttr}>${thumb}<span class="msg-quote-body"><span class="msg-quote-label"><i class="bi bi-reply-fill" aria-hidden="true"></i> ${esc(quoteSenderLabel(q))}</span><span class="msg-quote-text">${esc(snippet)}</span></span></button>`;
+}
+
+function jumpToMessage(messageId) {
+  const area = document.getElementById('messagesArea');
+  const target = area?.querySelector(`[data-message-id="${Number(messageId)}"]`);
+  if (!target) {
+    showToast('الرسالة الأصلية غير ظاهرة في الجزء المحمّل حالياً', 'info');
+    return;
+  }
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.remove('msg-quote-flash');
+  void target.offsetWidth;
+  target.classList.add('msg-quote-flash');
+  setTimeout(() => target.classList.remove('msg-quote-flash'), 1500);
+}
+
+function startReplyToMessage(messageId) {
+  const msg = renderedMessagesById.get(Number(messageId));
+  if (!msg) return;
+  pendingReplyToMessage = {
+    id: msg.id,
+    sender_id: currentSenderId,
+    direction: msg.direction,
+    sender_type: msg.sender_type,
+    text: msg.text || '',
+    image_url: msg.image_url || (Array.isArray(msg.media) ? (msg.media.find(it => it.type === 'image')?.url || '') : ''),
+    message_type: msg.message_type,
+  };
+  const bar = document.getElementById('replyPreviewBar');
+  const label = document.getElementById('replyPreviewSender');
+  const textEl = document.getElementById('replyPreviewText');
+  const thumb = document.getElementById('replyPreviewThumb');
+  if (bar) bar.hidden = false;
+  if (label) label.textContent = quoteSenderLabel(pendingReplyToMessage);
+  if (textEl) textEl.textContent = pendingReplyToMessage.text || (pendingReplyToMessage.image_url ? '📷 صورة' : 'رسالة');
+  if (thumb) {
+    const u = safeMediaUrl(pendingReplyToMessage.image_url);
+    if (u) { thumb.src = u; thumb.hidden = false; }
+    else { thumb.hidden = true; thumb.removeAttribute('src'); }
+  }
+  document.getElementById('messageInput')?.focus();
+}
+
+function cancelReplyToMessage() {
+  pendingReplyToMessage = null;
+  const bar = document.getElementById('replyPreviewBar');
+  if (bar) bar.hidden = true;
+}
+
 function messageMarkup(m) {
+  renderedMessagesById.set(Number(m.id), m);
   const media = Array.isArray(m.media) ? m.media : (messageImageUrl(m) ? [{type:'image',url:messageImageUrl(m)}] : []);
-  let content = '';
+  let content = m.quoted_message ? quoteMarkup(m.quoted_message) : '';
   for (const item of media) {
     const url = safeMediaUrl(item.url);
     if (!url) continue;
@@ -843,7 +911,9 @@ function messageMarkup(m) {
   const consultation = m.direction === 'incoming'
     ? {running:'Sol يراجع', returned:'استشارة Sol', failed:'تعذّرت استشارة Sol'}[m.consultation] : '';
   const badge = consultation ? `<span class="msg-consultation"><i class="bi bi-stars" aria-hidden="true"></i> ${consultation}</span>` : '';
-  return content + `<span class="msg-time">${sender ? `<span class="msg-sender" aria-label="مصدر الرد">${esc(sender)}</span> · ` : ''}${esc(fmtDatetime(m.created_at))}${badge}</span>`;
+  const replyBtn = (m.id && (!window.STAFF_PERMISSIONS || window.STAFF_PERMISSIONS.reply !== false))
+    ? `<button type="button" class="msg-reply-btn" onclick="startReplyToMessage(${Number(m.id)})" title="رد على هذه الرسالة" aria-label="رد على هذه الرسالة"><i class="bi bi-reply" aria-hidden="true"></i></button>` : '';
+  return content + `<span class="msg-time">${sender ? `<span class="msg-sender" aria-label="مصدر الرد">${esc(sender)}</span> · ` : ''}${esc(fmtDatetime(m.created_at))}${badge}${replyBtn}</span>`;
 }
 
 const resolvingMedia = new Set();
@@ -866,7 +936,7 @@ async function resolveMessageMedia(message, sender, node) {
 function renderMessages(messages, scroll = true, sender = currentSenderId) {
   const area = document.getElementById('messagesArea');
   const changedSender = renderedMessageSender !== sender;
-  if (changedSender) { area.replaceChildren(); renderedMessageSender = sender; }
+  if (changedSender) { area.replaceChildren(); renderedMessageSender = sender; renderedMessagesById.clear(); cancelReplyToMessage(); }
   const atBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 100;
   const oldHeight = area.scrollHeight, oldTop = area.scrollTop;
   const existing = new Map([...area.querySelectorAll('[data-message-id]')].map(el => [Number(el.dataset.messageId),el]));
@@ -1298,14 +1368,17 @@ async function sendMessage(text = null, imgUrl = null) {
     if (currentSenderId !== sendingTo || (imgUrl === null && generation !== imageUploadGeneration)) return false;
     const images = imgUrl !== null ? [imgUrl] : composerImages.map(item => item.url);
     if (!txt && !images.length) { showToast('اكتب رسالة أو اختر صورة', 'warning'); return false; }
+    const replyToId = (pendingReplyToMessage && pendingReplyToMessage.sender_id === sendingTo) ? pendingReplyToMessage.id : null;
     if (imgUrl === null) {
-      const signature = JSON.stringify([sendingTo,txt,images]);
+      const signature = JSON.stringify([sendingTo,txt,images,replyToId]);
       if (composerSendIdentity?.signature !== signature) composerSendIdentity = {signature,id:globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2)};
     }
+    const payloadBody = imgUrl !== null ? {text:txt,image_url:imgUrl} : {text:txt,image_urls:images,client_send_id:composerSendIdentity.id};
+    if (replyToId) payloadBody.reply_to_message_id = replyToId;
     const res  = await apiFetch(`/api/conversations/${encodeURIComponent(sendingTo)}/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(imgUrl !== null ? {text:txt,image_url:imgUrl} : {text:txt,image_urls:images,client_send_id:composerSendIdentity.id}),
+      body: JSON.stringify(payloadBody),
     });
     const data = await res.json();
     if (res.ok && data.ok) {
@@ -1321,6 +1394,7 @@ async function sendMessage(text = null, imgUrl = null) {
           rememberComposerDraft();
         }
         clearImage();
+        cancelReplyToMessage();
         composerSendIdentity = null;
       }
       if (data.warning) showToast(data.warning, 'warning');

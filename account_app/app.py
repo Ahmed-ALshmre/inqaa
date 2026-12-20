@@ -4862,11 +4862,14 @@ def _build_manychat_content(content_type: str, messages: list, message_tag: str 
 
 def _post_manychat_send(subscriber_id: str, messages: list, platform: str = "facebook",
                         label: str = "send", message_tag: str = "", page_id: str = "",
-                        store_id: str = "") -> dict:
+                        store_id: str = "", reply_to: str = "") -> dict:
     identity = ai_jobs.active_job.get()
-    arguments = dict(platform=platform, label=label, message_tag=message_tag, page_id=page_id, store_id=store_id)
+    arguments = dict(platform=platform, label=label, message_tag=message_tag, page_id=page_id, store_id=store_id, reply_to=reply_to)
     if identity and has_app_context():
-        result = ai_jobs.deliver(get_db(), identity, [subscriber_id, messages, platform, store_id or current_store_id()],
+        deliver_key = [subscriber_id, messages, platform, store_id or current_store_id()]
+        if reply_to:
+            deliver_key.append(reply_to)
+        result = ai_jobs.deliver(get_db(), identity, deliver_key,
                                 lambda: _post_manychat_send_once(subscriber_id, messages, **arguments))
     else:
         result = _post_manychat_send_once(subscriber_id, messages, **arguments)
@@ -4876,9 +4879,9 @@ def _post_manychat_send(subscriber_id: str, messages: list, platform: str = "fac
 
 def _post_manychat_send_once(subscriber_id: str, messages: list, platform: str = "facebook",
                             label: str = "send", message_tag: str = "", page_id: str = "",
-                            store_id: str = "") -> dict:
+                            store_id: str = "", reply_to: str = "") -> dict:
     if zernio.enabled_for_store(zernio.sender_store(subscriber_id) or store_id or current_store_id()):
-        return zernio.send(sys.modules[__name__], subscriber_id, messages)
+        return zernio.send(sys.modules[__name__], subscriber_id, messages, reply_to=reply_to or None)
     if chatwoot.enabled():
         return chatwoot.send(sys.modules[__name__], subscriber_id, messages)
     subscriber_id = str(subscriber_id or "").strip()
@@ -5001,7 +5004,7 @@ def _post_manychat_send_once(subscriber_id: str, messages: list, platform: str =
 
 
 def send_text_via_manychat_detailed(subscriber_id: str, reply_text: str, platform: str = "facebook",
-                                    message_tag: str = "", page_id: str = "") -> dict:
+                                    message_tag: str = "", page_id: str = "", reply_to: str = "") -> dict:
     return _post_manychat_send(
         subscriber_id,
         [{"type": "text", "text": reply_text}],
@@ -5009,6 +5012,7 @@ def send_text_via_manychat_detailed(subscriber_id: str, reply_text: str, platfor
         label="text",
         message_tag=message_tag,
         page_id=page_id,
+        reply_to=reply_to,
     )
 
 
@@ -5020,12 +5024,14 @@ def send_reply_via_manychat(subscriber_id: str, reply_text: str, platform: str =
 
 
 def send_image_via_manychat_detailed(subscriber_id: str, image_url: str, caption: str = "",
-                                     platform: str = "facebook", message_tag: str = "", page_id: str = "") -> dict:
+                                     platform: str = "facebook", message_tag: str = "", page_id: str = "",
+                                     reply_to: str = "") -> dict:
     messages = [{"type": "image", "url": image_url}]
     if caption:
         messages.append({"type": "text", "text": caption})
     return _post_manychat_send(
         subscriber_id, messages, platform=platform, label="image", message_tag=message_tag, page_id=page_id,
+        reply_to=reply_to,
     )
 
 
@@ -16151,15 +16157,41 @@ def api_conversation_messages(sender_id):
     rows = rows[:100]
     if not after: rows = list(reversed(rows))
     messages = []
+    # Index loaded messages by local ID and external Zernio/platform IDs so quote bubbles resolve quickly.
+    local_msg_map = {}
+    ext_to_local = {}
+    parsed_metas = []
     for row in rows:
+        try:
+            meta = json.loads(row['raw_payload'] or '{}')
+        except (ValueError, TypeError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        parsed_metas.append(meta)
+        local_msg_map[row['id']] = (row, meta)
+        for ext_key in ('provider_id', '_platform_message_id', '_provider_message_id'):
+            ev = meta.get(ext_key)
+            if isinstance(ev, str) and ev.strip():
+                ext_to_local[ev.strip()] = row['id']
+        entries = meta.get('entry') or []
+        if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+            msging = entries[0].get('messaging') or []
+            if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+                m_obj = msging[0].get('message') or {}
+                if isinstance(m_obj, dict):
+                    pmid = m_obj.get('platform_message_id')
+                    if isinstance(pmid, str) and pmid.strip():
+                        ext_to_local[pmid.strip()] = row['id']
+                    mid = str(m_obj.get('mid') or '')
+                    if mid.startswith('zernio-'):
+                        parts = mid.split('-', 2)
+                        if len(parts) == 3 and parts[2].strip():
+                            ext_to_local[parts[2].strip()] = row['id']
+
+    for row, meta in zip(rows, parsed_metas):
         item = {key: row[key] for key in ("id","direction","message_type","text","image_url","ad_id","created_at")}
         if row['direction'] == 'outgoing':
-            try:
-                meta = json.loads(row['raw_payload'] or '{}')
-            except (ValueError, TypeError):
-                meta = {}
-            if not isinstance(meta, dict):
-                meta = {}
             source = meta.get('sender_type')
             if source not in {'staff', 'ai'}:
                 source = ('staff' if meta.get('manual_reply') or meta.get('manual_order')
@@ -16177,6 +16209,82 @@ def api_conversation_messages(sender_id):
         item["image_url"] = next((m["url"] for m in item["media"] if m["type"] == "image"), None)
         if item["media"] and len({m["type"] for m in item["media"]}) == 1:
             item["message_type"] = item["media"][0]["type"]
+
+        # Resolve visible quoted/replied-to preview for BOTH incoming (customer reply) and outgoing (bot/staff reply).
+        quoted_ext = meta.get('_quoted_message_id') or ''
+        if not quoted_ext:
+            entries = meta.get('entry') or []
+            if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                msging = entries[0].get('messaging') or []
+                if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+                    quoted_ext = ((msging[0].get('message') or {}).get('quoted_message_id')) or ''
+        quoted_local_id = meta.get('_reply_to_local_id')
+        if type(quoted_local_id) is not int:
+            quoted_local_id = ext_to_local.get(quoted_ext) if isinstance(quoted_ext, str) and quoted_ext else None
+        q_preview = None
+        if quoted_local_id and quoted_local_id in local_msg_map:
+            q_row, q_meta = local_msg_map[quoted_local_id]
+            q_media = _dashboard_message_media(q_row)
+            q_img = next((m["url"] for m in q_media if m["type"] == "image"), None) or q_row['image_url']
+            q_text = (q_row['text'] or '').strip()
+            if q_img and q_text == q_img:
+                q_text = ''
+            q_preview = {
+                'id': q_row['id'],
+                'external_id': quoted_ext or None,
+                'direction': q_row['direction'],
+                'sender_type': q_meta.get('sender_type') if q_row['direction'] == 'outgoing' else 'customer',
+                'text': q_text[:180],
+                'image_url': q_img or None,
+                'message_type': q_row['message_type'],
+            }
+        elif quoted_local_id:
+            q_db_row = db.execute(
+                "SELECT id, direction, message_type, text, image_url, raw_payload, media_json FROM messages WHERE id=? AND sender_id=? AND store_id=?",
+                (quoted_local_id, sender_id, current_store_id()),
+            ).fetchone()
+            if q_db_row:
+                try:
+                    q_meta = json.loads(q_db_row['raw_payload'] or '{}')
+                except (ValueError, TypeError):
+                    q_meta = {}
+                q_media = _dashboard_message_media(q_db_row)
+                q_img = next((m["url"] for m in q_media if m["type"] == "image"), None) or q_db_row['image_url']
+                q_text = (q_db_row['text'] or '').strip()
+                if q_img and q_text == q_img:
+                    q_text = ''
+                q_preview = {
+                    'id': q_db_row['id'],
+                    'external_id': quoted_ext or None,
+                    'direction': q_db_row['direction'],
+                    'sender_type': (q_meta.get('sender_type') if isinstance(q_meta, dict) else None) if q_db_row['direction'] == 'outgoing' else 'customer',
+                    'text': q_text[:180],
+                    'image_url': q_img or None,
+                    'message_type': q_db_row['message_type'],
+                }
+        elif isinstance(quoted_ext, str) and quoted_ext.strip():
+            q_idx = zernio.resolve_quoted_message(db, current_store_id(), sender_id, quoted_ext)
+            if q_idx:
+                q_preview = {
+                    'id': None,
+                    'external_id': q_idx['id'],
+                    'direction': q_idx['direction'],
+                    'sender_type': 'customer' if q_idx['direction'] == 'incoming' else 'ai',
+                    'text': (q_idx.get('text') or '')[:180],
+                    'image_url': q_idx.get('image_url') or None,
+                    'product_id': q_idx.get('product_id') or None,
+                }
+            else:
+                q_preview = {
+                    'id': None,
+                    'external_id': quoted_ext.strip()[:500],
+                    'direction': None,
+                    'sender_type': None,
+                    'text': '',
+                    'image_url': None,
+                }
+        if q_preview:
+            item['quoted_message'] = q_preview
         messages.append(item)
     markers = {}
     route = sales_runtime_live.route(db, sender_id)
@@ -16480,21 +16588,53 @@ def api_send_message(sender_id):
     image_result = None
     manual_tag = MANYCHAT_DEFAULT_MESSAGE_TAG
     incoming_id = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND direction='incoming'", (sender_id,)).fetchone()[0]
+    reply_to_local_id = None
+    reply_to_platform_id = ''
+    raw_reply_local = data.get('reply_to_message_id')
+    if raw_reply_local not in (None, '', 0):
+        try:
+            candidate_id = int(raw_reply_local)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid reply_to_message_id"}), 400
+        target_row = db.execute(
+            "SELECT id, raw_payload FROM messages WHERE id=? AND sender_id=? AND store_id=?",
+            (candidate_id, sender_id, owner_store),
+        ).fetchone()
+        if not target_row:
+            return jsonify({"error": "الرسالة المراد الرد عليها غير موجودة في هذه المحادثة"}), 404
+        reply_to_local_id = target_row['id']
+        if zernio.enabled_for_store(owner_store):
+            reply_to_platform_id = zernio.resolve_reply_to_platform_id(db, owner_store, sender_id, target_row)
     image_identity = selected_images if len(selected_images) > 1 else (selected_images[0] if selected_images else '')
-    delivery_id = 'manual:' + hashlib.sha256(ai_efficiency.dumps([owner_store, sender_id, client_send_id or incoming_id, text, image_identity]).encode()).hexdigest()
+    delivery_id = 'manual:' + hashlib.sha256(ai_efficiency.dumps([owner_store, sender_id, client_send_id or incoming_id, text, image_identity, reply_to_local_id or 0]).encode()).hexdigest()
+    used_reply_to = False
     if text:
         delivered_parts = []
-        for part in approved_reply_parts({}, text):
+        for idx_p, part in enumerate(approved_reply_parts({}, text)):
+            part_reply_to = reply_to_platform_id if (reply_to_platform_id and not used_reply_to) else ''
             text_result = ai_jobs.deliver(db, delivery_id, ['text', part],
-                lambda part=part: send_text_via_manychat_detailed(sender_id, part, platform,
-                    message_tag=manual_tag, page_id=page_id))
+                lambda part=part, part_reply_to=part_reply_to: send_text_via_manychat_detailed(sender_id, part, platform,
+                    message_tag=manual_tag, page_id=page_id, reply_to=part_reply_to))
             if not text_result.get('ok'):
                 break
             delivered_parts.append(part)
+            out_meta = dict(reply_meta, delivery_id=delivery_id, _reply_to_message_id=incoming_id)
+            if idx_p == 0 and reply_to_local_id:
+                out_meta['_reply_to_local_id'] = reply_to_local_id
+            if text_result.get('replied_to'):
+                out_meta['_quoted_message_id'] = text_result['replied_to']
+                used_reply_to = True
+            if text_result.get('provider_id'):
+                out_meta['provider_id'] = str(text_result['provider_id'])
             if not db.execute("SELECT 1 FROM messages WHERE sender_id=? AND direction='outgoing' AND text=? AND raw_payload LIKE ?",
                               (sender_id, part, '%' + delivery_id + '%')).fetchone():
-                save_message(db, sender_id, 'outgoing', 'text', part, None, None, None,
-                             dict(reply_meta, delivery_id=delivery_id, _reply_to_message_id=incoming_id))
+                save_message(db, sender_id, 'outgoing', 'text', part, None, None, None, out_meta)
+                if zernio.enabled_for_store(owner_store) and text_result.get('provider_id'):
+                    ext_ids = [str(text_result['provider_id'])]
+                    if text_result.get('platform_message_id'):
+                        ext_ids.append(str(text_result['platform_message_id']))
+                    zernio.record_message_product(db, owner_store, sender_id, ext_ids, direction='outgoing', text=part)
+                    db.commit()
         text_result = dict(text_result or {}, parts_sent=len(delivered_parts))
     image_urls = list(dict.fromkeys(selected_images + reply_meta.get('image_urls', [])))
     sent_image_urls = []
@@ -16502,15 +16642,29 @@ def api_send_message(sender_id):
         public_img = build_public_image_url(image_to_send)
         print(f"[Dashboard] Sending image: {public_img}", flush=True)
         if not text or (text_result and text_result.get('ok')):
+            img_reply_to = reply_to_platform_id if (reply_to_platform_id and not used_reply_to) else ''
             image_result = ai_jobs.deliver(db, delivery_id, ['image', public_img],
-                lambda: send_image_via_manychat_detailed(sender_id, public_img, platform=platform,
-                    message_tag=manual_tag, page_id=page_id))
+                lambda img_reply_to=img_reply_to: send_image_via_manychat_detailed(sender_id, public_img, platform=platform,
+                    message_tag=manual_tag, page_id=page_id, reply_to=img_reply_to))
             if image_result.get('ok'):
                 sent_image_urls.append(image_to_send)
             if image_result.get('ok') and not db.execute("SELECT 1 FROM messages WHERE sender_id=? AND image_url=? AND raw_payload LIKE ?",
                     (sender_id, public_img, '%' + delivery_id + '%')).fetchone():
-                save_message(db, sender_id, 'outgoing', 'image', None, public_img, None, None,
-                             dict(reply_meta, delivery_id=delivery_id, _reply_to_message_id=incoming_id))
+                img_meta = dict(reply_meta, delivery_id=delivery_id, _reply_to_message_id=incoming_id)
+                if not text and not sent_image_urls[:-1] and reply_to_local_id:
+                    img_meta['_reply_to_local_id'] = reply_to_local_id
+                if image_result.get('replied_to'):
+                    img_meta['_quoted_message_id'] = image_result['replied_to']
+                    used_reply_to = True
+                if image_result.get('provider_id'):
+                    img_meta['provider_id'] = str(image_result['provider_id'])
+                save_message(db, sender_id, 'outgoing', 'image', None, public_img, None, None, img_meta)
+                if zernio.enabled_for_store(owner_store) and image_result.get('provider_id'):
+                    ext_ids = [str(image_result['provider_id'])]
+                    if image_result.get('platform_message_id'):
+                        ext_ids.append(str(image_result['platform_message_id']))
+                    zernio.record_message_product(db, owner_store, sender_id, ext_ids, direction='outgoing', image_url=public_img)
+                    db.commit()
             if not image_result.get('ok'):
                 break
 

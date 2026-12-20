@@ -24,7 +24,29 @@
 .messenger-page .conversation-focus-bar .conversation-ai-ribbon.is-paused{opacity:1;color:#806337!important;box-shadow:0 3px 12px #866b3910}
 @media(max-width:600px){.messenger-page .conversation-focus-bar{grid-template-columns:minmax(0,1fr)}.messenger-page .conversation-focus-bar .conversation-ai-ribbon{min-height:48px;padding:5px 10px;gap:8px}.messenger-page .conversation-focus-bar .ribbon-emoji-stage{width:30px;height:30px;flex-basis:30px;border-radius:10px}.messenger-page .conversation-ai-ribbon #conversationAiText{font-size:12px}.messenger-page .ribbon-hint{font-size:9px}.messenger-page .conversation-focus-bar .chat-product-card{max-width:85%;min-height:34px}.messenger-page .conversation-focus-bar .chat-product-card strong{max-width:170px}}
 @media(prefers-reduced-motion:reduce){.conversation-ai-ribbon .ribbon-emoji-stage,.conversation-ai-ribbon .ribbon-sparkles i{animation:none!important}.conversation-ai-ribbon .ribbon-sparkles{display:none}.messenger-page .conversation-focus-bar .conversation-ai-ribbon{transition:none;transform:none}}
-.msg-sender{font-size:10px;opacity:.85}.msg-time{gap:4px}
+.msg-sender{font-size:10px;opacity:.85}.msg-time{gap:4px;display:inline-flex;align-items:center;flex-wrap:wrap}
+.msg-quote{display:flex;align-items:center;gap:8px;max-width:100%;margin-bottom:4px;padding:6px 9px;border-radius:10px;border:1px solid #d9e4e2;border-inline-start:3px solid #0f766e;background:#f4f8f7;color:#274440;text-align:start;cursor:pointer;font:inherit;font-size:12px;line-height:1.45;transition:background .15s ease,border-color .15s ease}
+.msg-quote:hover{background:#e7f2f0;border-color:#bfd6d2}
+.msg-wrapper.outgoing .msg-quote{border-inline-start-color:#d9a441;background:#f6faf9;border-color:#cde0dd}
+.msg-quote-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px;flex:0 0 34px;border:1px solid #d5e0de}
+.msg-quote-body{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px}
+.msg-quote-label{font-size:10px;font-weight:700;color:#0f766e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg-wrapper.outgoing .msg-quote-label{color:#946200}
+.msg-quote-text{font-size:11px;color:#4a5e5b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.msg-quote-flash{animation:msgQuoteFlash 1.4s ease}
+@keyframes msgQuoteFlash{0%,100%{box-shadow:none}20%,60%{box-shadow:0 0 0 3px rgba(15,118,110,.35);border-radius:14px}}
+.msg-reply-btn{border:none;background:transparent;color:#6c7d7b;padding:0 4px;margin-inline-start:4px;border-radius:6px;cursor:pointer;font-size:12px;line-height:1.2;opacity:.7;transition:opacity .15s,background .15s,color .15s}
+.msg-wrapper:hover .msg-reply-btn,.msg-reply-btn:focus-visible{opacity:1;color:#0f766e;background:#eaf3f2}
+.reply-preview-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px;padding:7px 10px;border-radius:12px;border:1px solid #cde0dd;border-inline-start:4px solid #0f766e;background:#f3f9f8}
+.reply-preview-bar[hidden]{display:none!important}
+.reply-preview-body{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.reply-preview-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px;flex:0 0 34px}
+.reply-preview-copy{display:flex;flex-direction:column;min-width:0;flex:1;font-size:12px;line-height:1.4}
+.reply-preview-copy strong{font-size:11px;color:#0f766e}
+.reply-preview-copy span{color:#4a5e5b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reply-preview-close{border:none;background:#e4eeec;color:#39524e;width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 26px}
+.reply-preview-close:hover{background:#d4e4e1}
+@media(max-width:600px){.msg-quote-text{max-width:170px}.msg-reply-btn{opacity:.9}}
 .msg-consultation{display:inline-flex;align-items:center;gap:3px;margin-inline-start:6px;padding:1px 5px;border-radius:5px;background:var(--surface-2,#eae6f7);color:var(--text,#463578);font-weight:600}
 .messenger-page .inbox-primary-filters{flex-wrap:wrap}
 @media(max-width:600px){.messenger-page .conversation-focus-bar{margin:6px 10px 8px}.messenger-page .conversation-focus-bar .chat-product-card>.bi-chevron-left{display:none}}
