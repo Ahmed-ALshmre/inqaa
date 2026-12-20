@@ -96,6 +96,7 @@ class Responses:
             return []
         audience = catalog_profile.query_audience(text) or catalog_profile.query_audience(joined)
         asked_cats = catalog_profile.query_types(text or '')
+        excluded_cats = set(catalog_profile.excluded_types(text or ''))
         asked_colors = product_variants.requested(text or '')['colors']
         age_months = round(float(age_years) * 12)
         age_label = f'{int(age_years) if float(age_years).is_integer() else age_years} سنوات'
@@ -108,9 +109,11 @@ class Responses:
                 continue
             if prod.get('selection_mode') != 'age':
                 continue
+            pf = catalog_profile.effective_family(prod)
+            nf = catalog_profile.query_type(prod.get('product_name', ''))
+            if excluded_cats and (pf in excluded_cats or nf in excluded_cats):
+                continue
             if asked_cats:
-                pf = catalog_profile.effective_family(prod)
-                nf = catalog_profile.query_type(prod.get('product_name', ''))
                 # Iraqi shoppers treat سوت and تراك interchangeably, otherwise strictly honor the asked garment category!
                 allowed_fams = set(asked_cats)
                 if allowed_fams & {'sets', 'tracksuits'}:
@@ -1908,14 +1911,32 @@ class Responses:
             price_pending = False
             if question == 'quote.province':
                 question = 'purchase_intent'
-        if product and ('price' in requested or (focus_outside_cart and re.search(r'بـ?\s*\d{1,3}|سعر|بيش|شكد|كم\s+قطع', clean))) and (not quote_turn or focus_outside_cart) and not booked_order_amounts:
+        wants_qty_total = bool(
+            quantity and quantity >= 2
+            and ('price' in requested or 'delivery_fee' in requested or hybrid_playbook.is_total_with_delivery_question(current))
+        )
+        if (product and ('price' in requested or wants_qty_total
+                         or (focus_outside_cart and re.search(r'بـ?\s*\d{1,3}|سعر|بيش|شكد|كم\s+قطع', clean)))
+                and (not quote_turn or different_quantity or focus_outside_cart) and not booked_order_amounts):
             if focus_outside_cart:
                 amounts = {k: v for k, v in amounts.items() if k == 'delivery_fee'}
             try:
                 price_units, price, _ = pricing.terms(product)
-                if quantity and quantity != price_units and not focus_outside_cart:
+                if quantity and (quantity != price_units or wants_qty_total) and not focus_outside_cart:
+                    fee_for_qty = amounts.get('delivery_fee')
+                    if fee_for_qty is None and ('delivery_fee' in requested or hybrid_playbook.is_total_with_delivery_question(current)):
+                        if product_free_delivery:
+                            fee_for_qty = 0
+                        elif product_fee is not None:
+                            fee_for_qty = product_fee
+                        elif isinstance(policy.get('delivery_fee'), dict):
+                            province = destination(current) or state['contact'].get('province') or state.get('quote_province')
+                            fees_map = policy.get('delivery_fee')
+                            fee_for_qty = fees_map.get(province)
+                            if fee_for_qty is None and fees_map and len(set(fees_map.values())) == 1:
+                                fee_for_qty = next(iter(fees_map.values()))
                     requested_quote = pricing.quote([dict(product_id=focus, quantity=quantity)], [product],
-                                                    amounts.get('delivery_fee'))
+                                                    fee_for_qty)
                     amounts = quote_amounts(requested_quote)
                 else:
                     amounts['unit_price'] = price
@@ -1934,13 +1955,13 @@ class Responses:
                     amounts['unit_price'] = ad_unit_price
             except ValueError:
                 pass
-        if (product and not quote_turn and not promotion and not booked_order_amounts
+        if (product and (not quote_turn or different_quantity) and not booked_order_amounts
                 and hybrid_playbook.is_total_with_delivery_question(current)
                 and 'total' not in amounts):
             base_amount = amounts.get('unit_price') or amounts.get('subtotal')
+            qty_for_total = quantity or sum(line['quantity'] for line in lines) or pricing.terms(product)[0]
             if base_amount is None:
                 try:
-                    qty_for_total = quantity or sum(line['quantity'] for line in lines) or pricing.terms(product)[0]
                     base_amount = pricing.quote([dict(product_id=focus, quantity=qty_for_total)], [product], None)['product_total']
                 except ValueError:
                     base_amount = None
@@ -1957,12 +1978,23 @@ class Responses:
                     if fee_for_total is None and fees_map and len(set(fees_map.values())) == 1:
                         fee_for_total = next(iter(fees_map.values()))
             if type(base_amount) is int and type(fee_for_total) is int:
+                if 'unit_price' not in amounts and 'subtotal' not in amounts:
+                    amounts['subtotal' if qty_for_total >= 2 else 'unit_price'] = base_amount
+                amounts['delivery_fee'] = fee_for_total
                 amounts['total'] = base_amount + fee_for_total
         if promotion:
-            requested_fee = amounts.get('delivery_fee') if 'delivery_fee' in requested else None
-            amounts = {'unit_price': retail_price, 'offer_total': promotion[1]}
-            if requested_fee is not None:
-                amounts['delivery_fee'] = requested_fee
+            requested_fee = amounts.get('delivery_fee') if ('delivery_fee' in requested or hybrid_playbook.is_total_with_delivery_question(current)) else None
+            if (hybrid_playbook.is_total_with_delivery_question(current)
+                    and quantity and quantity == promotion[0] and type(requested_fee) is int):
+                amounts = {
+                    'subtotal': promotion[1],
+                    'delivery_fee': requested_fee,
+                    'total': promotion[1] + requested_fee,
+                }
+            else:
+                amounts = {'unit_price': retail_price, 'offer_total': promotion[1]}
+                if requested_fee is not None:
+                    amounts['delivery_fee'] = requested_fee
         fees = policy.get('delivery_fee')
         free_delivery = product_free_delivery or (isinstance(fees, dict) and bool(fees) and set(fees.values()) == {0})
         if price_question and not bargaining and free_delivery and 'delivery_fee' not in amounts and not any(
@@ -2439,6 +2471,7 @@ class Responses:
 
     def browsing_photos(self, catalog, request):
         requested_cats = list(dict.fromkeys(request.get('categories') or ([request['category']] if request.get('category') else [])))
+        excluded_cats = set(request.get('excluded_categories') or ())
         exclude_pid = request.get('exclude_product_id')
         requested_aud = request.get('audience') or ''
 
@@ -2449,8 +2482,11 @@ class Responses:
                 return False
             family = catalog_profile.effective_family(product)
             name_family = catalog_profile.query_type(product.get('product_name', ''))
-            if (not any(cat in {family, name_family} for cat in requested_cats)
-                    or product_albums.stock_state(product) != 'available'):
+            if excluded_cats and (family in excluded_cats or name_family in excluded_cats):
+                return False
+            if requested_cats and not any(cat in {family, name_family} for cat in requested_cats):
+                return False
+            if product_albums.stock_state(product) != 'available':
                 return False
             if requested_aud:
                 cand_aud = product_links._audience(product)
@@ -3428,10 +3464,21 @@ class Responses:
 
     @staticmethod
     def same_day_recovery(context):
-        if only_same_day_question(context['customer_message']) and not context.get('action_results', {}).get('order_saved'):
+        if context.get('action_results', {}).get('order_saved'):
+            return None
+        if only_same_day_question(context['customer_message']):
             text = sales_answers.same_day_reply(context.get('policies', {}).get('delivery_time'))
             if text:
                 return [dict(type='text', text=text)]
+        if context.get('question_field') == 'delivery_deadline.accept':
+            window = context.get('policies', {}).get('delivery_time')
+            base = sales_answers.same_day_reply(window) or 'حبيبتي ما نكدر نضمن التوصيل بنفس اليوم، التوصيل عادةً خلال 24 ساعة إلى يومين.'
+            g_sd = context.get('customer_gender') or 'female'
+            ask = ('إذا يناسبك هالوقت نثبتلك الحجز أخي؟ 🌷' if g_sd == 'male'
+                   else 'إذا يناسبج هالوقت نثبتلج الحجز عيوني؟ 🌷')
+            if not base.rstrip().endswith(('؟', '?')):
+                base = base.rstrip(' .') + ' ' + ask
+            return [dict(type='text', text=base)]
         return None
 
     @staticmethod

@@ -146,6 +146,7 @@ def validate_next_step(parts, step):
         'contact.province': (r'محافظ|مدين',),
         'quote.province': (r'محافظ|مدين',),
         'price.accept': (r'سعر|حساب|مجموع|عرض|يناسب|موافق|نكم[لّ]|نمشي|اوك[ي]?',),
+        'delivery_deadline.accept': (r'يناسب|نثبت|نكمل|موافق|وقت|يوم|وجب|توافق|تحب|تريد',),
         'offer.quantity': (r'عرض|بكج|باكج|قطعت|ثنين|اثنين|تنوع|قطع',),
         'purchase_intent': (r'ثبت|حجز|نسجل|اكمل|نكمل|طلب|رتب|نعتمد|تعتمد|ناخذ|تاخذ|تحب|تريد',),
         'alternatives.photos': (r'صور|اشوف|تشوف|ادز|ارسل', r'بديل|بدائل|موديل|خيارات|سوتات|اطقم|ثاني|غير|الباقي'),
@@ -358,8 +359,13 @@ def fact_recovery_parts(context):
             # Warm one-breath sales math instead of three dry itemized lines (staff style: short + closing hook).
             opener = 'حسابك بسيط أخي' if g_price == 'male' else 'حسابج بسيط عيوني'
             payer = 'تفحصها' if g_price == 'male' else 'تفحصينها'
+            norm_msg_pr = checkout.normalized(message)
+            is_multi_qty = bool(
+                base_key == 'subtotal' and re.search(r'قطعتين|قطع|ثنين|اثنين|ثنتين|[2-9]\s*(?:قطع|تراك|قمصل|فستان|سوت|طقم|بدل)', norm_msg_pr)
+            )
+            item_lbl = 'القطع' if is_multi_qty else 'القطعة'
             lines.append(
-                f'{opener}: القطعة {{{{{base_key}}}}}{clearance_tag} + التوصيل {{{{delivery_fee}}}} = '
+                f'{opener}: {item_lbl} {{{{{base_key}}}}}{clearance_tag} + التوصيل {{{{delivery_fee}}}} = '
                 f'{{{{total}}}} واصلة لباب البيت 🌷 والدفع عند الاستلام بعد ما {payer} كدام المندوب.'
             )
             covered.update({'price', 'delivery_fee'})
@@ -374,6 +380,7 @@ def fact_recovery_parts(context):
         'product': 'حبيبتي دزّيلي صورة الموديل اللي عجبج حتى أشوفلج تفاصيله وتوفره فوراً؟',
         'quote.province': 'لأي محافظة التوصيل عيوني؟',
         'price.accept': 'ها عيوني، يناسبج هالحساب حتى نكمّل الحجز؟',
+        'delivery_deadline.accept': 'إذا يناسبج هالوقت نثبتلج الحجز عيوني؟ 🌷',
         'offer.quantity': 'تحبين تاخذين قطعة وحدة لو تستفادين من عرض القطعتين بنفس التوصيل؟',
         'purchase_intent': 'تحبين نثبتلج الحجز هسه قبل ما يخلص القياس؟',
         'alternatives.photos': 'تحبين أدزلج صور موديلات بديلة متوفرة تعجبج؟',

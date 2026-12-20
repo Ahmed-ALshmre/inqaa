@@ -223,12 +223,23 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
     memory = catalog_memory(db, catalog)
     focus = catalog.products.get(focus_id, {})
     clean = checkout.normalized(text)
+    excluded_cats = set(catalog_profile.excluded_types(text))
     category = catalog_profile.query_type(text)
+    if category in excluded_cats:
+        category = ''
+    focus_excluded = bool(
+        excluded_cats and (
+            not focus
+            or product_links._category(focus) in excluded_cats
+            or catalog_profile.effective_family(focus) in excluded_cats
+            or catalog_profile.query_type(focus.get('product_name', '')) in excluded_cats
+        )
+    )
     offer_kind = catalog_offer_kind(clean, history)
-    browse_more = additional_models_request(clean)
+    browse_more = additional_models_request(clean) or (focus_excluded and not category)
     browse = bool(offer_kind or browse_more)
     wants_offers = bool(offer_kind or re.search(r'عروض|تصفي[هة]', clean))
-    requested = requested or browse or bool(ALTERNATIVE_REQUEST.search(clean) or (not focus and category and
+    requested = requested or browse or focus_excluded or bool(ALTERNATIVE_REQUEST.search(clean) or (not focus and category and
         re.search(r'عندكم|عندج|عدكم|عدج|اكو|اشوف|وريني|اريد', clean)))
     proactive = None
     if not requested and focus and not already_suggested and not STOP_SELLING.search(clean):
@@ -303,6 +314,12 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
         built = []
         for product in products:
             if product['product_id'] == focus_id or any(row['product_id'] == product['product_id'] for row in state.get('cart', [])):
+                continue
+            if excluded_cats and (
+                product_links._category(product) in excluded_cats
+                or catalog_profile.effective_family(product) in excluded_cats
+                or catalog_profile.query_type(product.get('product_name', '')) in excluded_cats
+            ):
                 continue
             if proactive in {'clearance_addon', 'basket_addon'}:
                 if (memory[product['product_id']]['unit_pieces'] != 1

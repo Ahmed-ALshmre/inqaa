@@ -435,14 +435,25 @@ class Entrypoint:
         outcome = self.runtime.turn(scope, event_id)
         deadlines = [c for c in self.store.snapshot(scope)['data']['conditions'] if c.get('kind') == 'delivery_deadline']
         if deadlines:
-            hard_deadline = (
-                self.responses is None
-                or any(re.search(r'ضروري|لازم|بشرط|الصبح|قبل\s+الظهر|بعد\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d|قبل\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d',
-                                 checkout.normalized(c.get('text') or '')) for c in deadlines)
-            )
+            from .. import sales_answers as _sa
+            def _is_hard_deadline(cond):
+                txt = checkout.normalized(cond.get('text') or '')
+                has_hour_slot = bool(re.search(
+                    r'الصبح|قبل\s+الظهر|بعد\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d|قبل\s*(?:الساع[هة]\s*)?(?:ال)?\s*\d',
+                    txt,
+                ))
+                if has_hour_slot:
+                    return True
+                # Same-day delivery conditions (e.g. "أريده بشرط التوصيل اليوم" / "إذا يوصل اليوم") must ALWAYS
+                # receive an honest 24h-2d reply (keeping the condition active so auto-booking stays blocked)
+                # rather than going silent!
+                if self.responses is not None and _sa.same_day_delivery(txt):
+                    return False
+                return bool(re.search(r'ضروري|لازم', txt))
+            hard_deadline = self.responses is None or any(_is_hard_deadline(c) for c in deadlines)
             if hard_deadline:
                 return self.handoff_service(scope, event_id, 'delivery_deadline')
-            # Soft occasion/tomorrow request (e.g. "عندي مناسبة وأريده باجر"): reply honestly with the 24h-2d window
+            # Soft occasion/same-day request: reply honestly with the 24h-2d window
             # while keeping the condition active so auto-booking stays blocked until customer confirms!
             outcome = dict(outcome, soft_delivery_deadline=True)
         if self.responses:

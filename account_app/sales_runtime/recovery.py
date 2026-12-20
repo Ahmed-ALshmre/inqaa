@@ -65,15 +65,64 @@ def recoverable_turn(context):
             and (direct_color(text) or direct_clothing_size(text))):
         return grounded_plan(context)
     product = next((product for product in context['products'] if product['product_id'] == focus), None)
-    if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
-            and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
-            and product_variants.child_age(text) is not None and not constraint(text)
-            and re.fullmatch(r'[\s،.0-9ء-ي]+', checkout.normalized(text))
-            and re.fullmatch(r'(?:(?:اقصد|قصدي)\s+)?عمر(?:ه|ها)?\s+\d+\s+سنوات', product_variants.age_choice_text(text).strip())):
-        return grounded_plan(context)
     if not purchase_selected(text) and weight_fit(product, text):
         return grounded_plan(context)
     if not text.strip() and event.get('media_kind') in {'text', 'file'}:
+        return dict(intent='continue')
+    return None
+
+
+def outage_recoverable_turn(context):
+    """Additional deterministic turn rescues used ONLY during provider outage (DecisionUnavailable)
+    when no backup consultant succeeded — prevents unnecessary service_failure on standard turns."""
+    event = context['event']
+    text = event.get('text', '')
+    reference = context.get('reference', {})
+    focus = reference.get('product_id') if reference.get('status') == 'known' else None
+    state = context['state']
+    focus = focus or state.get('focus_product_id')
+    fields = set(requested_fields(text))
+    product = next((p for p in context['products'] if p['product_id'] == focus), None)
+    clean_t = checkout.normalized(text).strip(' .!؟?،🌷🌹❤🌸')
+    # 1) Greetings & simple courtesy survive provider outages deterministically.
+    if re.fullmatch(
+        r'(?:(?:السلام|سلام)(?:\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?)?|مرحبا|مراحب|هلاو?|هلو+|الو+|الوو+|صباح\s+(?:الخير|النور)|مساء\s+(?:الخير|النور)|شلونكم|شخباركم|شكرا|شكراً|تسلم(?:ين)?|ممنون[هة]?|يعطيكم\s+العافي[هة]|hi|hello|hey)(?:\s+(?:حبيبتي|عيني|حبي|عمري|حياتي|اخي|اختي))*',
+        clean_t,
+    ):
+        return dict(intent='continue')
+    # 2) Conditional same-day delivery turns recover deterministically so customer never gets silence/service_failure.
+    from .. import sales_answers as _sa
+    if _sa.same_day_delivery(text):
+        return dict(intent='conditional' if constraint(text) else 'continue',
+                    answer=dict(facts=[dict(product_id='@store', field='delivery_time')], question_field=None, goal='answer_and_advance'))
+    # 3) All-in-one booking message (phone + address + clear selection) recovers cleanly during provider outage.
+    contact_found = checkout.contact_fields(text, state['contact'])
+    if (focus and not state.get('order_id') and not constraint(text)
+            and (contact_found.get('phone') or contact_found.get('address'))
+            and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])):
+        plan = grounded_plan(context)
+        if plan['changes'] or state['cart']:
+            plan['intent'] = 'buy' if (purchase_selected(text) or (contact_found.get('phone') and contact_found.get('address'))) else 'continue'
+            return plan
+    # 4) Natural Iraqi child-age replies ("عمره 3 سنوات", "سنة ونص", "5 سنوات", "بنتي 4 سنوات") survive outage.
+    if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
+            and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
+            and product_variants.child_age(text) is not None and not constraint(text)
+            and len(product_variants.child_ages(text)) == 1):
+        return grounded_plan(context)
+    # 5) 2-piece / quantity + delivery price inquiries survive outage cleanly.
+    if focus and (sales_playbook.requested_quantity(text) or 'price' in fields) and ('delivery_fee' in fields or 'price' in fields):
+        plan = grounded_plan(context)
+        if not purchase_selected(text):
+            plan['changes'] = []
+        return plan
+    # 6) Simple purchase confirmation when a single product is already focused or in cart.
+    if (focus and not state.get('order_id') and not constraint(text) and purchase_selected(text)
+            and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
+            and not re.search(r'[؟?]|خصم|تخفيض|بدل|غير', clean_t)):
+        return grounded_plan(context)
+    # 7) Pure short confirmation ("اي", "تمام", "ماشي", "اوكي", "موافقة") during active flow.
+    if checkout.is_confirmation(text) and not constraint(text):
         return dict(intent='continue')
     return None
 

@@ -200,7 +200,10 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
     from ..product_links import _audience, _category
     source=catalog.get(focus) if focus else {}
     requested_cats = catalog_profile.query_types(text)
+    excluded_cats = set(catalog_profile.excluded_types(text))
     category = _category(source) if source else catalog_profile.query_type(text)
+    if category in excluded_cats:
+        category = ''
     requested_aud = catalog_profile.query_audience(text) or catalog_profile.query_audience(history_text)
     age_years = product_variants.child_age(text)
     if age_years is None and history_text:
@@ -223,9 +226,11 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
         found = []
         for product in catalog.products.values():
             if product['product_id']==focus or product.get('status','active')!='active' or stock_state(product)!='available':continue
+            cand_fam = catalog_profile.effective_family(product)
+            if excluded_cats and (cand_fam in excluded_cats or _category(product) in excluded_cats):
+                continue
             if strict_cat:
                 if use_requested_cats and requested_cats:
-                    cand_fam = catalog_profile.effective_family(product)
                     if cand_fam not in requested_cats and _category(product) not in requested_cats:
                         continue
                 elif category and _category(product) != category:

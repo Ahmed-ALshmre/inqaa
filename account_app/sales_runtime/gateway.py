@@ -38,7 +38,7 @@ ADVISOR_SCHEMA = obj({
 })
 
 
-_TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+_TRANSIENT_HTTP = {404, 408, 429, 500, 502, 503, 504}
 
 
 def _transient_fallback_model(model):
@@ -48,17 +48,26 @@ def _transient_fallback_model(model):
     return 'google/gemini-3.5-flash-lite'
 
 
+def _is_live_http_post(post):
+    if post is requests.post:
+        return True
+    wrapped = getattr(post, 'func', None)
+    return bool(wrapped is not None and getattr(wrapped, '__name__', '') == 'post'
+                and 'ai_transport' in str(getattr(wrapped, '__module__', '')))
+
+
 def _post_with_transient_fallback(post, url, *, headers, json_body, timeout, allow_redirects=False):
-    """On live transient OpenRouter 5xx/429/network errors, try one fast fallback model before failing."""
+    """On live transient OpenRouter 5xx/429/408/404/network errors, try one fast fallback model before failing."""
+    live_http = _is_live_http_post(post)
     try:
         resp = post(url, headers=headers, json=json_body, timeout=timeout, allow_redirects=allow_redirects)
     except requests.RequestException:
-        if post is not requests.post:
+        if not live_http:
             raise DecisionUnavailable('model_transport_failure') from None
         resp = None
     if resp is not None and resp.status_code == 200:
         return resp, json_body.get('model')
-    if post is requests.post and (resp is None or resp.status_code in _TRANSIENT_HTTP):
+    if live_http and (resp is None or resp.status_code in _TRANSIENT_HTTP):
         fb_model = _transient_fallback_model(json_body.get('model'))
         if fb_model and fb_model != json_body.get('model'):
             fb_body = dict(json_body, model=fb_model)

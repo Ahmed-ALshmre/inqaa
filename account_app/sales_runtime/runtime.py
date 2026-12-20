@@ -8,7 +8,7 @@ import re
 import time
 from copy import deepcopy
 
-from .. import catalog_profile, checkout, product_albums, product_variants, sales_intelligence, variant_inventory
+from .. import catalog_profile, checkout, pricing, product_albums, product_links, product_variants, sales_intelligence, variant_inventory
 from ..sales_recovery import alternative_photo_request, clearance_addon_answer
 from .backup import BackupFailed, consult, failure_code
 from .cart import CartService
@@ -23,7 +23,7 @@ from .intent import (accepts_purchase_prompt, apply_intent, color_availability, 
                      referred_photo_color)
 from .orders import only_color_missing
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
-                       recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
+                       outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
 from . import photo_orders
 
 
@@ -163,7 +163,7 @@ class Runtime:
                         availability_question=bool(color_availability(caption)))
         return None
 
-    def accept_photo_focus(self, scope, event_id, snap, product, text):
+    def accept_photo_focus(self, scope, event_id, snap, product, text, *, source='image'):
         product_id = product['product_id']
         state = snap['data']
         old_products = {line['product_id'] for line in state['cart']}
@@ -180,6 +180,20 @@ class Runtime:
                 (event_id, scope.key, event_id)).fetchone()
             corrected = photo_replaces_selection(text) or (
                 previous and photo_replaces_selection(json.loads(previous[0]).get('text', '')))
+            if not corrected and source == 'presentation' and len(old_products) == 1:
+                wants_combine = bool(re.search(
+                    r'ويا[ها]?|ضيف|اضيف|اضاف[هة]|الاثنين|اثنينه|ثنيهم|ثنتين|سو[ىيةه]|مع\s*(?:ال)?اول|الثاني[ةه]\s*ويا',
+                    checkout.normalized(text or ''),
+                ))
+                if not wants_combine:
+                    last_out_row = self.store.db.execute(
+                        "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                        (scope.key,),
+                    ).fetchone()
+                    last_out_txt = json.loads(last_out_row[0]).get('text', '') if last_out_row else ''
+                    offered_add_to_first = bool(re.search(r'اضيفه\s+ويا\s+الاول|ويا\s+الاول\s+بنفس\s+الطلب', checkout.normalized(last_out_txt)))
+                    if not state.get('purchase_event') or not offered_add_to_first:
+                        corrected = True
         reset_selection = replacing and corrected and len(old_products) == 1
         if not reset_selection and not changing_focus and state.get('focus_source') == 'image':
             return snap
@@ -236,13 +250,25 @@ class Runtime:
                 try:
                     alternate = clean_plan(self.decision_call(scope,event_id,context,advice=advice))
                 except (DecisionRejected, DecisionUnavailable, ValueError) as exc:
+                    if isinstance(exc, DecisionUnavailable):
+                        outage_plan = outage_recoverable_turn(context)
+                        if outage_plan is not None:
+                            return outage_plan, None
                     raise BackupFailed('primary_decision_failed_after_consultation') from exc
                 # An explicit Sol correction still passes the normal cart transaction.
                 if advice['changes']:
                     alternate['changes'] = advice['changes']
                 return alternate, advice
-        except BackupFailed:
+        except BackupFailed as bf_exc:
+            if isinstance(failure, DecisionUnavailable) and str(bf_exc) == 'backup_model_failed':
+                outage_plan = outage_recoverable_turn(context)
+                if outage_plan is not None:
+                    return outage_plan, None
             raise
+        if isinstance(failure, DecisionUnavailable):
+            outage_plan = outage_recoverable_turn(context)
+            if outage_plan is not None:
+                return outage_plan, None
         if isinstance(failure, DecisionRejected) and getattr(type(self.decide), 'fallback_allowed', False):
             return grounded_plan(context), None
         raise failure
@@ -584,9 +610,33 @@ class Runtime:
             if len(matches) == 1 and len(asked_fams) <= 2:
                 return matches
         fam_counts = {}
+        aud_map = {}
+        price_map = {}
         for pid in valid:
-            pf = catalog_profile.effective_family(catalog.products[pid])
+            p_meta = catalog.products[pid]
+            pf = catalog_profile.effective_family(p_meta)
             fam_counts[pf] = fam_counts.get(pf, 0) + 1
+            aud_map[pid] = product_links._audience(p_meta) or ''
+            try:
+                _, pr_v, _ = pricing.terms(p_meta)
+                price_map[pid] = pr_v
+            except Exception:
+                price_map[pid] = None
+        asked_aud = catalog_profile.query_audience(clean)
+        asked_prices = set()
+        for m_pr in re.finditer(r'(?:بـ?\s*|ابو\s*|ام\s*|سعر\s*)?(\d{1,3})\s*(?:الف|الاف|ألف|آلاف)\b|(?:بـ?\s*)(\d{4,6})(?!\d)', clean):
+            raw_n = int(m_pr.group(1)) * 1000 if m_pr.group(1) else int(m_pr.group(2))
+            if 1000 <= raw_n <= 500000:
+                asked_prices.add(raw_n)
+        if not collective and not on_photo_turn and (asked_aud or asked_prices):
+            aud_price_hits = [
+                pid for pid in valid
+                if product_albums.stock_state(catalog.products[pid]) == 'available'
+                and (not asked_aud or aud_map.get(pid) == asked_aud)
+                and (not asked_prices or price_map.get(pid) in asked_prices)
+            ]
+            if len(aud_price_hits) == 1 and (asked_prices or purchase_selected(clean) or re.search(r'اريد|نريد|اختار|احجز|ثبت|هذا|هاي', clean)):
+                return aud_price_hits
         for pid in valid:
             prod = catalog.products[pid]
             pname = checkout.normalized(prod.get('product_name') or '').strip()
@@ -608,7 +658,15 @@ class Runtime:
                 asked_colors and prod_colors and (asked_colors & prod_colors)
                 and not any(pid2 != pid and (asked_colors & set(product_variants.colors(catalog.products[pid2].get('colors')))) for pid2 in valid)
             )
-            if name_hit or unique_fam_hit or unique_color_hit:
+            unique_aud_hit = bool(
+                asked_aud and aud_map.get(pid) == asked_aud
+                and sum(1 for pid2 in valid if aud_map.get(pid2) == asked_aud) == 1
+            )
+            unique_price_hit = bool(
+                asked_prices and price_map.get(pid) in asked_prices
+                and sum(1 for pid2 in valid if price_map.get(pid2) in asked_prices) == 1
+            )
+            if name_hit or unique_fam_hit or unique_color_hit or unique_aud_hit or unique_price_hit:
                 picked.append(pid)
         has_action = bool(
             has_contact
@@ -810,6 +868,7 @@ class Runtime:
             # Auto-transition from an out-of-stock / unavailable product to a single offered available alternative
             # once the customer engages with size, color, price, fit, or booking (prevents 16k<->19k flip-flop & photo loops).
             if (not media and not state.get('order_id') and not purchase_declined(text_now)
+                    and not alternative_photo_request(text_now, True)
                     and not re.search(r'غير\s*موديل|موديل\s*ثاني|لا\s*اريد|ما\s*اريد', checkout.normalized(text_now))):
                 cur_focus_id = state.get('focus_product_id')
                 cur_focus_prod = catalog.products.get(cur_focus_id) if cur_focus_id else None
@@ -848,12 +907,14 @@ class Runtime:
                         reference = dict(status='known', source='presentation', product_id=single_alt)
             # Retain actual offered alternatives across short follow-ups. An age or
             # price question on its own must not select the first photo.
-            if (not media and not pending and not state.get('cart') and not state.get('order_id')
+            can_pick_offered = (not state.get('cart')) or (not state.get('purchase_event') and len(state.get('cart') or []) == 1)
+            if (not media and not pending and can_pick_offered and not state.get('order_id')
                     and not evidence['payload'].get('ad') and not purchase_declined(text_now)
-                    and not constraint(text_now) and not captured.get('fields')):
+                    and not constraint(text_now)):
                 row = self.store.db.execute("""SELECT payload FROM sales_v2_outbox
                     WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
-                offered = json.loads(row[0]).get('shown_alternatives', []) if row else []
+                last_out_alt = json.loads(row[0]) if row else {}
+                offered = last_out_alt.get('shown_alternatives') or last_out_alt.get('offered_match_ids') or []
                 offered = [pid for pid in offered if pid in catalog.products
                            and catalog.products[pid].get('status', 'active') == 'active']
                 requested_families = set(catalog_profile.query_types(text_now))
@@ -862,10 +923,14 @@ class Runtime:
                 if (len(offered) > 1 and same_family
                         and reference.get('source') not in {'product_link', 'staff', 'ad'}
                         and (reference.get('product_id') not in offered or purchase_selected(text_now))):
-                    picks = self.resolved_multi_photo_picks(catalog, offered, text_now)
+                    picks = self.resolved_multi_photo_picks(
+                        catalog, offered, text_now, has_contact=bool(captured.get('fields'))
+                    )
                     if len(picks) == 1:
                         reference = dict(status='known', source='presentation', product_id=picks[0])
-                    elif (not picks and reference.get("product_id") not in offered and reference.get('source') not in {'keyword', 'product_link', 'staff', 'ad'}
+                    elif (not picks and not captured.get('fields') and not state.get('cart')
+                          and last_out_alt.get('shown_alternatives')
+                          and reference.get("product_id") not in offered and reference.get('source') not in {'keyword', 'product_link', 'staff', 'ad'}
                           and not re.search(r'غير موديل|موديل ثاني|غير هذ', checkout.normalized(text_now))):
                         return dict(action='continue', state_version=snap['version'],
                                     shown_alternatives=offered)
@@ -982,7 +1047,8 @@ class Runtime:
                                  available_photo_color=photo_choice['color'], photo_event=photo_choice['image_event'])
             verified_image = reference.get('source') == 'image' and reference['status'] == 'known'
             if verified_image or (reference.get('source') == 'presentation' and reference['status'] == 'known'):
-                snap = self.accept_photo_focus(scope, event_id, snap, catalog.get(reference['product_id']), text_now)
+                snap = self.accept_photo_focus(scope, event_id, snap, catalog.get(reference['product_id']), text_now,
+                                               source=reference.get('source', 'image'))
                 state = snap['data']
             try:initial_readiness=cart.readiness(scope)
             except Conflict as exc:
@@ -1272,9 +1338,65 @@ class Runtime:
                 clean_now = checkout.normalized(text_now).replace('ؤ', 'و')
                 clean_now_cat = re.sub(r'(?<!\w)الاتراك', 'التراك', clean_now)
                 asked_cats = catalog_profile.query_types(clean_now_cat)
+                excluded_cats = set(catalog_profile.excluded_types(clean_now_cat))
                 focus_cat = catalog_profile.effective_family(focus_product) if focus_product else ''
                 focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', '')) if focus_product else ''
                 focus_cats = {c for c in (focus_cat, focus_name_cat) if c}
+                is_price_only_excl = bool(re.search(r'ثبت|احجز', clean_now))
+                if excluded_cats and not asked_cats and not is_price_only_excl:
+                    # Explicit negative category exclusion (e.g. "أريد غير القماصل" / "ما أريد قماصل"):
+                    # clear any rejected focus/cart item in that excluded category and show ONLY non-excluded items!
+                    age_years_ex = product_variants.child_age(text_now)
+                    if age_years_ex is None:
+                        for msg in reversed(context['recent_messages'][-8:]):
+                            if msg.get('actor') == 'customer':
+                                age_years_ex = product_variants.child_age(msg.get('text', ''))
+                                if age_years_ex is not None:
+                                    break
+                    recent_cust_ex = '\n'.join(
+                        m.get('text', '') for m in context['recent_messages'][-8:] if m.get('actor') == 'customer'
+                    )
+                    asked_aud_ex = catalog_profile.query_audience(text_now) or catalog_profile.query_audience(recent_cust_ex)
+                    has_rejected_cart = any(
+                        (catalog_profile.effective_family(catalog.products.get(ln['product_id']) or {}) in excluded_cats
+                         or catalog_profile.query_type((catalog.products.get(ln['product_id']) or {}).get('product_name', '')) in excluded_cats)
+                        for ln in (state.get('cart') or [])
+                    )
+                    if (focus_cats & excluded_cats) or has_rejected_cart:
+                        def _clear_excluded_cat(cur_state):
+                            kept_lines = [
+                                ln for ln in (cur_state.get('cart') or [])
+                                if (catalog_profile.effective_family(catalog.products.get(ln['product_id']) or {}) not in excluded_cats
+                                    and catalog_profile.query_type((catalog.products.get(ln['product_id']) or {}).get('product_name', '')) not in excluded_cats)
+                            ]
+                            cur_state['cart'] = kept_lines
+                            if not kept_lines:
+                                cur_state['purchase_event'] = None
+                                cur_state.pop('checkout_prompt', None)
+                            if focus_cats & excluded_cats:
+                                cur_state['focus_product_id'] = None
+                                cur_state.pop('focus_source', None)
+                            return {'cleared_excluded': sorted(excluded_cats)}
+                        self.store.apply(scope, f'clear-excluded-cat:{event_id}', snap['version'],
+                                         dict(event_id=event_id, excluded=sorted(excluded_cats)), _clear_excluded_cat)
+                        snap = self.store.snapshot(scope)
+                        state = snap['data']
+                    return dict(
+                        action='continue',
+                        state_version=snap['version'],
+                        browsing_photos=dict(
+                            category='',
+                            categories=[],
+                            excluded_categories=sorted(excluded_cats),
+                            audience=asked_aud_ex,
+                            occasions=catalog_profile.query_occasions(text_now),
+                            colors=product_variants.colors(text_now),
+                            age_years=age_years_ex,
+                            include_caption=True,
+                            include_prices=True,
+                            exclude_product_id=focus,
+                        ),
+                    )
                 # Iraqi buyers use "سوت" and "تراك" interchangeably for the same tracksuit/set item unless negating focus.
                 explicit_negation = bool(re.search(r'(?:مو|ما\s*اريد|بدل|غير)\s+\S+', clean_now))
                 if not explicit_negation and focus_cats & {'sets', 'tracksuits'}:
@@ -1636,13 +1758,13 @@ class Runtime:
                     if corrected_color and offered_colors and corrected_color not in offered_colors:
                         chosen_color = corrected_color
                         confirmed_color_correction = True
-            if not chosen_color and purchase_selected(text_now) and not re.search(
-                    r'لو|[؟?]|(?:موجود|متوفر)', text_now):
+            if not chosen_color and (purchase_selected(text_now) or bool({'phone', 'address'} & set(captured.get('fields') or ()))) and not re.search(
+                    r'(?<!\w)لو(?!\w)|[؟?]|(?:موجود|متوفر)', text_now):
                 named_colors = product_variants.requested(text_now)['colors']
                 if len(named_colors) == 1:
                     chosen_color = named_colors[0]
             explicit_size = direct_clothing_size(text_now) if size_mode in {'clothing', 'shoe'} else ''
-            if size_mode == 'clothing' and (state['cart'] or state.get('purchase_event') or purchase_selected(text_now)):
+            if size_mode == 'clothing' and (state['cart'] or state.get('purchase_event') or purchase_selected(text_now) or bool(captured.get('fields'))):
                 explicit_size = preferred_clothing_size(text_now) or explicit_size
             if (uses_weight and label in documented_labels and not product_variants.is_lookup(text_now)
                     and focus_product.get('size_system') in (None, '', 'legacy') and not weight and not saved_weights):
@@ -1651,6 +1773,16 @@ class Runtime:
                 sizes = product_variants.requested(text_now)['sizes']
                 if len(sizes) == 1:
                     explicit_size = sizes[0]
+            # All-in-one booking message size capture (Conv #10 fix):
+            # When the customer sends product + color + size + phone + address in one message,
+            # deterministically extract any single valid explicit size so the bot never re-asks for size.
+            if (not explicit_size and focus and size_mode in {'clothing', 'shoe', 'legacy', '', None}
+                    and not uses_weight and size_mode != 'age'
+                    and (purchase_selected(text_now) or bool(captured.get('fields'))
+                         or bool(state.get('purchase_event')) or bool(state['cart']))):
+                req_sizes = product_variants.requested(text_now)['sizes']
+                if len(req_sizes) == 1 and not product_variants.order_choice_error(focus_product, 'size', req_sizes[0]):
+                    explicit_size = req_sizes[0]
             # Deterministic single child-age extraction for age-mode products (CONV #26 Kirkuk 1-msg booking):
             # When the buyer gives a single clear age alongside purchase/contact (e.g. "دزلي نفس هاي عمرها 3 سنوات عنوان كركوك ... 077..."),
             # ensure age_months is captured into the cart even if the decision model forgot to emit changes!
@@ -1659,7 +1791,7 @@ class Runtime:
                 focus_product.get('size_system') != 'age'
                 or (focus_product.get('age_min_months') is not None and focus_product.get('age_max_months') is not None)
             )
-            if (size_mode == 'age' and has_age_bounds and focus and same_product and not state.get('order_id')
+            if (size_mode == 'age' and focus and same_product and not state.get('order_id')
                     and not re.search(r'(?:من\s+\d+\s+(?:الى|إلى|لـ?|ل)\s*\d+|\d+\s*[-–]\s*\d+)', text_now)
                     and len(re.findall(r'(?:عمر[هها]?\s*)?\d+\s*(?:سن[هة]|سنوات|سنين|شهر|اشهر|أشهر)', text_now)) <= 1):
                 parsed_age = product_variants.child_age(text_now)
@@ -1669,7 +1801,12 @@ class Runtime:
                         or bool(state.get('purchase_event'))
                         or bool(state['cart'])
                 ):
-                    explicit_age_months = round(float(parsed_age) * 12)
+                    if has_age_bounds:
+                        explicit_age_months = round(float(parsed_age) * 12)
+                    elif not explicit_size and focus_product.get('size_system') != 'age':
+                        age_lbl = f'{int(parsed_age) if float(parsed_age).is_integer() else parsed_age} سنوات'
+                        if not product_variants.order_choice_error(focus_product, 'size', age_lbl):
+                            explicit_size = age_lbl
             for attempt in range(45):  # Bounded local stripping of unavailable choices, never 45 model calls.
                 try:
                     plan=clean_plan(raw)
@@ -1779,6 +1916,13 @@ class Runtime:
                               and changes[0]['values'].get('age_months') is None
                               and not changes[0]['values'].get('size')):
                             changes[0]['values']['age_months'] = explicit_age_months
+                    # All-in-one booking message (product + variant + phone + address in one turn):
+                    # ensure purchase intent is set so the order books immediately without re-asking.
+                    if (plan['intent'] == 'continue' and focus and same_product and not state.get('order_id')
+                            and not business_feedback and not constraint(text_now) and not decline
+                            and {'phone', 'address'} <= set(captured.get('fields') or ())
+                            and (explicit_size or explicit_age_months is not None or weight or chosen_color or plan.get('changes') or state['cart'])):
+                        plan['intent'] = 'buy'
                     if correction and not separate_product and not business_feedback and not state.get('order_id') and len(state['cart']) == 1:
                         line = state['cart'][0]
                         if product_variants.single_color(line.get('color')) == correction[1]:
