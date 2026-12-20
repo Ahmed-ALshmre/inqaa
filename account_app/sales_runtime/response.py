@@ -153,6 +153,13 @@ class Responses:
         cart = state.get('cart') or []
         if not order_id or len(cart) != 1:
             return []
+        # Never pitch an upsell if the customer's current message is a complaint, delay, cancellation, or return!
+        try:
+            cur_ev_txt = checkout.normalized(self.store.evidence(scope, turn_id)['payload'].get('text') or '')
+            if re.search(r'ماكو\s+(?:ال)?طلب|موصل|ما\s*وصل|تاخر|ات[اأ]خر|وين\s+(?:ال)?طلب|شنو\s+الوضع|الغي|الغاء|تبديل|استبدال|ارجاع|ترجيع', cur_ev_txt):
+                return []
+        except Exception:
+            pass
         # Fire at most ONCE per order
         already = self.store.db.execute(
             """SELECT 1 FROM sales_v2_outbox WHERE scope=? AND status='accepted'
@@ -756,14 +763,21 @@ class Responses:
                           and product_albums.stock_state(p) == 'available'
                           and family and catalog_profile.effective_family(p) == family]
             photos = [photo for p in candidates for photo in
-                      (self.product_photos(p, [])[:1] if self.product_photos else [])]
+                      (self.product_photos(p, [])[:1] if self.product_photos else [])
+                      if photo.get('url') and photo['url'] not in sent_image_urls]
             context = dict(mode='continue', customer_message=current, recent_messages=messages,
-                recent_replies=accepted, question_field='product' if photos else None,
-                next_step=dict(field='product' if photos else None, options=[]), greeting=greeting,
+                recent_replies=accepted, question_field='product' if (photos or candidates) else None,
+                next_step=dict(field='product' if (photos or candidates) else None, options=[]), greeting=greeting,
                 amounts={}, action_results=dict(photos_attached=bool(photos)), copy_budget=230,
                 unavailable_product=dict(product_id=unavailable_id, available=False),
                 available_alternative_photos=len(photos))
             parts = self.write(context, catalog, scope, turn_id, snap['version'])
+            if parts and candidates:
+                cand_ids = [p['product_id'] for p in candidates[:4]]
+                parts[-1]['shown_alternatives'] = cand_ids
+                parts[-1]['offered_match_ids'] = cand_ids
+                if len(cand_ids) == 1:
+                    parts[-1]['offered_single_product'] = cand_ids[0]
             return self.save(scope, key, reply_key, turn_id, snap['version'], [*photos, *parts])
         readiness = CartService(self.store,catalog).readiness(scope)
         plan = outcome.get('answer_plan', {})
@@ -1455,11 +1469,17 @@ class Responses:
         if (feedback and product and product.get('selection_mode') == 'age'
                 and feedback.get('field') in {'size', 'age_months'}
                 and not state.get('order_id') and not photo_prefix
-                and recommendations and recommendations.get('matches')
-                and self.product_photos
-                and any(self.product_photos(catalog.get(m['product_id']), []) for m in recommendations['matches'])):
-            stage = 'fit-alternatives'
-            question = 'alternatives.photos'
+                and self.product_photos):
+            has_rec_photos = bool(recommendations and recommendations.get('matches')
+                                  and any(self.product_photos(catalog.get(m['product_id']), []) for m in recommendations['matches']))
+            if not has_rec_photos:
+                age_hits = self._age_matched_photos(catalog, current, messages, exclude_id=focus, limit=3)
+                if age_hits:
+                    recommendations = {'matches': [{'product_id': p['product_id']} for p, _ in age_hits]}
+                    has_rec_photos = True
+            if has_rec_photos:
+                stage = 'fit-alternatives'
+                question = 'alternatives.photos'
         if not state.get('order_id') and not feedback and (contact_turn or purchase_turn or selected or fit or one_piece):
             stage = 'contact' if contact_turn else 'selection' if purchase_turn or selected else 'fit'
             if contact_cue and not received:
@@ -1521,7 +1541,7 @@ class Responses:
         # CONV #29 "عمر 7 سنوات" on 2-6y): when the buyer's child age is outside this model's range
         # (or out of warehouse stock), immediately attach 2-3 real photos of in-stock models for that exact age!
         if (product and product.get('selection_mode') == 'age' and not state.get('order_id')
-                and not feedback and not photo_prefix and not quote_turn and not contact_turn
+                and not photo_prefix and not quote_turn
                 and len(lines) <= 1 and len(product_variants.child_ages(current)) <= 1):
             asked_age_y = product_variants.child_age(current)
             if asked_age_y is not None:
@@ -1541,6 +1561,11 @@ class Responses:
                         self.product_photos(catalog.get(match['product_id']), [])
                         for match in alt_recs.get('matches', [])
                     ))
+                    if not can_send_alt and self.product_photos:
+                        age_hits = self._age_matched_photos(catalog, current, messages, exclude_id=focus, limit=3)
+                        if age_hits:
+                            alt_recs = {'matches': [{'product_id': p['product_id']} for p, _ in age_hits]}
+                            can_send_alt = True
                     if can_send_alt:
                         recommendations = alt_recs
                         question = 'alternatives.photos'
@@ -1572,9 +1597,22 @@ class Responses:
             asked_other_category
             or re.search(r'ماستر|زين\s*كاش|بطاق[هة]|دفع|توصيل|عنوان|موقع|محل|الغ[يى]|ما\s*اريد|لا\s*اريد|شكرا|شكران', clean)
         )
-        if (stage in {'fit-alternatives', 'stock-alternatives'}
+        if outcome.get('mismatch_soft_pivot') and product and not state.get('order_id') and self.product_photos:
+            cur_fam_p = catalog_profile.effective_family(product)
+            pivot_cands = [
+                p for p in catalog.products.values()
+                if p.get('product_id') != focus and p.get('status', 'active') == 'active'
+                and product_albums.stock_state(p) == 'available'
+                and catalog_profile.effective_family(p) != cur_fam_p
+                and self.product_photos(p, [])
+            ]
+            if pivot_cands:
+                recommendations = {'matches': [{'product_id': p['product_id']} for p in pivot_cands[:3]]}
+                question = 'alternatives.photos'
+                stage = 'mismatch-alternatives'
+        if (stage in {'fit-alternatives', 'stock-alternatives', 'mismatch-alternatives'}
                 and question == 'alternatives.photos' and self.product_photos and not photo_prefix
-                and not unrelated_to_alt_dump
+                and (stage == 'mismatch-alternatives' or not unrelated_to_alt_dump)
                 and recommendations and recommendations.get('matches')):
             # Instant visual photo-dump on OOS / age-mismatch — strictly deduplicated against
             # previously sent images so we NEVER spam the same alternative photo on every turn!
@@ -1611,6 +1649,10 @@ class Responses:
                 question = 'product'
         if product and product_albums.stock_state(product) == 'out' and question == 'purchase_intent':
             question = None
+        if (product and product_albums.stock_state(product) == 'available' and not state.get('order_id')
+                and question is None and not feedback and not readiness['conditions']
+                and (hybrid_playbook.MULTI_CHILD_RE.search(clean) or re.search(r'اخذ\s*(?:اثنين|ثنين|قطعتين)', clean))):
+            question = 'purchase_intent'
         if only_same_day_question(current):
             question = None
         if inventory_feedback:
@@ -1860,10 +1902,18 @@ class Responses:
                     fee = next(iter(fees.values()))
             if type(fee) is int:
                 amounts['delivery_fee'] = fee
-        if product and 'price' in requested and not quote_turn and not booked_order_amounts:
+        focus_outside_cart = bool(product and lines and focus not in {line['product_id'] for line in lines})
+        if focus_outside_cart and quote_turn and re.search(r'بـ?\s*\d{1,3}|سعر|بيش|شكد|كم\s+قطع', clean):
+            quote_turn = False
+            price_pending = False
+            if question == 'quote.province':
+                question = 'purchase_intent'
+        if product and ('price' in requested or (focus_outside_cart and re.search(r'بـ?\s*\d{1,3}|سعر|بيش|شكد|كم\s+قطع', clean))) and (not quote_turn or focus_outside_cart) and not booked_order_amounts:
+            if focus_outside_cart:
+                amounts = {k: v for k, v in amounts.items() if k == 'delivery_fee'}
             try:
                 price_units, price, _ = pricing.terms(product)
-                if quantity and quantity != price_units:
+                if quantity and quantity != price_units and not focus_outside_cart:
                     requested_quote = pricing.quote([dict(product_id=focus, quantity=quantity)], [product],
                                                     amounts.get('delivery_fee'))
                     amounts = quote_amounts(requested_quote)
@@ -2230,7 +2280,10 @@ class Responses:
         if attached_alt_products and not lines:
             text_parts_alt = [p for p in parts if p['type'] == 'text']
             if text_parts_alt:
-                text_parts_alt[-1]['shown_alternatives'] = [p['product_id'] for p in attached_alt_products]
+                alt_ids = [p['product_id'] for p in attached_alt_products]
+                text_parts_alt[-1]['shown_alternatives'] = alt_ids
+                if len(alt_ids) == 1:
+                    text_parts_alt[-1]['offered_single_product'] = alt_ids[0]
         if offered_ids:
             text_parts_offer = [p for p in parts if p['type'] == 'text']
             if text_parts_offer:

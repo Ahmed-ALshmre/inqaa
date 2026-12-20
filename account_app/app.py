@@ -5454,6 +5454,7 @@ def first_message_named_products(text, products):
         value = unicodedata.normalize('NFKC', str(value or '')).lower()
         value = re.sub(r'[\u064b-\u065f\u0670ـ]', '', value)
         value = value.translate(str.maketrans('أإآٱىة', 'اااايه'))
+        value = re.sub(r'جينز', 'جنز', value)
         words = re.findall(r'[\w]+', value)
         return ' '.join(re.sub(r'^(?:وال|بال|لل|ال)(?=.{2})', '', word) for word in words)
 

@@ -784,6 +784,68 @@ class Runtime:
                 return dict(action='media_unresolved', state_version=snap['version'], multiple_images=True)
             pending_id, pending = self.pending_photo(state)
             reference = self.reference_for(scope, catalog, state, dict(evidence['payload'], observation=media))
+            # Explicit customer pivot ("دااقصد على طقم الجينز الولادي" / "اقصد طقم الجنز"):
+            # honor the explicitly intended product even when an earlier product was also mentioned.
+            if not media and not state.get('order_id') and text_now:
+                norm_intent = re.sub(r'جينز', 'جنز', checkout.normalized(text_now))
+                m_intent = re.search(r'(?:دا?اقصد|اقصد|قصدي)\s*(?:على|ع|عن)?\s*(.+)', norm_intent)
+                if m_intent:
+                    clause = m_intent.group(1)
+                    clause_words = {re.sub(r'^(?:وال|بال|لل|ال)(?=.{2})', '', w) for w in re.findall(r'[\w]+', clause)}
+                    intended_hits = []
+                    generic_aud = {'ولادي', 'بناتي', 'اطفال', 'نسائي', 'رجالي', 'بيبي', 'محير'}
+                    for pid_i, prod_i in catalog.products.items():
+                        if prod_i.get('status', 'active') != 'active':
+                            continue
+                        p_norm = re.sub(r'جينز', 'جنز', checkout.normalized(prod_i.get('product_name') or ''))
+                        p_words = [re.sub(r'^(?:وال|بال|لل|ال)(?=.{2})', '', w) for w in re.findall(r'[\w]+', p_norm) if len(w) >= 2]
+                        if len(p_words) >= 2 and all(w in clause_words for w in p_words[:2]):
+                            spec_score = sum(1 for w in p_words if w in clause_words and w not in generic_aud)
+                            intended_hits.append((spec_score, pid_i))
+                    if intended_hits:
+                        top_score = max(s for s, _ in intended_hits)
+                        best_hits = [pid_i for s, pid_i in intended_hits if s == top_score]
+                        if len(best_hits) == 1:
+                            reference = dict(status='known', source='text', product_id=best_hits[0])
+            # Auto-transition from an out-of-stock / unavailable product to a single offered available alternative
+            # once the customer engages with size, color, price, fit, or booking (prevents 16k<->19k flip-flop & photo loops).
+            if (not media and not state.get('order_id') and not purchase_declined(text_now)
+                    and not re.search(r'غير\s*موديل|موديل\s*ثاني|لا\s*اريد|ما\s*اريد', checkout.normalized(text_now))):
+                cur_focus_id = state.get('focus_product_id')
+                cur_focus_prod = catalog.products.get(cur_focus_id) if cur_focus_id else None
+                stuck_on_unavail = (
+                    reference.get('status') == 'unavailable'
+                    or (cur_focus_prod is not None and product_albums.stock_state(cur_focus_prod) == 'out'
+                        and reference.get('product_id') in (None, cur_focus_id))
+                )
+                if stuck_on_unavail:
+                    last_out_row = self.store.db.execute(
+                        "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                        (scope.key,),
+                    ).fetchone()
+                    last_out = json.loads(last_out_row[0]) if last_out_row else {}
+                    single_alt = last_out.get('offered_single_product')
+                    if not single_alt:
+                        shown_list = [pid for pid in (last_out.get('shown_alternatives') or last_out.get('offered_match_ids') or [])
+                                      if pid in catalog.products and catalog.products[pid].get('status', 'active') == 'active'
+                                      and product_albums.stock_state(catalog.products[pid]) == 'available']
+                        if len(shown_list) == 1:
+                            single_alt = shown_list[0]
+                    if (single_alt and single_alt in catalog.products
+                            and catalog.products[single_alt].get('status', 'active') == 'active'
+                            and product_albums.stock_state(catalog.products[single_alt]) == 'available'):
+                        def _adopt_single_alt(cur_st):
+                            cur_st['focus_product_id'] = single_alt
+                            cur_st['focus_source'] = 'presentation'
+                            cur_st['cart'] = [ln for ln in (cur_st.get('cart') or [])
+                                              if ln.get('product_id') == single_alt
+                                              or product_albums.stock_state(catalog.products.get(ln.get('product_id')) or {}) == 'available']
+                            return {'product_id': single_alt}
+                        self.store.apply(scope, f'adopt-single-alt:{event_id}', snap['version'],
+                                         dict(product_id=single_alt), _adopt_single_alt)
+                        snap = self.store.snapshot(scope)
+                        state = snap['data']
+                        reference = dict(status='known', source='presentation', product_id=single_alt)
             # Retain actual offered alternatives across short follow-ups. An age or
             # price question on its own must not select the first photo.
             if (not media and not pending and not state.get('cart') and not state.get('order_id')
@@ -1487,11 +1549,27 @@ class Runtime:
             pending_choice = bool(image_only and any(
                 message.get('text', '').strip()
                 for message in context['recent_messages'][:-1] if message['actor'] == 'customer'))
+            mismatch_soft_pivot = False
+            if (not state.get('order_id') and text_now
+                    and (decline or re.search(r'لا\s*شكرا|ما\s*اريد|مو\s*اللي|مو\s*نفس', checkout.normalized(text_now)))
+                    and re.search(r'عبالي|فكرت|حسبالي|ظنيت', checkout.normalized(text_now))
+                    and re.search(r'بينصل|بشت|طقم|سوت|قطعتين|بناتي|ولادي|شتوي|صيفي|طويل|قصير', checkout.normalized(text_now))):
+                has_pivot_cand = any(
+                    pid_p != focus and p_p.get('status', 'active') == 'active'
+                    and product_albums.stock_state(p_p) == 'available'
+                    and catalog_profile.effective_family(p_p) != catalog_profile.effective_family(focus_product or {})
+                    for pid_p, p_p in catalog.products.items()
+                )
+                if has_pivot_cand:
+                    decline = False
+                    mismatch_soft_pivot = True
             if album_ids:
                 raw = dict(intent='buy' if photo_orders.requests_two_photos(text_now) else 'continue', changes=album_changes)
             elif addon_values:
                 raw = dict(intent='buy', changes=[dict(new_line=True, values=addon_values)])
             elif addon_reply == 'keep':
+                raw = dict(intent='continue')
+            elif mismatch_soft_pivot:
                 raw = dict(intent='continue')
             elif decline:
                 raw = dict(intent='withdraw')
@@ -1775,7 +1853,7 @@ class Runtime:
                                 price=session_cart.quote(scope,self.orders.delivery_fee(scope.store,province) if province else None)
                             except ValueError:pass  # A partial package needs quantity clarification.
                         keep_draft = separate_product and not commands and not purchase_declined(text_now)
-                        withdrawn = False if keep_draft or addon_reply == 'keep' else apply_intent(
+                        withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot else apply_intent(
                             state,plan,event_id,evidence,price,last_reply,
                             confirmed_color_correction=confirmed_color_correction)
                         fit_checkout = bool(discussed_size and commands and not business_feedback and not withdrawn)
@@ -1947,6 +2025,7 @@ class Runtime:
                            consultant_guidance=saved.get('consultant_guidance'),
                            staff_stock_conflict=staff_stock_conflict, waiting_for_color=waiting_for_color,
                            variant_stock_feedback=saved.get('variant_stock_feedback'),
+                           mismatch_soft_pivot=mismatch_soft_pivot,
                            state_version=version)
         outcome['state_version'] = version + 1
         self.store.apply(scope, key + ':done', version, dict(event_id=event_id), lambda state: dict(outcome=outcome))
