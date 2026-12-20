@@ -2834,12 +2834,28 @@ class Responses:
     def ask_about_photo(self, scope, turn_id, version, catalog, current, messages, accepted, greeting,
                         stage, *, multiple=False, label='', unreadable=False, amounts=None, matched_product_ids=None):
         from .preview import ImageObserver
-        refs = self.store.evidence(scope, turn_id)['payload'].get('media_ref')
+        ev_payload = self.store.evidence(scope, turn_id)['payload']
+        refs = ev_payload.get('media_ref')
+        photo_sources = ev_payload.get('photo_sources') if isinstance(ev_payload.get('photo_sources'), dict) else {}
         if isinstance(refs, list) and len(refs) > ImageObserver.MAX_REFERENCES:
             return [dict(type='text', text=f'عيوني، دزّيلي الصور على دفعات، كل دفعة لحد {ImageObserver.MAX_REFERENCES} صور حتى أشوفهن وحدة وحدة 🌷',
                          reference_clarification=True, question_field='product', question_stage=stage)]
         observation = self.store.snapshot(scope)['data'].get('media_observations', {}).get(str(turn_id), {})
-        slots = [p for p in observation.get('positions', []) if not p.get('sticker') and not p.get('contact_image')]
+        unique_urls = list(dict.fromkeys(refs or ())) if isinstance(refs, list) else []
+        raw_positions = observation.get('positions', [])
+        pid_to_photo_source = {}
+        unknown_photo_sources = []
+        for pos_idx, pos in enumerate(raw_positions):
+            if pos.get('sticker') or pos.get('contact_image'):
+                continue
+            url = unique_urls[pos_idx] if pos_idx < len(unique_urls) else ''
+            src = photo_sources.get(url) if url else None
+            if pos.get('product_id'):
+                if isinstance(src, dict) and pos['product_id'] not in pid_to_photo_source:
+                    pid_to_photo_source[pos['product_id']] = src
+            elif isinstance(src, dict):
+                unknown_photo_sources.append(src)
+        slots = [p for p in raw_positions if not p.get('sticker') and not p.get('contact_image')]
         unknown = [str(i) for i, pos in enumerate(slots, 1) if not pos.get('product_id')]
         partial = bool(multiple and unknown and matched_product_ids)
         # Rescue unresolved single-photo leads (82 lost buyers!) when customer gave a child age
@@ -2965,6 +2981,29 @@ class Responses:
             except TypeError:
                 return self.product_photos(prod, [])[:1]
 
+        def _attach_photo_quote(part_dict, src):
+            if isinstance(src, dict) and src.get('native_reply') and src.get('platform_id'):
+                part_dict['reply_to_platform_id'] = src['platform_id']
+                if isinstance(src.get('local_id'), int):
+                    part_dict['reply_to_local_id'] = src['local_id']
+                return True
+            return False
+
+        # On native replyTo channels (Messenger/WhatsApp), when the customer sent distinct photo messages
+        # for each matched product, reply directly ON each customer photo instead of re-sending duplicate catalog images.
+        matched_native_ids = [
+            pid_to_photo_source[item['product_id']]['platform_id']
+            for item in matched_products
+            if (pid_to_photo_source.get(item['product_id']) or {}).get('native_reply')
+            and (pid_to_photo_source.get(item['product_id']) or {}).get('platform_id')
+        ]
+        distinct_native_per_photo = (
+            scope.channel == 'zernio'
+            and len(matched_native_ids) == len(matched_products)
+            and len(set(matched_native_ids)) == len(matched_products)
+            and len(matched_products) >= 1
+        )
+
         if per_model_photos:
             interleaved = []
             def wrong_amount(item, part):
@@ -2982,11 +3021,16 @@ class Responses:
             if len(parts) >= len(matched_products):
                 for idx, item in enumerate(matched_products):
                     prod = catalog.products.get(item['product_id'])
-                    for photo_part in _model_photo(prod):
-                        interleaved.append(dict(photo_part))
+                    src = pid_to_photo_source.get(item['product_id'])
                     text_part = dict(parts[idx])
                     text_part['product_id'] = item['product_id']
-                    interleaved.append(text_part)
+                    if distinct_native_per_photo and _attach_photo_quote(text_part, src):
+                        interleaved.append(text_part)
+                    else:
+                        for photo_part in _model_photo(prod):
+                            interleaved.append(dict(photo_part))
+                        _attach_photo_quote(text_part, src)
+                        interleaved.append(text_part)
                 for extra in parts[len(matched_products):]:
                     interleaved.append(dict(extra))
             else:
@@ -2998,16 +3042,34 @@ class Responses:
             parts = interleaved
         elif self.product_photos and len(matched_products) == 1 and multiple:
             prod = catalog.products.get(matched_products[0]['product_id'])
-            photos = _model_photo(prod)
-            if photos:
-                parts = [dict(photos[0]), *(dict(p, product_id=matched_products[0]['product_id']) for p in parts)]
+            src = pid_to_photo_source.get(matched_products[0]['product_id'])
+            if distinct_native_per_photo and src:
+                tagged = []
+                for idx_p, p in enumerate(parts):
+                    tp = dict(p, product_id=matched_products[0]['product_id'])
+                    if idx_p == 0:
+                        _attach_photo_quote(tp, src)
+                    tagged.append(tp)
+                parts = tagged
+            else:
+                photos = _model_photo(prod)
+                if photos:
+                    parts = [dict(photos[0]), *(dict(p, product_id=matched_products[0]['product_id']) for p in parts)]
         if partial and matched_products:
             if per_model_photos:
                 parts.pop()  # Replace the general choice prompt with the missing reference only.
             else:
                 parts[-1]['text'] = parts[-1]['text'].rsplit('\n\n', 1)[0]
-            numbers = ' و'.join(unknown)
-            parts.append(dict(type='text', text=f'عيوني، ممكن تدزّيلي لقطة أوضح لرقم {numbers} بس؟'))
+            native_unknowns = [s for s in unknown_photo_sources if s.get('native_reply') and s.get('platform_id')]
+            distinct_unknowns = len(native_unknowns) == len(unknown) and len({s['platform_id'] for s in native_unknowns}) == len(unknown)
+            if scope.channel == 'zernio' and distinct_unknowns and len(native_unknowns) <= 3:
+                for u_src in native_unknowns:
+                    u_part = dict(type='text', text='عيوني، هاي الصورة مو واضحة عندي، ممكن تدزّيلي لقطة أوضح إلها؟')
+                    _attach_photo_quote(u_part, u_src)
+                    parts.append(u_part)
+            else:
+                numbers = ' و'.join(unknown)
+                parts.append(dict(type='text', text=f'عيوني، ممكن تدزّيلي لقطة أوضح لرقم {numbers} بس؟'))
         for part in parts:
             part['reference_clarification'] = True
         parts[-1].update(question_field='product', question_key='product', question_stage=stage)

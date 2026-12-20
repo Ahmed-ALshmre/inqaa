@@ -108,7 +108,7 @@ class Entrypoint:
     def _receive(self, *, store_id, channel, account_id, sender_id, message_id,
                 text='', ad=None, media_kind='text', actor='customer', ai_enabled=True, media_ref=None,
                 staff_sold_out_product=None, staff_verified_product=None, photo_sizes=None,
-                quoted_message=None):
+                quoted_message=None, photo_sources=None):
         if channel not in {'chatwoot', 'zernio'}:
             raise ValueError('unsupported_channel')
         if media_kind not in {'text', 'image', 'sticker', 'video', 'audio', 'file'}:
@@ -118,6 +118,21 @@ class Entrypoint:
         if media_kind == 'image' and photo_sizes:
             from .photo_orders import caption_size
             payload['photo_sizes'] = [caption_size(label) for label in photo_sizes[:8]]
+        if media_kind == 'image' and isinstance(photo_sources, dict) and photo_sources:
+            clean_sources = {}
+            for p_url, meta in list(photo_sources.items())[:8]:
+                if isinstance(p_url, str) and p_url.strip() and isinstance(meta, dict):
+                    entry_src = {}
+                    if isinstance(meta.get('local_id'), int):
+                        entry_src['local_id'] = meta['local_id']
+                    if isinstance(meta.get('platform_id'), str) and meta['platform_id'].strip():
+                        entry_src['platform_id'] = meta['platform_id'].strip()[:500]
+                    if meta.get('native_reply'):
+                        entry_src['native_reply'] = True
+                    if entry_src:
+                        clean_sources[p_url.strip()] = entry_src
+            if clean_sources:
+                payload['photo_sources'] = clean_sources
         if staff_sold_out_product:
             payload['staff_sold_out_product'] = staff_sold_out_product
         if staff_verified_product:

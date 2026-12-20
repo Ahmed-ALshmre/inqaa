@@ -293,6 +293,17 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
                 rows = fresh_rows
     texts, attachments, seen = [], [], set()
     image_sizes, adjacent_image = {}, None
+    photo_sources = {}
+    native_reply_supported = False
+    if row['channel'] == 'zernio' and hasattr(module, 'zernio'):
+        try:
+            z_conv = db.execute(
+                'SELECT platform FROM zernio_conversations WHERE sender_id=? AND store_id=?',
+                (row['sender_id'], row['store_id']),
+            ).fetchone()
+            native_reply_supported = bool(z_conv and z_conv['platform'] in module.zernio.REPLY_TO_PLATFORMS)
+        except Exception:
+            native_reply_supported = False
     ad = {}
     audio_pending = False
     for message in rows:
@@ -313,6 +324,16 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         incoming_media = module.message_media(message)
         photos = [item['url'] for item in incoming_media if item['type'] == 'image']
         if photos:
+            msg_plat_id = ''
+            if row['channel'] == 'zernio' and hasattr(module, 'zernio'):
+                msg_plat_id = module.zernio.resolve_reply_to_platform_id(db, row['store_id'], row['sender_id'], message)
+            for p_url in photos:
+                if p_url not in photo_sources and len(photo_sources) < 8:
+                    photo_sources[p_url] = {
+                        'local_id': int(message['id']),
+                        'platform_id': msg_plat_id,
+                        'native_reply': bool(native_reply_supported and msg_plat_id),
+                    }
             adjacent_image = photos[0] if len(photos) == 1 else None
             if adjacent_image and (label := caption_size(text)):
                 image_sizes[adjacent_image] = label
@@ -385,6 +406,8 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
         payload['quoted_message'] = quoted_message
     if kind == 'image' and image_sizes:
         payload['photo_sizes'] = [image_sizes.get(url, '') for url in reference]
+    if kind == 'image' and photo_sources:
+        payload['photo_sources'] = {url: photo_sources[url] for url in (reference or ()) if url in photo_sources}
     return payload, audio_pending
 
 
@@ -665,8 +688,10 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
     last_platform_ids = {}
     last_extra_ids = {}
     last_replied_to = {}
+    last_replied_local = {}
     sent_quote_once = False
     auto_reply_to_id = ''
+    auto_reply_to_local_id = incoming_id
     if scope.channel == 'zernio' and incoming_id and hasattr(module, 'zernio'):
         try:
             in_row = db.execute(
@@ -680,6 +705,23 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
                 # Quote-reply natively on Messenger/WhatsApp when answering a quoted message or a photo!
                 if in_has_quote or in_is_photo:
                     auto_reply_to_id = module.zernio.resolve_reply_to_platform_id(db, scope.store, scope.sender, in_row)
+                    auto_reply_to_local_id = incoming_id
+            if not auto_reply_to_id:
+                # If customer sent a single photo followed quickly by text ("متوفر؟") in the same batch,
+                # quote that photo directly on the first reply bubble.
+                ev_row = db.execute(
+                    "SELECT payload FROM sales_v2_events WHERE scope=? AND (external_id=? OR external_id GLOB ?) ORDER BY id DESC LIMIT 1",
+                    (scope.key, f'incoming:{incoming_id}', f'incoming:{incoming_id}:resume:*'),
+                ).fetchone()
+                if ev_row and ev_row[0]:
+                    ev_pl = json.loads(ev_row[0])
+                    p_sources = ev_pl.get('photo_sources') if isinstance(ev_pl, dict) else None
+                    if isinstance(p_sources, dict) and len(p_sources) == 1:
+                        only_src = next(iter(p_sources.values()))
+                        if isinstance(only_src, dict) and only_src.get('native_reply') and only_src.get('platform_id'):
+                            auto_reply_to_id = str(only_src['platform_id'])
+                            if isinstance(only_src.get('local_id'), int):
+                                auto_reply_to_local_id = only_src['local_id']
         except Exception:
             auto_reply_to_id = ''
 
@@ -688,9 +730,18 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
         if not enabled(scope):
             return dict(paused=True)
         part = {'type': 'text', **payload}
+        explicit_reply_to = payload.get('reply_to_platform_id')
+        explicit_local_id = payload.get('reply_to_local_id')
         target_reply = None
-        if scope.channel == 'zernio' and auto_reply_to_id and not sent_quote_once:
+        target_local = None
+        using_explicit = False
+        if scope.channel == 'zernio' and isinstance(explicit_reply_to, str) and explicit_reply_to.strip():
+            target_reply = explicit_reply_to.strip()[:500]
+            target_local = explicit_local_id if isinstance(explicit_local_id, int) else incoming_id
+            using_explicit = True
+        elif scope.channel == 'zernio' and auto_reply_to_id and not sent_quote_once:
             target_reply = auto_reply_to_id
+            target_local = auto_reply_to_local_id
         if scope.channel == 'zernio':
             response = module.zernio.send(module, scope.sender, [part], operation_key=key, reply_to=target_reply)
         else:
@@ -704,6 +755,8 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
             if response.get('replied_to'):
                 sent_quote_once = True
                 last_replied_to[pid_str] = str(response['replied_to'])
+                if isinstance(target_local, int):
+                    last_replied_local[pid_str] = target_local
             return dict(accepted=True, provider_id=response['provider_id'])
         if response.get('status_code') in {400, 401, 403, 404, 422} or response.get('status') in {
                 'tiktok_reply_limit', 'tiktok_reply_window_closed', 'tiktok_no_customer_message'}:
@@ -726,9 +779,10 @@ def delivery_callbacks(module, db, scope, incoming_id, enabled):
         if extra_ids:
             meta['_extra_provider_ids'] = extra_ids
         replied_ext = last_replied_to.pop(str(provider_id), None) if provider_id else None
+        replied_local = last_replied_local.pop(str(provider_id), None) if provider_id else None
         if replied_ext:
             meta['_quoted_message_id'] = replied_ext
-            meta['_reply_to_local_id'] = incoming_id
+            meta['_reply_to_local_id'] = replied_local if isinstance(replied_local, int) else incoming_id
         module.save_message(db, scope.sender, 'outgoing', kind, text, image_url, raw_payload=meta, commit=False)
         if scope.channel == 'zernio' and provider_id and hasattr(module, 'zernio'):
             ext_ids = [str(provider_id)]

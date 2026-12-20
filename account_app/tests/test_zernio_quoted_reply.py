@@ -588,6 +588,142 @@ class ZernioQuotedReplyTests(unittest.TestCase):
             'P042',
         )
 
+    def test_multi_photo_native_per_photo_reply_to_on_messenger_and_fallback_on_instagram(self):
+        from account_app.sales_runtime import live as sales_runtime_live
+        from account_app.sales_runtime.cart import Catalog
+        from account_app.sales_runtime.response import Responses
+
+        sender_fb = 'baraah-kids::zn-acc1-multi-fb'
+        sender_ig = 'baraah-kids::zn-acc2-multi-ig'
+        self.db.execute(
+            'INSERT INTO zernio_conversations VALUES (?,?,?,?,?,?)',
+            (sender_fb, 'a' * 24, 'conv-fb-m', 'p-fb-m', 'facebook', 'baraah-kids'),
+        )
+        self.db.execute(
+            'INSERT INTO zernio_conversations VALUES (?,?,?,?,?,?)',
+            (sender_ig, 'b' * 24, 'conv-ig-m', 'p-ig-m', 'instagram', 'baraah-kids'),
+        )
+        # Insert 3 separate incoming photo messages on Facebook Messenger
+        urls = [
+            'https://cdn.example/c-photo-1.jpg',
+            'https://cdn.example/c-photo-2.jpg',
+            'https://cdn.example/c-photo-3.jpg',
+        ]
+        mids = ['mid.fb.p1', 'mid.fb.p2', 'mid.fb.p3']
+        local_ids = []
+        for idx, (u, m) in enumerate(zip(urls, mids), 1):
+            self.db.execute(
+                '''INSERT INTO messages (sender_id, direction, message_type, text, image_url, raw_payload, created_at, store_id, media_json)
+                   VALUES (?, 'incoming', 'image', '', ?, ?, ?, 'baraah-kids', ?)''',
+                (sender_fb, u, json.dumps({'_platform_message_id': m}),
+                 f'2026-12-20T12:10:0{idx}+03:00', json.dumps([{'type': 'image', 'url': u}])),
+            )
+            local_ids.append(self.db.execute('SELECT MAX(id) FROM messages').fetchone()[0])
+        self.db.commit()
+
+        class DummyMod:
+            zernio = zernio
+            sales_engagement = app_module.sales_engagement
+            BAGHDAD_TZ = app_module.BAGHDAD_TZ
+
+            def message_media(inner, row):
+                return json.loads(row['media_json'] or '[]')
+
+        row = {'sender_id': sender_fb, 'store_id': 'baraah-kids', 'channel': 'zernio',
+               'account_id': 'a' * 24, 'first_incoming_id': local_ids[0], 'handled_id': 0}
+        ev_payload, _ = sales_runtime_live.pending_input(DummyMod(), self.db, row, local_ids[-1], 0)
+        self.assertEqual(len(ev_payload['photo_sources']), 3)
+        self.assertTrue(all(ev_payload['photo_sources'][u]['native_reply'] for u in urls))
+        self.assertEqual([ev_payload['photo_sources'][u]['platform_id'] for u in urls], mids)
+
+        # Build Responses and simulate 3-photo observation: Photo 1=P042 (available), Photo 2=P028 (sold out), Photo 3=unknown
+        base_prods = _catalog_products()
+        products = [
+            {**base_prods[0], 'stock': 'متوفر'},
+            {**base_prods[1], 'stock': 'نفذ'},
+        ]
+        catalog = Catalog('baraah-kids', products)
+        store = Store(self.db)
+        scope = Scope('baraah-kids', 'zernio', 'a' * 24, sender_fb)
+        ev = store.append(scope, f'incoming:{local_ids[-1]}', kind='message', actor='customer', payload=ev_payload)
+        snap = store.snapshot(scope)
+        def _set_obs(st):
+            st.setdefault('media_observations', {})[str(ev['id'])] = {
+                'status': 'ambiguous',
+                'product_ids': ['P042', 'P028'],
+                'positions': [
+                    {'product_id': 'P042'},
+                    {'product_id': 'P028'},
+                    {},
+                ],
+            }
+            return {'ok': True}
+
+        store.apply(scope, 'obs-multi', snap['version'], {}, _set_obs)
+
+        def fake_photos(prod, colors, *, include_unavailable=False):
+            return [dict(type='image', url=f"https://example.test/product_image/{prod['product_id']}.jpg",
+                         product_id=prod['product_id'], color='')]
+
+        def fake_writer(ctx):
+            return [
+                {'type': 'text', 'text': 'هاي القمصلة متوفرة وسعرها 18 ألف.'},
+                {'type': 'text', 'text': 'هذا التراك حالياً مخلص.'},
+                {'type': 'text', 'text': 'تحبين نثبتلج الأولى؟'},
+            ]
+
+        responses = Responses(store, lambda s: catalog, fake_writer, product_photos=fake_photos)
+        parts = responses.ask_about_photo(
+            scope, ev['id'], store.snapshot(scope)['version'], catalog,
+            '', [], [], {'omit_welcome': False, 'omit_return_salam': False},
+            'product-detail', multiple=True, matched_product_ids=['P042', 'P028'],
+        )
+        # Expect 3 text replies quoting each of the 3 exact customer photos (NO duplicate catalog image spam!)
+        self.assertEqual([p['type'] for p in parts], ['text', 'text', 'text'])
+        self.assertEqual(parts[0]['reply_to_platform_id'], 'mid.fb.p1')
+        self.assertEqual(parts[0]['reply_to_local_id'], local_ids[0])
+        self.assertEqual(parts[1]['reply_to_platform_id'], 'mid.fb.p2')
+        self.assertEqual(parts[1]['reply_to_local_id'], local_ids[1])
+        self.assertEqual(parts[2]['reply_to_platform_id'], 'mid.fb.p3')
+        self.assertEqual(parts[2]['reply_to_local_id'], local_ids[2])
+
+        # Verify delivery_callbacks sends EACH bubble with its own reply_to and does NOT quote a 4th closing bubble
+        sent_calls = []
+        saved_metas = []
+
+        class SendDummyMod:
+            class zernio:
+                extract_stored_quote_info = staticmethod(zernio.extract_stored_quote_info)
+                resolve_reply_to_platform_id = staticmethod(zernio.resolve_reply_to_platform_id)
+                record_message_product = staticmethod(zernio.record_message_product)
+
+                @staticmethod
+                def send(_mod, _sender, msgs, *, operation_key=None, reply_to=None):
+                    sent_calls.append((msgs[0]['text'], reply_to))
+                    idx_s = len(sent_calls)
+                    res = {'ok': True, 'provider_id': f'z-out-{idx_s}'}
+                    if reply_to:
+                        res['replied_to'] = reply_to
+                    return res
+
+            @staticmethod
+            def save_message(_db, _sender, _dir, _kind, _text, _img, raw_payload=None, commit=False):
+                saved_metas.append(dict(raw_payload or {}))
+                return len(saved_metas)
+
+            @staticmethod
+            def save_conversation_message(*args, **kwargs):
+                return None
+
+        send_cb, record_cb = sales_runtime_live.delivery_callbacks(SendDummyMod, self.db, scope, local_ids[-1], lambda _s: True)
+        all_parts = parts + [{'type': 'text', 'text': 'ياهو عجبج أكثر عيوني؟'}]
+        for i, pt in enumerate(all_parts, 1):
+            rcpt = send_cb(pt, f'key-{i}')
+            record_cb(pt, rcpt['provider_id'])
+
+        self.assertEqual([r for _, r in sent_calls], ['mid.fb.p1', 'mid.fb.p2', 'mid.fb.p3', None])
+        self.assertEqual([m.get('_reply_to_local_id') for m in saved_metas], [local_ids[0], local_ids[1], local_ids[2], None])
+
 
 if __name__ == '__main__':
     unittest.main()
