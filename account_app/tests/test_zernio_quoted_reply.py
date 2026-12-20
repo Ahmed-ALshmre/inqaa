@@ -430,6 +430,164 @@ class ZernioQuotedReplyTests(unittest.TestCase):
             self.assertEqual(ok_resp.status_code, 200)
             self.assertEqual(send_mock.call_args.kwargs['reply_to'], 'mid.a.1')
 
+    def test_zernio_extract_incoming_quote_top_level_metadata_quoted_message_and_reply_to(self):
+        # 1) Official Zernio format: top-level data.metadata.quotedMessage with both platformMessageId and messageId
+        ev_top = {
+            'id': 'ev-q-top',
+            'event': 'message.received',
+            'metadata': {
+                'quotedMessage': {
+                    'messageId': 'z-internal-55',
+                    'platformMessageId': 'm_fb_55',
+                    'text': 'هاي موجوده',
+                    'direction': 'outgoing',
+                }
+            },
+            'message': {
+                'id': 'z-in-56',
+                'platformMessageId': 'm_fb_56',
+                'text': 'وبيج',
+            },
+        }
+        q1 = zernio.extract_incoming_quote(ev_top)
+        self.assertEqual(q1['ids'], ['m_fb_55', 'z-internal-55'])
+        self.assertEqual(q1['primary_id'], 'm_fb_55')
+        self.assertEqual(q1['inline'], {'text': 'هاي موجوده', 'direction': 'outgoing'})
+
+        # 2) Meta Messenger native reply_to.mid nested under message or metadata
+        ev_meta = {
+            'message': {
+                'id': 'z-in-77',
+                'platformMessageId': 'm_fb_77',
+                'reply_to': {'mid': 'm_fb_70'},
+            }
+        }
+        q2 = zernio.extract_incoming_quote(ev_meta)
+        self.assertEqual(q2['ids'], ['m_fb_70'])
+
+        # 3) Top-level metadata.quotedMessageId string
+        ev_str = {
+            'metadata': {'quotedMessageId': 'm_fb_88'},
+            'message': {'id': 'z-in-89', 'platformMessageId': 'm_fb_89', 'text': 'بشكد'},
+        }
+        q3 = zernio.extract_incoming_quote(ev_str)
+        self.assertEqual(q3['ids'], ['m_fb_88'])
+
+    def test_webhook_top_level_quoted_message_resolves_by_internal_or_platform_id_in_dashboard_and_runtime(self):
+        self.db.execute('CREATE TABLE IF NOT EXISTS stores (store_id TEXT PRIMARY KEY)')
+        self.db.execute("INSERT OR IGNORE INTO stores VALUES ('baraah-kids')")
+        self.db.commit()
+        acc_id = 'd' * 24
+        secret = 'test-zernio-secret-2'
+        env = {
+            'ZERNIO_BARAAH_KIDS_ENABLED': '1',
+            'ZERNIO_WEBHOOK_SECRET': secret,
+            'ZERNIO_ACCOUNTS': json.dumps({acc_id: {'store_id': 'baraah-kids', 'platform': 'facebook'}}),
+        }
+        captured = {}
+
+        def fake_async(body, sender_id, platform, outbound, background_after_intake=False, signed_channel=None):
+            captured['body'] = body
+            captured['sender'] = sender_id
+
+        event = {
+            'id': 'ev-quoted-top-1',
+            'event': 'message.received',
+            'timestamp': '2026-12-20T09:00:00Z',
+            'account': {'accountId': acc_id, 'platform': 'facebook'},
+            'conversation': {'id': 'conv-top-1', 'participantId': 'user-top-1', 'participantName': 'Zamen Ka'},
+            'metadata': {
+                'quotedMessage': {
+                    'messageId': 'z-staff-100',
+                    'platformMessageId': 'm_fb_staff_100',
+                    'text': 'هاي موجوده',
+                }
+            },
+            'message': {
+                'id': 'z-in-101',
+                'platformMessageId': 'm_fb_in_101',
+                'conversationId': 'conv-top-1',
+                'direction': 'incoming',
+                'platform': 'facebook',
+                'text': 'وبيج',
+                'attachments': [],
+                'sentAt': '2026-12-20T09:00:00Z',
+            },
+        }
+        raw_bytes = json.dumps(event).encode()
+        sig = hmac.new(secret.encode(), raw_bytes, hashlib.sha256).hexdigest()
+
+        client = app_module.app.test_client()
+        with patch.dict('os.environ', env), \
+                patch.object(app_module, 'get_db', return_value=self.db), \
+                patch.object(app_module, 'get_or_create_customer', return_value=None), \
+                patch.object(app_module, '_process_manychat_webhook_async', side_effect=fake_async):
+            resp = client.post('/zernio/webhook/baraah-kids', data=raw_bytes,
+                               content_type='application/json',
+                               headers={'X-Zernio-Signature': sig})
+        self.assertEqual(resp.status_code, 200)
+        sender = captured['sender']
+        body = captured['body']
+        self.assertEqual(body['_quoted_message_ids'], ['m_fb_staff_100', 'z-staff-100'])
+
+        # Suppose staff message was saved ONLY with Zernio internal provider_id='z-staff-100' (not platformMessageId)
+        self.db.execute(
+            '''INSERT INTO messages (sender_id, direction, message_type, text, raw_payload, created_at, store_id, media_json)
+               VALUES (?, 'outgoing', 'text', 'هاي موجوده', ?, '2026-12-20T11:55:10+03:00', 'baraah-kids', '[]')''',
+            (sender, json.dumps({'sender_type': 'staff', 'provider_id': 'z-staff-100'})),
+        )
+        staff_local_id = self.db.execute('SELECT MAX(id) FROM messages').fetchone()[0]
+        self.db.execute(
+            '''INSERT INTO messages (sender_id, direction, message_type, text, raw_payload, created_at, store_id, media_json)
+               VALUES (?, 'incoming', 'text', 'وبيج', ?, '2026-12-20T11:56:03+03:00', 'baraah-kids', '[]')''',
+            (sender, json.dumps(body)),
+        )
+        self.db.commit()
+
+        with patch.object(app_module, 'get_db', return_value=self.db), \
+                patch.object(app_module, 'current_store_id', return_value='baraah-kids'):
+            with app_module.app.test_request_context(f'/api/conversations/{sender}/messages'):
+                api_resp = app_module.api_conversation_messages.__wrapped__(sender)
+        msgs = api_resp.get_json()['messages']
+        self.assertEqual(msgs[1]['quoted_message']['id'], staff_local_id)
+        self.assertEqual(msgs[1]['quoted_message']['text'], 'هاي موجوده')
+
+    def test_link_incoming_image_product_and_record_inside_store_transaction_never_raise_conflict(self):
+        sender = 'baraah-kids::zn-acc1-txclean'
+        zernio.record_message_product(
+            self.db, 'baraah-kids', sender, ['z-img-1', 'm_img_1'],
+            direction='incoming', image_url='https://cdn.example/img1.jpg',
+        )
+        self.db.commit()
+        self.assertFalse(self.db.in_transaction)
+
+        # Calling link_incoming_image_product outside a transaction must commit cleanly (never leave in_transaction=True)
+        updated = zernio.link_incoming_image_product(
+            self.db, 'baraah-kids', sender, 'https://cdn.example/img1.jpg', 'P042',
+        )
+        self.assertEqual(updated, 2)
+        self.assertFalse(self.db.in_transaction)
+
+        # Calling resolve_quoted_message must not open a transaction either
+        resolved = zernio.resolve_quoted_message(self.db, 'baraah-kids', sender, 'm_img_1')
+        self.assertEqual(resolved['product_id'], 'P042')
+        self.assertFalse(self.db.in_transaction)
+
+        # Immediately opening Store(db).transaction() must succeed without Conflict('transaction_already_open')
+        store = Store(self.db)
+        with store.transaction():
+            # Recording an outgoing message inside an active Store transaction must not break the transaction
+            zernio.record_message_product(
+                self.db, 'baraah-kids', sender, ['z-out-tx-1'],
+                product_id='P042', direction='outgoing', text='سعرها 18 ألف',
+            )
+            self.assertTrue(self.db.in_transaction)
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(
+            zernio.resolve_quoted_message(self.db, 'baraah-kids', sender, 'z-out-tx-1')['product_id'],
+            'P042',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

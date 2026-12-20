@@ -130,7 +130,8 @@ def record_message_product(db, store_id, sender_id, external_ids, *, product_id=
     ))
     if not clean_ids:
         return 0
-    _ensure_message_products_table(db)
+    if not getattr(db, 'in_transaction', False):
+        _ensure_message_products_table(db)
     pid = product_id.strip()[:120] if isinstance(product_id, str) and product_id.strip() else None
     dir_val = 'incoming' if direction == 'incoming' else 'outgoing'
     txt_val = str(text or '').strip()[:1000] or None
@@ -149,17 +150,24 @@ def record_message_product(db, store_id, sender_id, external_ids, *, product_id=
 
 
 def link_incoming_image_product(db, store_id, sender_id, image_url, product_id):
-    """Backfill product_id on an already-recorded incoming Zernio image message."""
+    """Backfill product_id on an already-recorded incoming Zernio image message.
+
+    Never leaves an uncommitted implicit transaction open on ``db``.
+    """
     if not db or not store_id or not sender_id or not image_url or not product_id:
         return 0
-    try:
-        _ensure_message_products_table(db)
-        cur = db.execute('''UPDATE zernio_message_products
+    params = (str(product_id).strip()[:120], store_id, sender_id, str(image_url).strip()[:1000])
+    sql = '''UPDATE zernio_message_products
             SET product_id=?
             WHERE store_id=? AND sender_id=? AND image_url=? AND direction='incoming'
-              AND (product_id IS NULL OR product_id='')''',
-            (str(product_id).strip()[:120], store_id, sender_id, str(image_url).strip()[:1000]))
-        return cur.rowcount
+              AND (product_id IS NULL OR product_id='')'''
+    try:
+        if getattr(db, 'in_transaction', False):
+            cur = db.execute(sql, params)
+            return cur.rowcount
+        with db:
+            cur = db.execute(sql, params)
+            return cur.rowcount
     except sqlite3.Error:
         return 0
 
@@ -172,7 +180,6 @@ def resolve_quoted_message(db, store_id, sender_id, quoted_message_id):
     if not qid:
         return None
     try:
-        _ensure_message_products_table(db)
         row = db.execute('''SELECT external_id, product_id, direction, text, image_url, created_at
             FROM zernio_message_products
             WHERE store_id=? AND sender_id=? AND external_id=?
@@ -188,6 +195,178 @@ def resolve_quoted_message(db, store_id, sender_id, quoted_message_id):
         'text': row[3] or '',
         'image_url': row[4] or '',
         'created_at': row[5] or '',
+    }
+
+
+def resolve_quoted_messages(db, store_id, sender_id, candidate_ids, *, inline=None):
+    """Resolve the first matching ID from a list of candidate quoted message IDs."""
+    if isinstance(candidate_ids, str):
+        candidate_ids = [candidate_ids]
+    ids = [c.strip()[:500] for c in (candidate_ids or []) if isinstance(c, str) and c.strip()]
+    for qid in ids:
+        hit = resolve_quoted_message(db, store_id, sender_id, qid)
+        if hit:
+            if isinstance(inline, dict):
+                if not hit.get('text') and isinstance(inline.get('text'), str) and inline['text'].strip():
+                    hit['text'] = inline['text'].strip()[:1000]
+                if not hit.get('image_url') and isinstance(inline.get('image_url'), str) and inline['image_url'].strip():
+                    hit['image_url'] = inline['image_url'].strip()[:1000]
+            return hit
+    if isinstance(inline, dict) and (inline.get('text') or inline.get('image_url')):
+        return {
+            'id': ids[0] if ids else '',
+            'product_id': None,
+            'direction': inline.get('direction') or 'outgoing',
+            'text': str(inline.get('text') or '').strip()[:1000],
+            'image_url': str(inline.get('image_url') or '').strip()[:1000],
+            'created_at': '',
+        }
+    return None
+
+
+def _clean_quote_id(value):
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        text = str(value).strip()
+        if text:
+            return text[:500]
+    return ''
+
+
+def extract_incoming_quote(data):
+    """Extract all quoted/reply-to message IDs and inline preview from a Zernio webhook event.
+
+    Handles Zernio's official ``metadata.quotedMessage`` (``platformMessageId`` + ``messageId``)
+    at both top-level ``data.metadata`` and ``message.metadata``, plus ``quotedMessageId``,
+    ``replyTo``, ``reply_to.mid`` (Meta Messenger), and ``context.id`` (WhatsApp).
+    """
+    if not isinstance(data, dict):
+        return {'ids': [], 'primary_id': '', 'inline': None}
+    message = data.get('message') if isinstance(data.get('message'), dict) else {}
+    top_meta = data.get('metadata') if isinstance(data.get('metadata'), dict) else {}
+    msg_meta = message.get('metadata') if isinstance(message.get('metadata'), dict) else {}
+
+    containers = [c for c in (top_meta, msg_meta, message, data) if isinstance(c, dict) and c]
+    # Also inspect nested raw/original platform payloads if Zernio attached one inside metadata.
+    for meta_box in (top_meta, msg_meta):
+        for raw_key in ('raw', 'rawMessage', 'raw_message', 'original', 'platformData'):
+            nested = meta_box.get(raw_key)
+            if isinstance(nested, dict):
+                containers.append(nested)
+                if isinstance(nested.get('message'), dict):
+                    containers.append(nested['message'])
+
+    ids = []
+    inline = {}
+    self_ids = {cid for cid in (_clean_quote_id(message.get('id')), _clean_quote_id(message.get('platformMessageId'))) if cid}
+
+    def add_id(val):
+        cid = _clean_quote_id(val)
+        if cid and cid not in self_ids and cid not in ids and len(ids) < 8:
+            ids.append(cid)
+
+    def inspect_quote_dict(qobj):
+        if not isinstance(qobj, dict):
+            return
+        for id_key in ('platformMessageId', 'platform_message_id', 'mid', 'messageId', 'message_id', 'id', 'wamid'):
+            add_id(qobj.get(id_key))
+        if not inline.get('text'):
+            for tkey in ('text', 'message', 'body', 'caption', 'preview'):
+                tv = qobj.get(tkey)
+                if isinstance(tv, str) and tv.strip():
+                    inline['text'] = tv.strip()[:500]
+                    break
+        if not inline.get('image_url'):
+            for ikey in ('imageUrl', 'image_url', 'mediaUrl', 'media_url', 'thumbnailUrl'):
+                iv = ad_attribution.safe_url(qobj.get(ikey))
+                if iv:
+                    inline['image_url'] = iv[:1000]
+                    break
+            if not inline.get('image_url') and isinstance(qobj.get('attachments'), list):
+                for att in qobj['attachments']:
+                    if isinstance(att, dict) and att.get('type') == 'image':
+                        iv = ad_attribution.safe_url(att.get('url'))
+                        if iv:
+                            inline['image_url'] = iv[:1000]
+                            break
+        if not inline.get('direction'):
+            dv = str(qobj.get('direction') or '').strip().lower()
+            if dv in ('incoming', 'inbound'):
+                inline['direction'] = 'incoming'
+            elif dv in ('outgoing', 'outbound'):
+                inline['direction'] = 'outgoing'
+
+    dict_keys = ('quotedMessage', 'quoted_message', 'replyTo', 'reply_to', 'repliedMessage',
+                 'replied_message', 'context', 'reply', 'referencedMessage', 'referenced_message', 'inReplyTo')
+    str_keys = ('quotedMessageId', 'quoted_message_id', 'replyToMessageId', 'reply_to_message_id',
+                'replyTo', 'reply_to', 'repliedMessageId', 'inReplyTo', 'in_reply_to', 'referencedMessageId')
+
+    for box in containers:
+        for dk in dict_keys:
+            val = box.get(dk)
+            if isinstance(val, dict):
+                inspect_quote_dict(val)
+        for sk in str_keys:
+            val = box.get(sk)
+            if not isinstance(val, dict):
+                add_id(val)
+
+    return {
+        'ids': ids,
+        'primary_id': ids[0] if ids else '',
+        'inline': inline if (inline.get('text') or inline.get('image_url')) else None,
+    }
+
+
+def extract_stored_quote_info(raw_payload):
+    """Extract stored quote candidate IDs, local target ID, and inline preview from messages.raw_payload."""
+    if isinstance(raw_payload, str):
+        try:
+            meta = json.loads(raw_payload)
+        except (ValueError, TypeError):
+            return {'ids': [], 'primary_id': '', 'local_id': None, 'inline': None}
+    elif isinstance(raw_payload, dict):
+        meta = raw_payload
+    else:
+        return {'ids': [], 'primary_id': '', 'local_id': None, 'inline': None}
+    if not isinstance(meta, dict):
+        return {'ids': [], 'primary_id': '', 'local_id': None, 'inline': None}
+
+    ids = []
+
+    def add_id(val):
+        cid = _clean_quote_id(val)
+        if cid and cid not in ids and len(ids) < 8:
+            ids.append(cid)
+
+    if isinstance(meta.get('_quoted_message_ids'), list):
+        for item in meta['_quoted_message_ids']:
+            add_id(item)
+    add_id(meta.get('_quoted_message_id'))
+
+    entries = meta.get('entry') or []
+    if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+        msging = entries[0].get('messaging') or []
+        if isinstance(msging, list) and msging and isinstance(msging[0], dict):
+            m_obj = msging[0].get('message') or {}
+            if isinstance(m_obj, dict):
+                if isinstance(m_obj.get('quoted_message_ids'), list):
+                    for item in m_obj['quoted_message_ids']:
+                        add_id(item)
+                add_id(m_obj.get('quoted_message_id'))
+                if isinstance(m_obj.get('reply_to'), dict):
+                    add_id(m_obj['reply_to'].get('mid'))
+
+    local_id = meta.get('_reply_to_local_id')
+    if type(local_id) is not int:
+        local_id = None
+    inline = meta.get('_quoted_message_inline')
+    if not isinstance(inline, dict) or not (inline.get('text') or inline.get('image_url')):
+        inline = None
+    return {
+        'ids': ids,
+        'primary_id': ids[0] if ids else '',
+        'local_id': local_id,
+        'inline': inline,
     }
 
 
@@ -627,6 +806,10 @@ def send(module, sender_id, messages, *, post=None, operation_key=None, reply_to
                 result['provider_id'] = str(ids[0])
             if isinstance(data.get('platformMessageId'), str) and data['platformMessageId'].strip():
                 result['platform_message_id'] = data['platformMessageId'].strip()
+            extra_ids = [str(v).strip() for v in (data.get('id'), data.get('messageId'), data.get('platformMessageId'))
+                         if isinstance(v, str) and v.strip()]
+            if extra_ids:
+                result['external_ids'] = list(dict.fromkeys(extra_ids))
             if tiktok:
                 if not result.get('provider_id'):
                     zernio_tiktok.finish(module.get_db(), key)
@@ -709,8 +892,17 @@ def install(module):
         context = _ad_context(module, data, occurred_at)
         native_id = str(message.get('platformMessageId') or message['id'])
         msg_meta = message.get('metadata') if isinstance(message.get('metadata'), dict) else {}
-        raw_quoted = msg_meta.get('quotedMessageId') or message.get('quotedMessageId') or ''
-        quoted_message_id = raw_quoted.strip()[:500] if isinstance(raw_quoted, str) else ''
+        quote_info = extract_incoming_quote(data)
+        quoted_message_id = quote_info['primary_id']
+        quoted_message_ids = quote_info['ids']
+        quoted_message_inline = quote_info['inline']
+        if metadata or msg_meta or quoted_message_ids:
+            print(
+                f"[ZernioWebhook] store={sender_store(sender_id)} platform={platform} "
+                f"quote_ids={len(quoted_message_ids)} data_meta={sorted(metadata.keys())[:12]} "
+                f"msg_meta={sorted(msg_meta.keys())[:12]}",
+                flush=True,
+            )
         provider_ids = [v for v in (message.get('id'), message.get('platformMessageId'))
                         if isinstance(v, str) and v.strip()]
         first_image_url = next((a['payload']['url'] for a in attachments if a.get('type') == 'image'), '')
@@ -730,6 +922,8 @@ def install(module):
         incoming_msg_obj = {'mid': 'zernio-' + account_id + '-' + native_id, 'text': text, 'attachments': attachments}
         if quoted_message_id:
             incoming_msg_obj['quoted_message_id'] = quoted_message_id
+        if quoted_message_ids:
+            incoming_msg_obj['quoted_message_ids'] = quoted_message_ids
         if isinstance(message.get('platformMessageId'), str) and message['platformMessageId'].strip():
             incoming_msg_obj['platform_message_id'] = message['platformMessageId'].strip()[:500]
         body = {'_ad_context': context, 'object': 'page' if platform == 'facebook' else platform,
@@ -741,6 +935,10 @@ def install(module):
                 }]}]}
         if quoted_message_id:
             body['_quoted_message_id'] = quoted_message_id
+        if quoted_message_ids:
+            body['_quoted_message_ids'] = quoted_message_ids
+        if quoted_message_inline:
+            body['_quoted_message_inline'] = quoted_message_inline
         if isinstance(message.get('platformMessageId'), str) and message['platformMessageId'].strip():
             body['_platform_message_id'] = message['platformMessageId'].strip()[:500]
         if isinstance(message.get('id'), str) and message['id'].strip():

@@ -16174,6 +16174,10 @@ def api_conversation_messages(sender_id):
             ev = meta.get(ext_key)
             if isinstance(ev, str) and ev.strip():
                 ext_to_local[ev.strip()] = row['id']
+        if isinstance(meta.get('_extra_provider_ids'), list):
+            for ev in meta['_extra_provider_ids']:
+                if isinstance(ev, str) and ev.strip():
+                    ext_to_local[ev.strip()] = row['id']
         entries = meta.get('entry') or []
         if isinstance(entries, list) and entries and isinstance(entries[0], dict):
             msging = entries[0].get('messaging') or []
@@ -16211,16 +16215,16 @@ def api_conversation_messages(sender_id):
             item["message_type"] = item["media"][0]["type"]
 
         # Resolve visible quoted/replied-to preview for BOTH incoming (customer reply) and outgoing (bot/staff reply).
-        quoted_ext = meta.get('_quoted_message_id') or ''
-        if not quoted_ext:
-            entries = meta.get('entry') or []
-            if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-                msging = entries[0].get('messaging') or []
-                if isinstance(msging, list) and msging and isinstance(msging[0], dict):
-                    quoted_ext = ((msging[0].get('message') or {}).get('quoted_message_id')) or ''
-        quoted_local_id = meta.get('_reply_to_local_id')
-        if type(quoted_local_id) is not int:
-            quoted_local_id = ext_to_local.get(quoted_ext) if isinstance(quoted_ext, str) and quoted_ext else None
+        qinfo = zernio.extract_stored_quote_info(meta)
+        quoted_ids = qinfo['ids']
+        quoted_ext = qinfo['primary_id']
+        quoted_local_id = qinfo['local_id']
+        if quoted_local_id is None and quoted_ids:
+            for cid in quoted_ids:
+                if cid in ext_to_local:
+                    quoted_local_id = ext_to_local[cid]
+                    quoted_ext = cid
+                    break
         q_preview = None
         if quoted_local_id and quoted_local_id in local_msg_map:
             q_row, q_meta = local_msg_map[quoted_local_id]
@@ -16262,22 +16266,24 @@ def api_conversation_messages(sender_id):
                     'image_url': q_img or None,
                     'message_type': q_db_row['message_type'],
                 }
-        elif isinstance(quoted_ext, str) and quoted_ext.strip():
-            q_idx = zernio.resolve_quoted_message(db, current_store_id(), sender_id, quoted_ext)
+        elif quoted_ids or qinfo['inline']:
+            q_idx = zernio.resolve_quoted_messages(
+                db, current_store_id(), sender_id, quoted_ids, inline=qinfo['inline']
+            )
             if q_idx:
                 q_preview = {
                     'id': None,
-                    'external_id': q_idx['id'],
+                    'external_id': q_idx['id'] or quoted_ext or None,
                     'direction': q_idx['direction'],
                     'sender_type': 'customer' if q_idx['direction'] == 'incoming' else 'ai',
                     'text': (q_idx.get('text') or '')[:180],
                     'image_url': q_idx.get('image_url') or None,
                     'product_id': q_idx.get('product_id') or None,
                 }
-            else:
+            elif quoted_ext:
                 q_preview = {
                     'id': None,
-                    'external_id': quoted_ext.strip()[:500],
+                    'external_id': quoted_ext,
                     'direction': None,
                     'sender_type': None,
                     'text': '',
@@ -16626,6 +16632,10 @@ def api_send_message(sender_id):
                 used_reply_to = True
             if text_result.get('provider_id'):
                 out_meta['provider_id'] = str(text_result['provider_id'])
+            if text_result.get('platform_message_id'):
+                out_meta['_platform_message_id'] = str(text_result['platform_message_id'])
+            if isinstance(text_result.get('external_ids'), list) and text_result['external_ids']:
+                out_meta['_extra_provider_ids'] = [str(v) for v in text_result['external_ids'] if isinstance(v, str) and v.strip()]
             if not db.execute("SELECT 1 FROM messages WHERE sender_id=? AND direction='outgoing' AND text=? AND raw_payload LIKE ?",
                               (sender_id, part, '%' + delivery_id + '%')).fetchone():
                 save_message(db, sender_id, 'outgoing', 'text', part, None, None, None, out_meta)
@@ -16633,6 +16643,9 @@ def api_send_message(sender_id):
                     ext_ids = [str(text_result['provider_id'])]
                     if text_result.get('platform_message_id'):
                         ext_ids.append(str(text_result['platform_message_id']))
+                    for eid in (text_result.get('external_ids') or []):
+                        if isinstance(eid, str) and eid.strip() and eid.strip() not in ext_ids:
+                            ext_ids.append(eid.strip())
                     zernio.record_message_product(db, owner_store, sender_id, ext_ids, direction='outgoing', text=part)
                     db.commit()
         text_result = dict(text_result or {}, parts_sent=len(delivered_parts))
@@ -16658,11 +16671,18 @@ def api_send_message(sender_id):
                     used_reply_to = True
                 if image_result.get('provider_id'):
                     img_meta['provider_id'] = str(image_result['provider_id'])
+                if image_result.get('platform_message_id'):
+                    img_meta['_platform_message_id'] = str(image_result['platform_message_id'])
+                if isinstance(image_result.get('external_ids'), list) and image_result['external_ids']:
+                    img_meta['_extra_provider_ids'] = [str(v) for v in image_result['external_ids'] if isinstance(v, str) and v.strip()]
                 save_message(db, sender_id, 'outgoing', 'image', None, public_img, None, None, img_meta)
                 if zernio.enabled_for_store(owner_store) and image_result.get('provider_id'):
                     ext_ids = [str(image_result['provider_id'])]
                     if image_result.get('platform_message_id'):
                         ext_ids.append(str(image_result['platform_message_id']))
+                    for eid in (image_result.get('external_ids') or []):
+                        if isinstance(eid, str) and eid.strip() and eid.strip() not in ext_ids:
+                            ext_ids.append(eid.strip())
                     zernio.record_message_product(db, owner_store, sender_id, ext_ids, direction='outgoing', image_url=public_img)
                     db.commit()
             if not image_result.get('ok'):
