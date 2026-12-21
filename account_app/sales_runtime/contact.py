@@ -142,6 +142,25 @@ def declarations(text, previous):
             if not parsed.get('address'):
                 parsed['address'] = ''
         fields.update(parsed)
+    # Multi-bubble split Iraqi addresses (e.g. "واسط\nقرب\nتقاطع\nالصويره\n077...\nتحياتي"):
+    # if province was found on one line and the landmark/district was split word-by-word across adjacent lines,
+    # re-parse the joined non-phone, non-question lines so the complete address is never lost!
+    if fields.get('province') and not fields.get('address'):
+        addr_lines = []
+        for raw_ln in text.splitlines():
+            clean_ln = checkout.normalized(delivery_line(shipping_selection(raw_ln)[1])).strip(' .،,:')
+            if not clean_ln or checkout.phone_number(clean_ln) or LOCAL_MOBILE.fullmatch(clean_ln):
+                continue
+            if re.search(r'[؟?]|اريد|احجز|ثبتي|لون|قياس|وزن|سعر|بشرط|توصيل|اذا|(?<!\w)لو(?!\w)', clean_ln):
+                continue
+            if re.fullmatch(r'(?:تحياتي|شكرا|شكراً|مشكور[هة]?|تسلم(?:ين)?|تمام|اوكي?|ماشي|يعطيكم\s+العافي[هة])', clean_ln):
+                continue
+            addr_lines.append(raw_ln.strip())
+        if len(addr_lines) >= 2:
+            joined = ' '.join(addr_lines)
+            joined_parsed = checkout.contact_fields(joined, current)
+            if joined_parsed.get('address') and joined_parsed.get('province') == fields['province']:
+                fields['address'] = joined_parsed['address']
     return fields
 
 

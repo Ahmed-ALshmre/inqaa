@@ -223,12 +223,13 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
     memory = catalog_memory(db, catalog)
     focus = catalog.products.get(focus_id, {})
     clean = checkout.normalized(text)
-    excluded_cats = set(catalog_profile.excluded_types(text))
+    excluded_cats = set(catalog_profile.excluded_types(text)) | set(state.get('rejected_categories') or ())
+    rej_colors = set(state.get('rejected_colors') or ())
     category = catalog_profile.query_type(text)
     if category in excluded_cats:
         category = ''
     focus_excluded = bool(
-        excluded_cats and (
+        set(catalog_profile.excluded_types(text)) and (
             not focus
             or product_links._category(focus) in excluded_cats
             or catalog_profile.effective_family(focus) in excluded_cats
@@ -321,6 +322,10 @@ def relevant(db, catalog, state, focus_id, text, *, order_confirmed=False, reque
                 or catalog_profile.query_type(product.get('product_name', '')) in excluded_cats
             ):
                 continue
+            if rej_colors:
+                prod_cols = set(product_variants.colors(product.get('colors')))
+                if prod_cols and prod_cols <= rej_colors:
+                    continue
             if proactive in {'clearance_addon', 'basket_addon'}:
                 if (memory[product['product_id']]['unit_pieces'] != 1
                         or product.get('selection_mode') != focus.get('selection_mode')):

@@ -138,6 +138,10 @@ def requested_fields(text):
         fields.append('sizes')
     if re.search(r'\bhow\s+(?:much|many|men(?:y)?)\b|(?<!\w)(?:شكد|اشكد|جكد)\s+(?:راح\s+)?يسو[يى](?!\w)', clean):
         fields.append('price')
+    if (re.search(r'(?<!\w)واصل(?:ات|ين|[هة])?(?!\w)', clean)
+            and re.search(r'شكد|شگد|اشكد|كم|بيش|بكم|بشكد|سعر|حساب|قطعتين|\d+', clean)
+            and not re.search(r'ما\s*وصل|مو\s*واصل|ما\s*واصل|مت[ىي]\s+يوصل|يمت[هةى]\s+يوصل', clean)):
+        fields.extend(['price', 'delivery_fee'])
     if re.search(r'(?<!\w)(?:اكو|بي[ها]?|شنو|يا|عدكم|عندكم)\s*(?:لاوان|لاوات|الون)(?!\w)', clean):
         fields.append('colors')
     if re.search(r'(?:شوي\s+|تجي|يجي|يكون|لو|باللبس).{0,14}(?:راه[ييةه]+|ض[يي]?ك[هة]?|ضيق[هة]?)|'
@@ -192,7 +196,7 @@ def only_same_day_question(text):
             and set(requested_fields(text)) <= {'delivery_time'})
 
 
-def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text=''):
+def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='', excluded_categories=(), rejected_colors=()):
     clean=customer_copy.normalized(text)
     if not requested and not re.search(r'بديل|موديل\s*ثاني|موديلات\s*اخر|غير\s*موديل',clean):return None
     from .. import catalog_profile, product_variants
@@ -200,7 +204,8 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
     from ..product_links import _audience, _category
     source=catalog.get(focus) if focus else {}
     requested_cats = catalog_profile.query_types(text)
-    excluded_cats = set(catalog_profile.excluded_types(text))
+    excluded_cats = set(catalog_profile.excluded_types(text)) | set(excluded_categories or ())
+    rej_colors = set(rejected_colors or ())
     category = _category(source) if source else catalog_profile.query_type(text)
     if category in excluded_cats:
         category = ''
@@ -229,6 +234,10 @@ def alternatives(catalog,focus,text, *, requested=False, limit=5, history_text='
             cand_fam = catalog_profile.effective_family(product)
             if excluded_cats and (cand_fam in excluded_cats or _category(product) in excluded_cats):
                 continue
+            if rej_colors:
+                cand_colors = set(product_variants.colors(product.get('colors')))
+                if cand_colors and cand_colors <= rej_colors:
+                    continue
             if strict_cat:
                 if use_requested_cats and requested_cats:
                     if cand_fam not in requested_cats and _category(product) not in requested_cats:

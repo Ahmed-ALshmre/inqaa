@@ -205,7 +205,8 @@ def fact_recovery_parts(context):
                 price_part = f" ({item['price_summary']})" if item.get('price_summary') and item.get('stock') == 'available' else ''
                 if item.get('stock') == 'available' and 'sizes' in photo.get('requested_fields', []) and item.get('sizes'):
                     price_part = '، ' + item['sizes'] + (price_part if 'price' in photo['requested_fields'] else '')
-                prefix = f"رقم {item['photo_number']}، " if photo.get('missing_photo_numbers') else ''
+                prefix = (f"رقم {item['photo_number']}، "
+                          if photo.get('missing_photo_numbers') and not photo.get('native_reply_per_photo') else '')
                 out_lines.append(f"{prefix}{item['name']} {status}{price_part}." if prefix else f"{item['name']}: {status}{price_part}.")
             if not avail_items:
                 closing = 'للأسف هالقطع مخلصة حالياً، تحبين أقترحلج موديلات ثانية متوفرة بنفس العمر أو القياس؟'

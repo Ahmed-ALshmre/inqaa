@@ -90,9 +90,9 @@ def outage_recoverable_turn(context):
         clean_t,
     ):
         return dict(intent='continue')
-    # 2) Conditional same-day delivery turns recover deterministically so customer never gets silence/service_failure.
+    # 2) Conditional same-day / tomorrow delivery turns recover deterministically so customer never gets silence/service_failure.
     from .. import sales_answers as _sa
-    if _sa.same_day_delivery(text):
+    if _sa.same_day_delivery(text) or (constraint(text) or {}).get('kind') == 'delivery_deadline':
         return dict(intent='conditional' if constraint(text) else 'continue',
                     answer=dict(facts=[dict(product_id='@store', field='delivery_time')], question_field=None, goal='answer_and_advance'))
     # 3) All-in-one booking message (phone + address + clear selection) recovers cleanly during provider outage.

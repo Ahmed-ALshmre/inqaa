@@ -19,8 +19,8 @@ from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
 from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
-                     explicit_cancellation, photo_replaces_selection, preferred_clothing_size, purchase_declined, purchase_selected,
-                     referred_photo_color)
+                     explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, purchase_declined, purchase_selected,
+                     referred_photo_color, rejected_colors)
 from .orders import only_color_missing
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
                        outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
@@ -989,6 +989,39 @@ class Runtime:
                         reference = dict(status='known', source='image', product_id=multi_picks[0])
                     elif len(multi_picks) >= 2:
                         reference = dict(status='multiple', source='image', product_ids=multi_picks)
+                    elif (not multi_picks and pending_id != event_id
+                          and not pending.get('partial_album')
+                          and all(pending.get('positions') or ())
+                          and not purchase_declined(text_now)
+                          and not re.search(r'ثنينهم|ثنيهم|اثنينهم|كلهم|كلهن|قطعتين|موديلين', checkout.normalized(text_now))):
+                        # PDF Page 1/3/9: When 2+ photos were sent, 1+ are sold out, and ONLY ONE remains
+                        # available (matching any stated age), a singular follow-up ("شكد سعره؟") pivots directly to it!
+                        avail_only = []
+                        recent_age_txt = text_now
+                        if product_variants.child_age(recent_age_txt) is None:
+                            for row_m in self.store.db.execute(
+                                "SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message' ORDER BY id DESC LIMIT 6",
+                                (scope.key,),
+                            ).fetchall():
+                                t_m = json.loads(row_m[0]).get('text', '')
+                                if product_variants.child_age(t_m) is not None:
+                                    recent_age_txt = t_m
+                                    break
+                        pivot_age = product_variants.child_age(recent_age_txt)
+                        pivot_age_lbl = (f'{int(pivot_age) if float(pivot_age).is_integer() else pivot_age} سنوات'
+                                         if pivot_age is not None else '')
+                        for pid_av in pending_matched:
+                            prod_av = catalog.products.get(pid_av)
+                            if not prod_av or prod_av.get('status', 'active') != 'active':
+                                continue
+                            if product_albums.stock_state(prod_av) != 'available':
+                                continue
+                            if pivot_age_lbl and prod_av.get('selection_mode') == 'age':
+                                if product_variants.order_choice_error(prod_av, 'size', pivot_age_lbl):
+                                    continue
+                            avail_only.append(pid_av)
+                        if len(avail_only) == 1:
+                            reference = dict(status='known', source='image', product_id=avail_only[0])
             # An address/phone can finish the explicitly selected order even
             # if the intervening turn asked a question about a different photo.
             cart_products = {line['product_id'] for line in state['cart']}
@@ -1120,22 +1153,32 @@ class Runtime:
                 if active_upsell and active_upsell['product_id'] in catalog.products:
                     clean_u = checkout.normalized(text_now)
                     declines_u = bool(re.search(
-                        r'^(?:لا|لا\s*شكراً?|لا\s*حبيبتي|لا\s*عيني|ما\s*اريد|ماريد|كافي|يكفي|بس\s*هذا|بس\s*الطلب)',
+                        r'^(?:لا|لا\s*شكراً?|لا\s*حبيبتي|لا\s*عيني|ما\s*اريد|ماريد|كافي|يكفي|بس\s*هذا|بس\s*الطلب)'
+                        r'|ما\s*عندي\s*(?:اطفال|جهال|اولاد)|رايدت(?:ه|ها)\s*هدي[هة]|بس\s*هدي[هة]|ما\s*احتاج|مو\s*الي|مو\s*النا',
                         clean_u,
                     ))
                     gives_choice_u = bool(
-                        product_variants.child_age(text_now) is not None
-                        or direct_color(text_now)
-                        or direct_clothing_size(text_now)
-                        or product_variants.weight_answer(text_now)
-                        or product_variants.requested(text_now)['colors']
-                        or product_variants.requested(text_now)['sizes']
-                        or checkout.is_confirmation(text_now)
-                        or re.search(r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها)|وي[اه]?\s+(?:ال)?طلب|نعم|اي|اوكي?|تمام)', clean_u)
+                        not declines_u and (
+                            product_variants.child_age(text_now) is not None
+                            or direct_color(text_now)
+                            or direct_clothing_size(text_now)
+                            or product_variants.weight_answer(text_now)
+                            or product_variants.requested(text_now)['colors']
+                            or product_variants.requested(text_now)['sizes']
+                            or checkout.is_confirmation(text_now)
+                            or re.search(
+                                r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها)|وي[اه]?\s+(?:ال)?طلب|نعم|اي|اوكي?|تمام'
+                                r'|نفس\s+(?:ال)?صور[هة]|اللون\s+(?:اللي|الي)\s+بالصور[هة]|(?:هذا|هاي)\s+(?:ال)?لون)',
+                                clean_u,
+                            )
+                        )
                     )
-                    add_now = bool(re.search(r'(?<!\w)(?:و?ضيف\w*|اضيف\w*|اريد\w*|وي[اه]?\s+(?:ال)?طلب)', clean_u))
+                    add_now = bool(re.search(
+                        r'(?<!\w)(?:و?ضيف\w*|اضيف\w*|اريد\w*|وي[اه]?\s+(?:ال)?طلب|نفس\s+(?:ال)?صور[هة]|(?:هذا|هاي)\s+(?:ال)?لون\s+(?:اللي|الي)\s+بالصور[هة])',
+                        clean_u,
+                    ))
                     if declines_u or (gives_choice_u and not re.search(
-                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|صور|بشرط|اذا|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
+                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|(?:دز|ارسل|شوف|ورين|ممكن)\w*\s*صور|بشرط|اذا|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
                         return dict(
                             action='continue',
                             state_version=snap['version'],
@@ -1338,12 +1381,13 @@ class Runtime:
                 clean_now = checkout.normalized(text_now).replace('ؤ', 'و')
                 clean_now_cat = re.sub(r'(?<!\w)الاتراك', 'التراك', clean_now)
                 asked_cats = catalog_profile.query_types(clean_now_cat)
-                excluded_cats = set(catalog_profile.excluded_types(clean_now_cat))
+                excluded_cats = set(catalog_profile.excluded_types(clean_now_cat)) | set(state.get('rejected_categories') or ())
+                newly_excluded_cats = set(catalog_profile.excluded_types(clean_now_cat))
                 focus_cat = catalog_profile.effective_family(focus_product) if focus_product else ''
                 focus_name_cat = catalog_profile.query_type(focus_product.get('product_name', '')) if focus_product else ''
                 focus_cats = {c for c in (focus_cat, focus_name_cat) if c}
                 is_price_only_excl = bool(re.search(r'ثبت|احجز', clean_now))
-                if excluded_cats and not asked_cats and not is_price_only_excl:
+                if newly_excluded_cats and not asked_cats and not is_price_only_excl:
                     # Explicit negative category exclusion (e.g. "أريد غير القماصل" / "ما أريد قماصل"):
                     # clear any rejected focus/cart item in that excluded category and show ONLY non-excluded items!
                     age_years_ex = product_variants.child_age(text_now)
@@ -1376,6 +1420,7 @@ class Runtime:
                             if focus_cats & excluded_cats:
                                 cur_state['focus_product_id'] = None
                                 cur_state.pop('focus_source', None)
+                            cur_state['rejected_categories'] = sorted(set(cur_state.get('rejected_categories') or ()) | excluded_cats)
                             return {'cleared_excluded': sorted(excluded_cats)}
                         self.store.apply(scope, f'clear-excluded-cat:{event_id}', snap['version'],
                                          dict(event_id=event_id, excluded=sorted(excluded_cats)), _clear_excluded_cat)
@@ -1685,11 +1730,30 @@ class Runtime:
                 if has_pivot_cand:
                     decline = False
                     mismatch_soft_pivot = True
+            # Rejecting an offered secondary/add-on item ("لا ما أريده مو راح آخذ هذه") must NOT cancel
+            # an existing item already chosen in state['cart'] (PDF Page 33-34).
+            rejected_secondary_offer = False
+            if (decline or purchase_declined(text_now)) and state['cart'] and not state.get('order_id') and not explicit_cancellation(text_now):
+                cart_pids_now = {ln['product_id'] for ln in state['cart']}
+                secondary_target = bool(
+                    (focus and focus not in cart_pids_now)
+                    or last_reply.get('offered_match_ids')
+                    or last_reply.get('offered_single_product')
+                    or last_reply.get('clearance_addon')
+                    or last_reply.get('question_stage') in {'alternatives', 'visual-age-browse', 'stock-alternatives'}
+                )
+                if secondary_target and not re.search(r'(?:ال)?(?:طلب|حجز|اثنين|قطعتين|كل[ههم])', checkout.normalized(text_now)):
+                    decline = False
+                    rejected_secondary_offer = True
+            just_browsing = bool(text_turn and not state.get('order_id') and is_just_browsing(text_now))
+            scope_closed_now = bool(text_turn and not state.get('order_id') and is_scope_closed(text_now))
+            newly_rejected_colors = rejected_colors(text_now) if text_turn and not state.get('order_id') else []
+            newly_rejected_cats = catalog_profile.excluded_types(text_now) if text_turn and not state.get('order_id') else []
             if album_ids:
                 raw = dict(intent='buy' if photo_orders.requests_two_photos(text_now) else 'continue', changes=album_changes)
             elif addon_values:
                 raw = dict(intent='buy', changes=[dict(new_line=True, values=addon_values)])
-            elif addon_reply == 'keep':
+            elif addon_reply == 'keep' or rejected_secondary_offer or just_browsing:
                 raw = dict(intent='continue')
             elif mismatch_soft_pivot:
                 raw = dict(intent='continue')
@@ -1791,9 +1855,10 @@ class Runtime:
                 focus_product.get('size_system') != 'age'
                 or (focus_product.get('age_min_months') is not None and focus_product.get('age_max_months') is not None)
             )
+            age_resolved_text = product_variants.age_choice_text(text_now)
             if (size_mode == 'age' and focus and same_product and not state.get('order_id')
-                    and not re.search(r'(?:من\s+\d+\s+(?:الى|إلى|لـ?|ل)\s*\d+|\d+\s*[-–]\s*\d+)', text_now)
-                    and len(re.findall(r'(?:عمر[هها]?\s*)?\d+\s*(?:سن[هة]|سنوات|سنين|شهر|اشهر|أشهر)', text_now)) <= 1):
+                    and not re.search(r'(?:من\s+\d+\s+(?:الى|إلى|لـ?|ل)\s*\d+|\d+\s*[-–]\s*\d+)', age_resolved_text)
+                    and len(re.findall(r'(?:عمر[هها]?\s*)?\d+\s*(?:سن[هة]|سنوات|سنين|شهر|اشهر|أشهر)', age_resolved_text)) <= 1):
                 parsed_age = product_variants.child_age(text_now)
                 if parsed_age is not None and (
                         purchase_selected(text_now)
@@ -1807,6 +1872,26 @@ class Runtime:
                         age_lbl = f'{int(parsed_age) if float(parsed_age).is_integer() else parsed_age} سنوات'
                         if not product_variants.order_choice_error(focus_product, 'size', age_lbl):
                             explicit_size = age_lbl
+            stated_photo_age_months = None
+            if size_mode == 'age' and focus and not state.get('order_id'):
+                photo_parsed_age = product_variants.child_age(text_now)
+                if photo_parsed_age is not None and len(product_variants.child_ages(text_now)) == 1:
+                    stated_photo_age_months = round(float(photo_parsed_age) * 12)
+                elif (explicit_age_months is None and same_product
+                      and (chosen_color or photo_choice or purchase_selected(text_now) or bool(captured.get('fields')))):
+                    saved_age_rec = state.get('stated_child_age_months')
+                    if isinstance(saved_age_rec, dict) and saved_age_rec.get('product_id') == focus and saved_age_rec.get('age_months'):
+                        if has_age_bounds:
+                            explicit_age_months = int(saved_age_rec['age_months'])
+                    elif {'phone', 'address'} <= set(captured.get('fields') or ()) and has_age_bounds and not state['cart']:
+                        # Live Bug #1 (rev#18837): Customer gave age on prior turn ("عمر5\nسنه") then sent full
+                        # address+phone without repeating age -> recover single valid age from recent customer turns!
+                        for prev_m in reversed(context['recent_messages'][:-1][-4:]):
+                            if prev_m.get('actor') == 'customer':
+                                p_age = product_variants.child_age(prev_m.get('text', ''))
+                                if p_age is not None and len(product_variants.child_ages(prev_m.get('text', ''))) == 1:
+                                    explicit_age_months = round(float(p_age) * 12)
+                                    break
             for attempt in range(45):  # Bounded local stripping of unavailable choices, never 45 model calls.
                 try:
                     plan=clean_plan(raw)
@@ -1997,9 +2082,19 @@ class Runtime:
                                 price=session_cart.quote(scope,self.orders.delivery_fee(scope.store,province) if province else None)
                             except ValueError:pass  # A partial package needs quantity clarification.
                         keep_draft = separate_product and not commands and not purchase_declined(text_now)
-                        withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot else apply_intent(
+                        withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot or rejected_secondary_offer or just_browsing else apply_intent(
                             state,plan,event_id,evidence,price,last_reply,
                             confirmed_color_correction=confirmed_color_correction)
+                        if rejected_secondary_offer and state['cart']:
+                            state['focus_product_id'] = state['cart'][0]['product_id']
+                        if scope_closed_now:
+                            state['upsell_closed'] = True
+                        if newly_rejected_colors:
+                            state['rejected_colors'] = sorted(set(state.get('rejected_colors') or ()) | set(newly_rejected_colors))
+                        if newly_rejected_cats:
+                            state['rejected_categories'] = sorted(set(state.get('rejected_categories') or ()) | set(newly_rejected_cats))
+                        if stated_photo_age_months is not None and focus:
+                            state['stated_child_age_months'] = dict(product_id=focus, age_months=stated_photo_age_months)
                         fit_checkout = bool(discussed_size and commands and not business_feedback and not withdrawn)
                         if fit_checkout:
                             state['purchase_event'] = event_id
@@ -2060,7 +2155,7 @@ class Runtime:
                         return dict(plan=plan,invalid_fields=invalid_fields,business_feedback=business_feedback,
                                     quote=None if keep_draft else price,recovered=recovered,withdrawn=withdrawn,
                                     separate_photo_product=keep_draft,contact_turn=contact_turn,
-                                    fit_checkout=fit_checkout,
+                                    fit_checkout=fit_checkout, just_browsing=just_browsing,
                                     photo_choice=photo_choice, alternatives_requested=alternatives_requested,
                                     consultant_guidance=used_backup)
                     saved=self.store.apply(scope,key,snap['version'],dict(event_id=event_id),apply_proposal)['result']
@@ -2083,6 +2178,15 @@ class Runtime:
                     repair=getattr(type(self.decide),'repair',None)
                     if recovered:
                         if used_backup:
+                            # Live Bug #1 (rev#18837): If customer already supplied complete contact info
+                            # (phone+address) for a clear focused item with known age/size, never drop the sale
+                            # on a malformed backup change — fall back to a clean grounded plan!
+                            if ({'phone', 'address'} <= set(captured.get('fields') or ())
+                                    and focus and same_product and not state.get('order_id')
+                                    and (explicit_age_months is not None or explicit_size or weight or state['cart'])):
+                                raw = dict(intent='buy', changes=[], contact={}, answer={})
+                                used_backup = None
+                                continue
                             raise BackupFailed('backup_plan_invalid') from exc
                         raise DecisionRejected('decision_tools_invalid_after_repair') from None
                     if repair is None and not self.backup:
@@ -2170,6 +2274,7 @@ class Runtime:
                            staff_stock_conflict=staff_stock_conflict, waiting_for_color=waiting_for_color,
                            variant_stock_feedback=saved.get('variant_stock_feedback'),
                            mismatch_soft_pivot=mismatch_soft_pivot,
+                           just_browsing=saved.get('just_browsing', False),
                            state_version=version)
         outcome['state_version'] = version + 1
         self.store.apply(scope, key + ':done', version, dict(event_id=event_id), lambda state: dict(outcome=outcome))

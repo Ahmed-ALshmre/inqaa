@@ -216,6 +216,45 @@ def purchase_selected(text):
                   r'|شلون|بشكد|شكد\s*(?:سعر|واص|(?:راح\s+)?يسو[يى])',value))
 
 
+def rejected_colors(text):
+    """Return colors explicitly rejected by the customer (e.g. 'ما أريد كله أسود', 'مو أسود', 'غير التركوازي')."""
+    value = product_variants.color_text(text)
+    rejected = []
+    for match in product_variants.COLOR_RE.finditer(value):
+        before = value[max(0, match.start() - 28):match.start()]
+        after = value[match.end():match.end() + 24]
+        if (re.search(r'(?:مو|لا|ما)\s*(?:اريد\s*)?(?:كل[هة]\s*)?(?:ال)?(?:لون\s*)?$', before)
+                or re.search(r'(?<!\w)(?:ب?غير|عدا|باستثناء|سوى|بلا|بدون)\s*(?:(?:ال)?لون\s*)?$', before)
+                or re.match(r'\s+(?:ما\s*اريد(?:ه|ها)?|مو\s+مرغوب)(?:\s|[،,.!?؟]|$)', after)):
+            color = product_variants.ALIASES[match[1]]
+            if color not in rejected:
+                rejected.append(color)
+    return rejected
+
+
+def is_just_browsing(text):
+    """Customer explicitly states they are only browsing/looking right now (stop booking push)."""
+    value = normalized(text).strip(' .!؟?،🌷🌹❤')
+    if re.search(r'احجز|ثبت|اطلب|دز(?:لي|يلي)|ارسل(?:لي|يلي)', value):
+        return False
+    return bool(re.search(
+        r'(?<!\w)(?:اي\s+)?بس\s+(?:دا?اشوف|داشوف|اشوف|اتفرج|استفسر|اسال|دا?اتفرج)(?!\w)',
+        value,
+    ))
+
+
+def is_scope_closed(text):
+    """Customer explicitly closes the scope of their order (stop all extra suggestions/upsells)."""
+    value = normalized(text).strip(' .!؟?،🌷🌹❤')
+    if re.search(r'[؟?]|غير\s*موديل|موديل\s*ثاني|بعد\s+شنو|اكو\s+بعد', value):
+        return False
+    return bool(re.search(
+        r'(?<!\w)(?:بس\s+(?:ال)?(?:قطعتين|قطعه|هذا|هاي|هذي|هذه|هذني|هذول|ذني|الطلب)(?:\s+(?:احجز(?:ي|يلي)?|ثبت(?:ي|يلي)?|اريد(?:ه|ها|هم|هن)?|عفي[هة]|حبيبتي|عيوني|فقط))?'
+        r'|كافي\s+(?:بس\s+)?(?:هذا|هاي|هذني|القطعتين)|لا\s+تضيف(?:ين)?\s+شي)(?!\w)',
+        value,
+    ))
+
+
 def purchase_declined(text):
     value = normalized(text)
     if _iraqi_affirmative_la_arid(value):
@@ -223,6 +262,11 @@ def purchase_declined(text):
     if re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value):
         return True
     if re.search(r'ما\s*اريد|لا\s*اريد', value) and not color_correction(value):
+        # Rejecting a specific color ("ما أريد كله أسود") or garment category ("ما أريد تنورة وبلوز ردت فساتين")
+        # narrows/pivots preferences rather than cancelling the entire conversation/order.
+        from .. import catalog_profile as _cp
+        if rejected_colors(value) or _cp.excluded_types(value):
+            return False
         return True
     if (re.search(r'لا\s+(?:ال)?لون\s+ولا\s+(?:ال)?قياس\s+(?:يرهم|يناسب)|(?:ما\s*يرهم|ما\s*يناسب)(?:\s+(?:لي|الي|النا))?(?:\s|$|[.!،])', value)
             and not re.search(r'غير\s+موديل|موديل\s+ثاني|بديل|اكو|عندكم|عدكم|شوفي|دزي|دور|وريني|[؟?]', value)):
