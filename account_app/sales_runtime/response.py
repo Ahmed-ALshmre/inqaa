@@ -19,6 +19,10 @@ from .known_facts import (
     extract_answer_first_topics, is_kurdish, kurdish_instruction,
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
+from .second_item import (
+    build_second_item_offer_parts, build_two_children_parts,
+    declined_second_item, real_two_piece_offer, second_item_already_offered,
+)
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
@@ -1157,6 +1161,50 @@ class Responses:
         if photo_choice and photo_choice['product_id'] != focus:
             photo_choice = None
         product_unresolved = not focus and not lines
+        from .contact import declarations as _decl_contact
+        has_contact_in_turn = bool(_decl_contact(current, state.get('contact') or {}))
+        # Task 9: Two child ages mentioned ("عمر 4 وعمر 7") -> propose 1 piece per age & exact total via pricing.py
+        if (not state.get('order_id') and not photo_prefix and not has_contact_in_turn
+                and len(product_variants.child_ages(current)) >= 2
+                and store_flag_enabled(self.store.db, scope.store, 'sales_second_item_offer_enabled', default=True)):
+            fee_two = None
+            fees_map_two = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            if fees_map_two:
+                prov_two = destination(current) or state['contact'].get('province') or state.get('quote_province')
+                fee_two = fees_map_two.get(prov_two)
+                if fee_two is None and len(set(fees_map_two.values())) == 1:
+                    fee_two = next(iter(fees_map_two.values()))
+            two_kids_parts = build_two_children_parts(
+                self.store.db, scope.store, catalog, product, current,
+                product_photos=self.product_photos, delivery_fee=fee_two,
+                gender=self._customer_gender(scope, current, messages),
+            )
+            if two_kids_parts:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], two_kids_parts[:5])
+        # Task 9: Second-item offer (max ONCE per conversation, never after refusal, only when real 2-piece offer exists)
+        if (product and not state.get('order_id') and not photo_prefix
+                and not has_contact_in_turn and not state['contact'].get('phone')
+                and len(lines) == 1 and sum(int(l.get('quantity') or 1) for l in lines) == 1
+                and not any(f.startswith('cart.') for f in readiness['missing_fields'])
+                and not readiness['conditions']
+                and not declined_second_item(current)
+                and not second_item_already_offered(accepted, state)
+                and store_flag_enabled(self.store.db, scope.store, 'sales_second_item_offer_enabled', default=True)
+                and real_two_piece_offer(product)):
+            fee_sec = None
+            fees_map_sec = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            if fees_map_sec:
+                prov_sec = destination(current) or state['contact'].get('province') or state.get('quote_province')
+                fee_sec = fees_map_sec.get(prov_sec)
+                if fee_sec is None and len(set(fees_map_sec.values())) == 1:
+                    fee_sec = next(iter(fees_map_sec.values()))
+            sec_parts = build_second_item_offer_parts(
+                self.store.db, scope.store, catalog, product, state,
+                product_photos=self.product_photos, delivery_fee=fee_sec,
+                gender=self._customer_gender(scope, current, messages),
+            )
+            if sec_parts:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], sec_parts[:5])
         # Task 4.3: General age/gender browsing query ("شنو عندكم لعمر X" / Turn-1 no-ad age inquiry):
         # return top 3-4 genuinely in-stock products ranked by 14d sales with photos and prices!
         age_q_rng = child_size_index.parse_age_range(current)
