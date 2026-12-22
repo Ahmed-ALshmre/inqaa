@@ -1,0 +1,192 @@
+"""Synthetic replays of the conversations that failed on 22 December (no customer data)."""
+import json
+import unittest
+from unittest.mock import patch
+
+from account_app import app as m, checkout, child_availability, product_variants
+from account_app.sales_runtime import live
+from account_app.sales_runtime.contracts import DecisionRejected
+from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
+from account_app.sales_runtime.known_facts import detect_post_sale_intent
+from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
+from account_app.tests import test_sales_runtime_live as live_fixtures
+
+
+def model(pid, name, kind, audience, sizes, price, **extra):
+    return dict(dict(product_id=pid, store_id='baraah-kids', product_name=name, product_type=kind,
+                     audience=audience, sizes=sizes, price=str(price), colors='أسود', stock='متوفر',
+                     status='active', ad_ids=[], variant_stock=[], fabric='قطن',
+                     image_url=f'https://catalog.test/{pid}.jpg'), **extra)
+
+
+CATALOG = [
+    model('D1', 'فستان تجريبي', 'dresses', 'girls', 'من 1 الى 3 سنوات', 10000),
+    model('S1', 'طقم تجريبي', 'sets', 'girls', 'من 2 الى 6 سنوات', 13000),
+    model('T1', 'تراك تجريبي', 'tracksuits', 'boys', 'من 1 الى 3 سنوات', 9000),
+    model('J1', 'قمصلة خضراء', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000),
+    model('J2', 'قمصلة وردة', 'outerwear', 'girls', 'من 5 الى 10 سنة', 18000),
+    model('J3', 'قمصلة تصفية', 'outerwear', 'boys', 'من 6 الى 8 سنة', 12000),
+]
+
+
+class ConversationTests(unittest.TestCase):
+    setUp = replay_fixtures.HandoffReplayTests.setUp
+    tearDown = replay_fixtures.HandoffReplayTests.tearDown
+    replay = replay_fixtures.HandoffReplayTests.replay
+    send = replay_fixtures.HandoffReplayTests.send
+    text = replay_fixtures.HandoffReplayTests.text
+
+    def start(self):
+        self.replay(store='baraah-kids')
+        self.products[:] = [dict(p) for p in CATALOG]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+
+    def pending(self):
+        return self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0]
+
+    def mode(self):
+        return self.entry.store.snapshot(self.scope)['data']['control_mode']
+
+    def test_mosul_delivery_question_is_not_a_late_order(self):
+        for text in ('اكو توصيل للموصل', 'توصلون الموصل؟', 'التوصيل لموصل شكد'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                result, parts = self.send(text, ad=False)
+                self.assertNotEqual('order_tracking', result.get('reason'), result)
+                self.assertNotIn('نتابع طلب', self.text(parts))
+
+    def test_late_order_still_reaches_tracking(self):
+        for text in ('ما وصل الطلب', 'ماوصلني', 'وموصلت', 'لهسه موصل', 'الطلب موصل', 'اذا موصل بالموعد ماريده'):
+            self.assertEqual('order_tracking', detect_post_sale_intent(text), text)
+        self.assertTrue(checkout.is_existing_order_followup('الطلب موصل'))
+        self.assertFalse(checkout.is_existing_order_followup('اريد طلب توصيل للموصل'))
+        self.start()
+        result, _ = self.send('ما وصل الطلب', ad=False)
+        self.assertEqual('order_tracking', result['reason'])
+
+    def test_return_question_before_buying_is_answered(self):
+        for text in ('اكو ترجيع؟', 'اذا متعجبنا نرجعها', 'اذا مارهم عادي ارجعه'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('continue', result['action'], result)
+                self.assertIn('قبل الدفع', self.text(parts))
+                self.assertEqual('active', self.mode())
+                self.assertEqual(0, self.pending())
+
+    def test_exchange_and_received_piece_still_go_to_staff(self):
+        for text in ('اكو استبدال اذا ما عجبني؟', 'اريد ارجع القطعة', 'وصلني غلط اكو ترجيع', 'اذا رهم اخذه'):
+            self.assertFalse(prepurchase_return_question(text), text)
+        self.start()
+        result, _ = self.send('اكو استبدال اذا ما عجبني؟', ad=False)
+        self.assertEqual(('human', 'exchange_or_return'), (result['action'], result['reason']))
+
+    def test_unknown_photo_then_garment_shows_only_that_garment(self):
+        self.start()
+        self.send('السلام عليكم اريد قمصله', ad=False)
+        self.send('', kind='image', refs=['unknown-photo'], ad=False)
+        _, parts = self.send('دزيتلكم الصوره', ad=False)
+        reply = self.text(parts)
+        self.assertNotIn('فستان', reply)
+        self.assertNotIn('تراك', reply)
+        self.assertTrue(all(p['product_id'].startswith('J') for p in parts if p['type'] == 'image'), parts)
+
+    def test_need_filters_audience_age_and_reports_no_match(self):
+        self.start()
+        self.send('اريد قمصلة ولادي عمر 5 سنوات', ad=False)
+        rows, known = self.entry.responses.options_for_need(
+            self.scope, self.entry.load_catalog('baraah-kids'), 'شنو المتوفر')
+        self.assertTrue(known)
+        self.assertEqual(['J1'], [p['product_id'] for p, _ in rows])
+        rows, known = self.entry.responses.options_for_need(
+            self.scope, self.entry.load_catalog('baraah-kids'), 'لا اريد عمر 15 سنة')
+        self.assertEqual(([], True), (rows, known))
+
+    def test_price_label_selects_the_model_for_this_child(self):
+        self.start()
+        self.send('اريد قمصله ولاديه', ad=False)
+        state = self.entry.store.snapshot(self.scope)['data']
+        catalog = self.entry.load_catalog('baraah-kids')
+        self.assertEqual(['J1'], self.entry.runtime.models_by_price_label(
+            self.scope, catalog, state, 'اريد القمصلة ام ١٨'))
+        self.send('ولادي قمصلة ام ١٨', ad=False)
+        self.assertEqual('J1', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
+
+    def test_price_label_picks_among_offered_models(self):
+        self.start()
+        catalog = self.entry.load_catalog('baraah-kids')
+        pick = self.entry.runtime.resolved_multi_photo_picks
+        self.assertEqual(['J1'], pick(catalog, ['J1', 'J3'], 'ام ١٨'))
+        self.assertEqual(['J3'], pick(catalog, ['J1', 'J3'], 'دزيلي شكله ابو 12'))
+        self.assertEqual(set(), price_labels('ام 5 سنوات'))
+        self.assertEqual(set(), price_labels('غالية ب18'))
+        self.assertEqual(set(), price_labels('ام علي 07700000018'))
+
+    def test_failed_decision_keeps_the_chat_open_for_the_next_message(self):
+        self.start()
+        failure = DecisionRejected('backup_model_failed')
+        with patch.object(self.entry.runtime, 'turn', side_effect=failure):
+            result, _ = self.send('اريد وحده', ad=False)
+        self.assertEqual('needs_review', result['action'])
+        self.assertEqual((1, 'active'), (self.pending(), self.mode()))
+        result, _ = self.send('اكو ترجيع؟', ad=False)
+        self.assertEqual('continue', result['action'], result)
+
+
+class AgeTests(unittest.TestCase):
+    def test_written_ages(self):
+        for text, expected in (
+                ('٧ـ٨سنوات', [8]), ('عمر 7-8 سنوات', [8]), ('11و10سنه', [11, 10]), ('8 و 10 سنوات', [8, 10]),
+                ('6ونص', [6.5]), ('واحد ٦ واللخ ٩', [6, 9]), ('6 سنوات و 3 اشهر', [6.25]),
+                ('عدد 2 و 5 سنوات', [5]), ('من 5 الى 10 سنوات', [])):
+            self.assertEqual(expected, product_variants.child_ages(text), text)
+
+    def test_warehouse_list_keeps_the_missing_size_missing(self):
+        years = product_variants.size_data('7 سنوات، 8 سنوات، 10 سنوات')['years']
+        self.assertEqual([(7, 8), (10, 10)], years)
+        shown = product_variants.display('7 سنوات، 8 سنوات، 10 سنوات', 'sizes')
+        self.assertEqual(years, product_variants.size_data(shown)['years'])
+        self.assertEqual([(7, 10)], product_variants.size_data('من 7 سنوات إلى 10 سنوات')['years'])
+        self.assertEqual([(5, 10)], product_variants.size_data('من 5 الى 10 سنة')['years'])
+
+    def test_sold_out_age_gets_an_alternative_not_silence(self):
+        source = model('J4', 'قمصلة مدرسية', 'outerwear', 'children', '7 سنوات، 8 سنوات، 10 سنوات', 17000)
+        reply = child_availability.reply(source, [source, *CATALOG], 'متوفر عمر ٥سنوات')
+        self.assertFalse(reply['requires_human'])
+        self.assertIn('لعمر 5 سنوات مو ضمن قياساته', reply['reply'])
+        self.assertIn('قمصلة خضراء', reply['reply'])
+        self.assertIn('لعمر 9 سنوات مو ضمن قياساته',
+                      child_availability.reply(source, [source], 'متوفر عمر 9 سنوات')['reply'])
+
+
+class EnrollTests(unittest.TestCase):
+    sender = live_fixtures.LiveSalesRuntimeTests.sender
+    setUp = live_fixtures.LiveSalesRuntimeTests.setUp
+    post = live_fixtures.LiveSalesRuntimeTests.post
+    start_patch = live_fixtures.LiveSalesRuntimeTests.start_patch
+    incoming = live_fixtures.LiveSalesRuntimeTests.incoming
+
+    def routed_with(self, reason):
+        with m.app.app_context():
+            db = m.get_db()
+            db.execute("INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at) "
+                       "VALUES(?,'khuyoot','x',?,'pending','2026-12-22T14:00:00+03:00')", (self.sender, reason))
+            db.commit()
+        self.incoming(10, 'متوفر؟')
+        with m.app.app_context():
+            return live.route(m.get_db(), self.sender) is not None
+
+    def test_note_from_a_switched_off_store_does_not_divert_the_chat(self):
+        self.assertTrue(self.routed_with('AI متوقف (ai_globally_disabled); رسالة جديدة من الزبون تحتاج تدخل بشري'))
+
+    def test_real_staff_review_still_diverts(self):
+        self.assertFalse(self.routed_with('خدمة مطلوبة: exchange_or_return'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -8,7 +8,7 @@ import re
 import time
 from copy import deepcopy
 
-from .. import catalog_profile, checkout, pricing, product_albums, product_links, product_variants, sales_intelligence, variant_inventory
+from .. import catalog_profile, checkout, child_size_index, pricing, product_albums, product_links, product_variants, sales_intelligence, variant_inventory
 from ..sales_recovery import alternative_photo_request, clearance_addon_answer
 from .backup import BackupFailed, consult, failure_code
 from .cart import CartService
@@ -19,7 +19,7 @@ from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
 from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
-                     explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, purchase_declined, purchase_selected,
+                     explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
                      referred_photo_color, rejected_colors)
 from .orders import only_color_missing
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
@@ -628,6 +628,8 @@ class Runtime:
             raw_n = int(m_pr.group(1)) * 1000 if m_pr.group(1) else int(m_pr.group(2))
             if 1000 <= raw_n <= 500000:
                 asked_prices.add(raw_n)
+        # «ام 18» names the offered model that costs 18 thousand.
+        asked_prices |= price_labels(clean) & set(price_map.values())
         if not collective and not on_photo_turn and (asked_aud or asked_prices):
             aud_price_hits = [
                 pid for pid in valid
@@ -691,6 +693,39 @@ class Runtime:
                 return []
             return picked
         return []
+
+    def models_by_price_label(self, scope, catalog, state, text):
+        labels = price_labels(text)
+        if not labels:
+            return []
+        recent = [text] + [json.loads(row[0]).get('text') or '' for row in self.store.db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+               ORDER BY id DESC LIMIT 8""", (scope.key,))]
+        quoted = ' '.join(checkout.normalized(json.loads(row[0]).get('text') or '') for row in self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 4",
+            (scope.key,)))
+        facts = state.get('known_facts') or {}
+        families = next(filter(None, map(catalog_profile.query_types, recent)), None) or facts.get('category_interest') or []
+        # A number alone is not a price: it was quoted by us, or names a garment here.
+        labels = {n for n in labels if re.search(rf'(?<!\d){n // 1000}\s*(?:الف|الاف)', quoted)
+                  or catalog_profile.query_types(text)}
+        audience = (next(filter(None, map(catalog_profile.query_audience, recent)), '')
+                    or child_size_index.child_audience(facts))
+        age = next((a for a in map(product_variants.child_age, recent) if a), None)
+        found = []
+        for pid, product in catalog.products.items():
+            if product.get('status', 'active') != 'active' or product_albums.stock_state(product) != 'available':
+                continue
+            try:
+                price = pricing.terms(product)[1]
+            except Exception:
+                continue
+            if (price not in labels or (families and catalog_profile.effective_family(product) not in families)
+                    or (audience and not catalog_profile.compatible_audience(product_links._audience(product), audience))
+                    or (age and not child_size_index.available_for_age(product, round(float(age) * 12)))):
+                continue
+            found.append(pid)
+        return found
 
     def requested_photo_pair(self, scope, event_id, state, text):
         clean_p = checkout.normalized(text or '').strip(' .،!؟?')
@@ -934,6 +969,16 @@ class Runtime:
                           and not re.search(r'غير موديل|موديل ثاني|غير هذ', checkout.normalized(text_now))):
                         return dict(action='continue', state_version=snap['version'],
                                     shown_alternatives=offered)
+            # «ام ١٨» after a price was quoted without attached models: find it in
+            # the stocked catalogue for the garment and child already discussed.
+            if (not media and not pending and not state.get('cart') and not state.get('order_id')
+                    and not evidence['payload'].get('ad') and not purchase_declined(text_now)
+                    and reference.get('source') not in {'product_link', 'staff', 'ad', 'presentation'}):
+                named = self.models_by_price_label(scope, catalog, state, text_now)
+                if len(named) == 1:
+                    reference = dict(status='known', source='presentation', product_id=named[0])
+                elif 2 <= len(named) <= 4:
+                    return dict(action='continue', state_version=snap['version'], shown_alternatives=named)
             add_media = media
             if (state.get('order_id') and not media and not evidence['payload'].get('ad')
                     and re.search(r'(?<!\w)(?:هذا|هذي|هاي|هاذا|الصوره|الصورة)(?!\w)', text_now)):

@@ -379,8 +379,20 @@ def unresolved_condition(history, text=''):
     return pending
 
 
+_LATE_WORD = r'(?:طلبي|الطلب|طلبيتي|طلبيه|الطلبي[هة]|حجزي|لهسه|هسه|لحد|بعده|شو|ليش|اذا|اذه|بالموعد|بالوقت)'
+
+
+def mask_mosul(clean):
+    """Name the province where «موصل» is the city, so it never reads as "ما وصل"."""
+    clean = re.sub(r'(?<!\w)(?:و|ف)?(?:ال|لل|بال|عال|ل|ب)موصل(?!\w)', 'نينوى', clean)
+    late = re.search(_LATE_WORD + r'\s+موصل(?!\w)|(?<!\w)موصل\s+' + _LATE_WORD + r'(?!\w)', clean)
+    if late and not re.search(r'توصيل|توصلون|توصلو|محافظ|شكد|سعر|بكم', clean):
+        return clean
+    return re.sub(r'(?<!\w)موصل(?!\w)', 'نينوى', clean)
+
+
 def is_existing_order_followup(text):
-    clean = normalized(text)
+    clean = mask_mosul(normalized(text))
     if (re.search(r'(?:كيف(?:ي[هة])?|شلون|طريق[هة])\s+(?:الطلب|الحجز|اطلب|احجز)',clean)
             and not re.search(r'طلبت|طلبي(?:تي|ه)?(?!\w)|وصيت|حجزت|حاجز[هة]|موصي[هة]|ما\s*وصل|مو\s*وصل|تاخر|تأخر|صارلي',clean)):
         return False  # "كيفية الطلب ... مكانكم وين" describes a new purchase.

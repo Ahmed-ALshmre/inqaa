@@ -31,7 +31,7 @@ from .second_item import (
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
-from .intent import constraint, direct_clothing_size, direct_color, purchase_selected
+from .intent import constraint, direct_clothing_size, direct_color, prepurchase_return_question, purchase_selected
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
 from .recovery import catalog_photo_request, clothing_size_label, skirt_length_request, split_color_photo_request, weight_fit
 from .wording import checkout_question, fact_recovery_parts, format_delivery_time, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
@@ -117,6 +117,38 @@ class Responses:
             return []
         return [*photos, dict(type='text', question_field='product',
                               text='تدللين، هاي موديلات بغير هاللون 🌷 يا موديل عجبج منهم؟')]
+
+    def options_for_need(self, scope, catalog, text, *, limit=3):
+        """Available models for what this customer asked for: garment, child, age and colours.
+
+        Returns (rows, known). `known` is False when nothing was stated yet, and
+        an empty list with known=True means no stocked model fits.
+        """
+        facts = self.store.snapshot(scope)['data'].get('known_facts') or {}
+        recent = [text or ''] + [json.loads(row[0]).get('text') or '' for row in self.store.db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+               ORDER BY id DESC LIMIT 8""", (scope.key,))]
+        latest = lambda read: next((value for value in map(read, recent) if value), None)
+        families = latest(catalog_profile.query_types) or list(facts.get('category_interest') or [])[-1:]
+        if set(families) & {'sets', 'tracksuits'}:
+            families = list(dict.fromkeys([*families, 'sets', 'tracksuits']))
+        audience = latest(catalog_profile.query_audience) or child_size_index.child_audience(facts)
+        age = latest(product_variants.child_age)
+        children = facts.get('children') or []
+        months = round(float(age) * 12) if age else (children[-1].get('age_months') if children else None)
+        if not (families or audience or months):
+            return [], False
+        rows, seen = [], set()
+        for family in families or ['']:
+            for product in child_size_index.rank_alternatives(
+                    self.store.db, scope.store, catalog.products, known_facts=facts, age_months=months,
+                    audience=audience, requested_category=family, strict_category=bool(family), limit=limit):
+                photo = (self.product_photos(product, [])[:1] or [None])[0] if self.product_photos else None
+                key = (photo or {}).get('url') or product['product_id']
+                if key not in seen:
+                    seen.add(key)
+                    rows.append((product, photo))
+        return rows[:limit], True
 
     def _age_matched_photos(self, catalog, text, messages, *, exclude_id=None, limit=3):
         """Find up to `limit` available catalog items with real photos matching the child's age, category, color, and live warehouse stock."""
@@ -253,7 +285,7 @@ class Responses:
             return []
         # Never pitch an upsell if the customer's current message is a complaint, delay, cancellation, or return!
         try:
-            cur_ev_txt = checkout.normalized(self.store.evidence(scope, turn_id)['payload'].get('text') or '')
+            cur_ev_txt = checkout.mask_mosul(checkout.normalized(self.store.evidence(scope, turn_id)['payload'].get('text') or ''))
             if re.search(r'ماكو\s+(?:ال)?طلب|موصل|ما\s*وصل|تاخر|ات[اأ]خر|وين\s+(?:ال)?طلب|شنو\s+الوضع|الغي|الغاء|تبديل|استبدال|ارجاع|ترجيع', cur_ev_txt):
                 return []
         except Exception:
@@ -736,7 +768,8 @@ class Responses:
             and not re.search(r'استبدال|تبديل|نبدل|ابدل|تبدل', clean)
         )
         if (mode == 'continue' and not snap['data'].get('order_id')
-                and (re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean) or is_door_refusal_faq)
+                and (re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean) or is_door_refusal_faq
+                     or (prepurchase_return_question(current) and not re.search(r'قياس|مقاس|صور', clean)))
                 and not re.search(r'اجاني|وصلني|جاني|جتني|غلط|مبدلين|تالف|مشكوك|طلبي|حجزي|اشتريت|استلمت|رجعيلي|رجعولي', clean)):
             g_faq = self._customer_gender(scope, current, messages)
             focus_faq_id = snap['data'].get('focus_product_id')
@@ -3422,7 +3455,9 @@ class Responses:
                     return []
                 rescue_hits = []
                 if self.product_photos:
-                    if current.strip() and product_variants.child_age(current) is not None:
+                    need_rows, need_known = self.options_for_need(scope, catalog, current)
+                    rescue_hits = [(p, ph) for p, ph in need_rows if ph]
+                    if not rescue_hits and current.strip() and product_variants.child_age(current) is not None:
                         rescue_hits = self._age_matched_photos(catalog, current, messages, limit=3)
                     if not rescue_hits and current.strip():
                         asked_fams = catalog_profile.query_types(current)
@@ -3442,7 +3477,7 @@ class Responses:
                                         break
                                 if len(rescue_hits) >= 3:
                                     break
-                    if not rescue_hits:
+                    if not rescue_hits and not need_known:
                         seen_u = set()
                         for p_cat in catalog.products.values():
                             if p_cat.get('status', 'active') != 'active' or product_albums.stock_state(p_cat) != 'available':

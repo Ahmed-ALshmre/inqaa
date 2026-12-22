@@ -10,7 +10,7 @@ from .cart import Catalog
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
-from .intent import explicit_cancellation, exchange_or_return_request
+from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_return_question
 from .known_facts import detect_post_sale_intent, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
@@ -102,7 +102,8 @@ class Entrypoint:
                     (scope.sender,scope.store,self.store.evidence(scope,event_id)['payload'].get('text',''),
                      'مراجعة تقنية بعد استنفاد تصحيح القرار: '+str(error),
                      datetime.now(ZoneInfo('Asia/Baghdad')).isoformat())).lastrowid
-                state['control_mode']='human'
+                if not store_flag_enabled(self.store.db, scope.store, 'sales_failed_turn_stays_active', default=True):
+                    state['control_mode']='human'
             self.store.db.execute('''INSERT INTO sales_v2_incidents
                 (scope,event_id,category,error_code,review_id,created_at) VALUES(?,?,?,?,?,?)''',
                 (scope.key,event_id,category,incident_code,review_id,time.time()))
@@ -161,6 +162,10 @@ class Entrypoint:
             return dict(action='human', event_id=event['id'])
         if actor != 'customer' or not ai_enabled:
             return dict(action='skipped', event_id=event['id'])
+        failed = self.store.db.execute('SELECT result FROM sales_v2_operations WHERE scope=? AND operation_key=?',
+                                       (scope.key, f"failure:{event['id']}:invalid_decision")).fetchone()
+        if failed:
+            return json.loads(failed[0])  # Redelivery of a turn already handed to staff.
         state = self.store.snapshot(scope)['data']
         if state['control_mode'] != 'active':
             resume_signal = can_auto_resume(
@@ -216,7 +221,7 @@ class Entrypoint:
                     return self.handoff_service(scope, event['id'], 'exchange_or_return')
                 if ps_kind == 'order_tracking':
                     # Keep immediate fresh-order pure ETA answers and conditional cancellation for runtime.turn()
-                    norm_ps = checkout.normalized(text)
+                    norm_ps = checkout.mask_mosul(checkout.normalized(text))
                     is_pure_fresh_eta = bool(
                         state.get('order_id')
                         and not re.search(r'(?:ما\s*|م)وصل|تاخر|تأخر|ماكو|وين\s+صار', norm_ps)
@@ -225,7 +230,7 @@ class Entrypoint:
                     if not is_pure_fresh_eta and not is_conditional_cancel:
                         return self.handoff_service(scope, event['id'], 'order_tracking')
         from .. import conversation_quality,sales_answers,sales_playbook,product_variants
-        clean=checkout.normalized(text)
+        clean=checkout.mask_mosul(checkout.normalized(text))
         identity_typo=(re.search(r'ذكاء\s*(?:ا?صطناع\w*|صناعي)',clean) and
                        re.search(r'يرد|مخلي|انت|انتي|بوت',clean) and not re.search(r'صور|اعلان|فيديو',clean))
         if sales_playbook.human_requested(text) or identity_typo:
@@ -237,7 +242,8 @@ class Entrypoint:
                 clean,
             )
             and (
-                re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
+                prepurchase_return_question(text)
+                or re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
                 or (re.search(r'(?:اذا|لو|في حال)\s+(?:ال)?(?:قياس|مقاس)\w*\s+ما\s*(?:ي?رهم|ناسب|يناسب|ضبط|طابق)\w*\s+(?:ا?رجع|يرجع|ترجع)\w*', clean)
                     and not re.search(r'وصلت|استلم|دفعت|بعد\s+الدفع|تبديل|استبدال|بدل|البارح|امس', clean))
                 or (
@@ -719,10 +725,12 @@ class Entrypoint:
         snap = self.store.snapshot(scope)
         ev_text = self.store.evidence(scope, event_id)['payload'].get('text', '')
         age = product_variants.child_age(ev_text)
-        candidates = []
-        if self.responses and age is not None:
+        candidates, need_known = self.responses.options_for_need(scope, catalog, ev_text) if self.responses else ([], False)
+        if not candidates and self.responses and age is not None:
             candidates = self.responses._age_matched_photos(catalog, ev_text, [dict(actor='customer', text=ev_text)], limit=3)
-        if not candidates:
+        male = bool(self.responses and self.responses._customer_gender(scope, ev_text) == 'male')
+        # Without any stated need a menu of unrelated models is noise: ask instead.
+        if not candidates and not need_known and (age is not None or re.search(r'شنو\s+(?:عدكم|عندكم)|موديلات|المتوفر', checkout.normalized(ev_text))):
             for prod in catalog.products.values():
                 if prod.get('status', 'active') != 'active' or product_albums.stock_state(prod) != 'available':
                     continue
@@ -747,9 +755,14 @@ class Entrypoint:
                 bits.append(name)
         summary = '، '.join(bits)
         if summary:
-            text = f'عيوني هاي الموديلات المتوفرة عدنا حالياً: {summary} 🌷 ياهو يعجبج أكثر؟'
+            text = (f'هذا المتوفر عدنا هسه: {summary}. ياهو يعجبك أكثر؟' if male
+                    else f'هذا المتوفر عدنا هسه: {summary}. ياهو يعجبج أكثر؟')
+        elif need_known:
+            text = ('حالياً ما عدنا موديل متوفر يطابق طلبك. تحب أشوفلك نوع أو عمر ثاني؟' if male
+                    else 'حالياً ما عدنا موديل متوفر يطابق طلبج. تحبين أشوفلج نوع أو عمر ثاني؟')
         else:
-            text = 'عيوني گليلي شنو الموديل أو العمر اللي تدورين عليه حتى أشوفلج المتوفر وسعره 🌷؟'
+            text = ('ما گدرت أعرف الموديل من الصورة. گلّي شنو تريد ولأي عمر حتى أشوفلك المتوفر وسعره؟' if male
+                    else 'ما گدرت أعرف الموديل من الصورة. گليلي شنو تريدين ولأي عمر حتى أشوفلج المتوفر وسعره؟')
         parts.append(dict(type='text', text=text, question_field='product',
                           offered_match_ids=[p['product_id'] for p, _ in candidates]))
 

@@ -149,6 +149,34 @@ def exchange_or_return_request(text, *, has_order=False):
     return False
 
 
+def price_labels(text):
+    """Prices used as a model's name: «ام 18», «ابو 12», «ام الـ 18 الف» → {18000, 12000}.
+
+    «ب18» is left out: shoppers write it when bargaining.
+    """
+    value = normalized(text)
+    return {int(hit[1]) * 1000 for hit in re.finditer(
+        r'(?<!\w)(?:ال)?(?:ام|ابو|موديل(?:\s+ال)?)\s*(?:ال\s*)?(\d{1,3})(?![\d.])'
+        r'(?!\s*(?:سن|اشهر|شهر|كيلو|كغم|قطع|حب))', value) if int(hit[1]) >= 5}
+
+
+def prepurchase_return_question(text):
+    """A shopper asking whether an unsuitable piece can go back, before buying anything.
+
+    The caller checks that no order exists. Exchange questions and anything that
+    mentions a received piece keep the staff route.
+    """
+    value = normalized(text)
+    if re.search(r'استبدال|تبديل|بدل|اجاني|وصلن[يا]|وصلت|جاني|جتني|اجتني|غلط|تالف|مشكوك|طلبي|حجزي|اشتريت|'
+                 r'استلمت|رجعيلي|رجعولي|بعد\s+(?:ال)?(?:دفع|استلام)|البارح|امس', value):
+        return False
+    policy = re.search(r'(?<!\w)(?:اكو|بي[هة]|عدكم|عندكم|يصير|ممكن)\s+(?:بي[هة]\s+)?(?:ال)?(?:ترجيع|ارجاع|استرجاع)(?!\w)', value)
+    unsuitable = re.search(
+        r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|م|مو\s+)'
+        r'(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
+    return bool(policy or unsuitable)
+
+
 def constraint(text):
     value=normalized(text)
     # Politeness, fit questions and inspection questions do not suspend consent.

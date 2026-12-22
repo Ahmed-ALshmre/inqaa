@@ -200,7 +200,10 @@ def enroll(module, db, store_id, sender_id, channel, account_id, incoming_id):
         return False
     if not module.is_customer_ai_enabled(db, sender_id):
         return False
-    if db.execute("""SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' LIMIT 1""",
+    # A note saved only because the store's AI was switched off is not a staff
+    # case: once the switch is back on, the next message belongs to this engine.
+    if db.execute("""SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending'
+                     AND COALESCE(reason,'') NOT LIKE 'AI متوقف (ai_globally_disabled)%' LIMIT 1""",
                   (sender_id,)).fetchone():
         return False
     historical = db.execute('SELECT 1 FROM messages WHERE sender_id=? AND id<? LIMIT 1',
@@ -1218,9 +1221,10 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
                                sender_id=scope.sender, message_id=external_id, **event)
         if result['action'] == 'superseded':
             return dict(ok=True, reason='conversation_changed')
-        if result['action'] == 'service_failure' and result.get('retryable'):
+        stays_active = result['action'] == 'needs_review' and entry.store.snapshot(scope)['data']['control_mode'] == 'active'
+        if stays_active or (result['action'] == 'service_failure' and result.get('retryable')):
             retry_enabled = module.get_app_setting('sales_service_failure_retry_enabled', '1', db, scope.store) != '0'
-            if retry_enabled and retry_attempt < 1:
+            if retry_enabled and retry_attempt < 1 and not stays_active:
                 module.ai_jobs.enqueue(
                     db, scope.store, scope.sender, JOB_KIND,
                     {'incoming_id': incoming_id, 'retry_attempt': 1, 'use_backup_model': True},
@@ -1236,8 +1240,12 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
                 'SELECT 1 FROM sales_v2_outbox WHERE scope=? AND reply_key=? LIMIT 1',
                 (scope.key, wait_key),
             ).fetchone()
-            if retry_enabled and not already_waited:
-                wait_part = dict(type='text', text='ثواني حبيبتي وأرجعلج 🌷')
+            last_sent = db.execute("SELECT reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                                   (scope.key,)).fetchone()
+            repeated = bool(last_sent and str(last_sent[0]).startswith('wait-msg:'))
+            if retry_enabled and not already_waited and not repeated:
+                male = bool(entry.responses and entry.responses._customer_gender(scope, event['text']) == 'male')
+                wait_part = dict(type='text', text='ثواني أخي وأرجعلك 🌷' if male else 'ثواني حبيبتي وأرجعلج 🌷')
                 send_fn, record_fn = delivery_callbacks(module, db, scope, incoming_id, allowed)
                 send_res = send_fn(wait_part, wait_key)
                 if send_res.get('accepted'):
@@ -1267,7 +1275,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
             with Store(db).transaction():
                 if not allowed(scope):
                     return dict(ok=True, reason='conversation_changed')
-                review_id = module.create_human_review(
+                review_id = result.get('review_id') or module.create_human_review(
                     db, dict(latest, sender_id=scope.sender),
                     'تعذر مؤقت في نموذج الرد (سيُعاد تلقائياً مع رسالة الزبون التالية)',
                     notify_telegram=False, commit=False,

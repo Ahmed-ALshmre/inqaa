@@ -77,9 +77,37 @@ def size_choice_text(value):
     return text
 
 
+def shared_age_unit(text):
+    """Give each child in "11 و10 سنة" or "واحد 6 واللخ 9" the unit written once."""
+    year = r'(?:سنوات|سنين|سن[هة])'
+    # "عمر 7-8 سنوات" is one child between two sizes; the larger one is the safe fit.
+    text = re.sub(r'(?<![\d.])(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*(?=' + year + r'(?!\w))',
+                  lambda hit: hit[2] + ' ' if int(hit[2]) - int(hit[1]) == 1 else hit[0], text)
+    bare = re.fullmatch(r'\s*(\d{1,2})\s*و\s*(نص|نصف)[\s.،!]*', text)
+    if bare and 1 <= int(bare[1]) <= 16:
+        return f'{bare[1]} سنوات و{bare[2]}'
+
+    def both(hit):
+        before = text[max(0, hit.start() - 14):hit.start()]
+        if (not (1 <= int(hit[1]) <= 16 and 1 <= int(hit[2]) <= 16)
+                or re.search(r'(?:وزن\w*|سعر\w*|عدد|رقم|موديل|قطع[هة]?|قياس\w*|ب|[-–—/.]|الي|لحد|من)\s*$', before)):
+            return hit[0]
+        return f'{hit[1]} سنوات و {hit[2]} {hit[3]}'
+    text = re.sub(r'(?<![\d.])(\d{1,2})\s*و\s*(\d{1,2})\s*(' + year + r')(?!\w)', both, text)
+
+    def pair(hit):
+        if not (1 <= int(hit[1]) <= 16 and 1 <= int(hit[2]) <= 16):
+            return hit[0]
+        return f'عمر {hit[1]} سنوات وعمر {hit[2]} سنوات'
+    return re.sub(r'(?<!\w)واحد[هة]?\s+(\d{1,2})\s*و\s*(?:ال)?(?:لخ|لاخ|اخر|ثاني)[هة]?\s+(\d{1,2})(?![\d.])'
+                  r'(?!\s*(?:الف|الاف|كيلو|كغم|شهر|اشهر|قطع|سن))', pair, text)
+
+
 def normalize_age_words(value):
     """Written numbers need an age unit; prices and unrelated counts stay intact."""
-    text = normalized(value).replace('ە', 'ه')
+    # "٧ـ٨" uses the Arabic stretch mark as a dash; dropping it would read 78.
+    text = normalized(re.sub(r'(?<=\d)\s*ـ+\s*(?=\d)', '-', str(value or ''))).replace('ە', 'ه')
+    text = shared_age_unit(text)
     # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال", "4 سنە")
     # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
     text = re.sub(r'(\d{1,2}(?:\.\d+)?)\s*(?:سوات|سنوان|ساڵ|سال)(?!\w)', r'\1 سنوات', text)
@@ -402,6 +430,33 @@ def _product_sizes(product):
     return size_data(customer_copy.fact(product.get('sizes'), 'sizes'))
 
 
+def listed_ages(text):
+    """Read warehouse age lists ("7 سنوات، 8 سنوات، 10 سنوات") without filling the gaps."""
+    year, month = r'(?:سنوات|سن[هة]|سنين)', r'(?:اشهر|شهور|شهر)'
+    # "من 7 سنوات الى 10 سنوات" is one range whose unit was written twice.
+    for unit in (year, month):
+        text = re.sub(r'(\d{1,3})\s*' + unit + r'\s*(الي|لحد|[-–—])\s*(\d{1,3}\s*' + unit + ')', r'\1 \2 \3', text)
+    item = r'(?:\d{1,3}\s*(?:' + year + '|' + month + r')|سنتين|سنتان|سن[هة])'
+    entry = r'(?:\d{1,3}\s*(?:الي|لحد|[-–—])\s*)?' + item
+    if (not re.fullmatch(r'\s*' + entry + r'(?:\s*[،,/]\s*' + entry + r')*\s*\.?\s*', text)
+            or all(RANGE_RE.search(part) for part in re.split(r'[،,/]', text))):
+        return text, []
+    spans = []
+    for part in re.findall(entry, text):
+        numbers = [int(n) for n in re.findall(r'\d+', part)] or [2 if 'سنت' in part else 1]
+        scale = 1 if re.search(month, part) else 12
+        spans.append((numbers[0] * scale, numbers[-1] * scale))
+    rows = []
+    for low, high in sorted(set(spans)):
+        # Neighbouring sizes leave no real gap: 7 then 8 years, or 6 then 12 months.
+        near = 12 if rows and low % 12 == 0 and rows[-1][1] % 12 == 0 else 6
+        if rows and low - rows[-1][1] <= near:
+            rows[-1][1] = max(rows[-1][1], high)
+        else:
+            rows.append([low, high])
+    return text, [tuple(n // 12 if n % 12 == 0 else n / 12 for n in row) for row in rows]
+
+
 def size_data(value):
     text=normalized(normalize_size_words(value))
     # Written year endpoints carry an age unit even when the other end is numeric.
@@ -411,11 +466,14 @@ def size_data(value):
                 lambda m: ('2' if m[1] in {'سنتين','سنتان'} else '1')+' الي '+
                           ('2' if m[2] in {'سنتين','سنتان'} else m[2])+' سنوات',text)
     ranges, years, weights = [], [], []
+    text, years = listed_ages(text)
     spans=[]
     for match in RANGE_RE.finditer(text):
         lo,hi=int(match[1]),int(match[2])
         if lo>hi:
             continue
+        if years and any(low <= lo and hi <= high for low, high in years):
+            continue  # Already read from the written age list.
         before=text[max(0,match.start()-60):match.start()]
         inside=text[match.start():match.end()]
         after=text[match.end():match.end()+15]
@@ -452,7 +510,7 @@ def display(value,field):
     if data['years']:
         # This canonical form is also used by fact sanitization and parsed again.
         # Keep numbers explicit here; natural year/month labels belong in replies.
-        return '، '.join(f'{int(lo)} إلى {int(hi)} سنوات' if float(lo).is_integer() and float(hi).is_integer()
+        return '، '.join((age_text(lo) if float(lo).is_integer() else f'{round(lo * 12)} ' + ('أشهر' if lo * 12 <= 10 else 'شهر')) if lo == hi else f'{int(lo)} إلى {int(hi)} سنوات' if float(lo).is_integer() and float(hi).is_integer()
                          else f'{round(lo * 12)} إلى {round(hi * 12)} أشهر' for lo,hi in data['years'])
     if data['weights']:
         return 'يناسب تقريباً وزن ' + '، '.join(f'{lo} إلى {hi} كيلو' for lo,hi in data['weights'])

@@ -32,7 +32,7 @@ def kurdish_instruction(language: str = 'arabic') -> str:
 
 def detect_post_sale_intent(text: str) -> str | None:
     """Return 'exchange_or_return', 'order_cancellation', 'order_tracking', or None for a customer with a prior order."""
-    clean = checkout.normalized(text)
+    clean = checkout.mask_mosul(checkout.normalized(text))
     if not clean:
         return None
     # Do not hijack an explicit new-purchase request unless it complains about an existing order.
