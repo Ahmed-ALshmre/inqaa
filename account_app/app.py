@@ -314,7 +314,7 @@ CHECKER_MODEL   = os.environ.get("CHECKER_MODEL", "google/gemini-3.1-pro-preview
 VISION_MODEL    = os.environ.get("VISION_MODEL",  "google/gemini-3.1-pro-preview")
 CHECKER_ENABLED = os.environ.get("CHECKER_ENABLED", "0") == "1"
 VISION_ENABLED  = os.environ.get("VISION_ENABLED", "1") == "1"
-CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-3.5-flash-lite")
+CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-2.5-flash")
 CATALOG_MATCH_ENABLED = os.environ.get("CATALOG_MATCH_ENABLED", "1") != "0"
 CATALOG_IMAGE_PATH = os.environ.get(
     "CATALOG_IMAGE_PATH",
