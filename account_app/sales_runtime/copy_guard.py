@@ -264,3 +264,138 @@ def validate_no_bare_oos(parts, proof=None):
         raise ValueError(
             'reply.alternative: never send a bare out-of-stock reply; offer an in-stock alternative or ask a follow-up question'
         )
+
+
+_FAKE_SCARCITY_PATTERNS = (
+    re.compile(r'[\s،,]*و?(?:ال)?كمي[هة]\s+(?:جد[ااً]?\s+)?(?:محدود[هة]|قليل[هة])(?:\s+جد[ااً]?)?'),
+    re.compile(r'[\s،,]*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?'),
+    re.compile(r'[\s،,]*قبل\s+(?:لا\s+)?(?:يخلص|تخلص|ينفذ|تنفذ)(?:\s+(?:القياس|اللون|الكمي[هة]|الموديل))?'),
+    re.compile(r'[\s،,]*(?:آخر|اخر)\s+(?:قطع[هة]?|كمي[هة]|حبات)'),
+    re.compile(r'[\s،,]*(?:ال)?عرض\s+ينتهي(?:\s+قريب[ااً]?|\s+اليوم)?'),
+)
+_PET_NAMES_RE = re.compile(r'(?<!\w)(?:حبيبتي|حياتي|عيوني|گ?لبي|عمري|غالي[تة]ي)(?!\w)[،,\s]*')
+_DECORATIVE_EMOJI_RE = re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]+')
+
+
+def has_verified_low_stock(product=None, variant_stock=None) -> bool:
+    """True ONLY when numeric warehouse stock explicitly proves 0 < qty < 3."""
+    rows = variant_stock if variant_stock is not None else ((product or {}).get('variant_stock') if isinstance(product, dict) else None)
+    if not rows:
+        return False
+    positive = []
+    for row in rows:
+        if isinstance(row, dict):
+            try:
+                q = int(row.get('quantity') or 0)
+            except (TypeError, ValueError):
+                continue
+            if q > 0:
+                positive.append(q)
+    return bool(positive and min(positive) < 3)
+
+
+def strip_fake_scarcity(text: str, *, allow_low_stock: bool = False) -> str:
+    """Remove unverified scarcity claims unless numeric warehouse stock proves qty < 3."""
+    if allow_low_stock or not isinstance(text, str) or not text.strip():
+        return text
+    cleaned = text
+    for pat in _FAKE_SCARCITY_PATTERNS:
+        cleaned = pat.sub('', cleaned)
+    cleaned = re.sub(r'[ \t]{2,}', ' ', cleaned)
+    cleaned = re.sub(r'\s+([،,.!؟?])', r'\1', cleaned)
+    cleaned = re.sub(r'([،,])\s*([.!؟?])', r'\2', cleaned)
+    return cleaned.strip(' ،,')
+
+
+def is_repetitive_reply(candidate_text: str, recent_replies, *, threshold: float = 0.85) -> bool:
+    """Return True if candidate_text has normalized similarity > threshold against last 5 bot replies."""
+    from difflib import SequenceMatcher
+    cand = re.sub(r'\s+', ' ', normalized(candidate_text)).strip()
+    if len(cand) < 8 or not recent_replies:
+        return False
+    prior_texts = []
+    for item in list(recent_replies)[-5:]:
+        txt = item.get('text', '') if isinstance(item, dict) else str(item or '')
+        norm = re.sub(r'\s+', ' ', normalized(txt)).strip()
+        if len(norm) >= 8:
+            prior_texts.append(norm)
+    for prev in prior_texts:
+        if SequenceMatcher(None, cand, prev).ratio() > threshold:
+            return True
+    return False
+
+
+def enforce_single_question(parts: list[dict]) -> list[dict]:
+    """Ensure at most ONE question mark remains across all text parts (keeps the final question)."""
+    if not isinstance(parts, list):
+        return parts
+    text_indices = [i for i, p in enumerate(parts) if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str)]
+    total_q = sum(len(re.findall(r'[؟?]+', parts[i]['text'])) for i in text_indices)
+    if total_q <= 1:
+        return parts
+    result = [dict(p) if isinstance(p, dict) else p for p in parts]
+    # Keep ONLY the very last question mark in the last text bubble that contains one.
+    last_q_idx = next((i for i in reversed(text_indices) if re.search(r'[؟?]', result[i]['text'])), None)
+    for i in text_indices:
+        txt = result[i]['text']
+        if i != last_q_idx:
+            result[i]['text'] = re.sub(r'[؟?]+', '.', txt)
+        else:
+            matches = list(re.finditer(r'[؟?]+', txt))
+            if len(matches) > 1:
+                # Replace all question marks except the final one with a period/comma.
+                pieces = []
+                prev_end = 0
+                for m in matches[:-1]:
+                    pieces.append(txt[prev_end:m.start()] + '.')
+                    prev_end = m.end()
+                pieces.append(txt[prev_end:])
+                result[i]['text'] = ''.join(pieces)
+    return result
+
+
+def moderate_pet_names_and_emojis(parts: list[dict], recent_replies) -> list[dict]:
+    """Keep pet names to at most 1 per 2-3 messages and emojis to ~1 per 3 messages."""
+    if not isinstance(parts, list) or not recent_replies:
+        return parts
+    last_two = []
+    for item in list(recent_replies)[-2:]:
+        txt = item.get('text', '') if isinstance(item, dict) else str(item or '')
+        if txt.strip():
+            last_two.append(txt)
+    recent_has_pet = any(_PET_NAMES_RE.search(t) for t in last_two)
+    recent_has_emoji = any(_DECORATIVE_EMOJI_RE.search(t) for t in last_two)
+    if not recent_has_pet and not recent_has_emoji:
+        return parts
+    result = []
+    for p in parts:
+        if not isinstance(p, dict) or p.get('type') != 'text' or not isinstance(p.get('text'), str):
+            result.append(p)
+            continue
+        txt = p['text']
+        if recent_has_pet:
+            candidate = _PET_NAMES_RE.sub('', txt)
+            candidate = re.sub(r'[ \t]{2,}', ' ', candidate).strip(' ،,')
+            if candidate:
+                txt = candidate
+        if recent_has_emoji:
+            candidate = _DECORATIVE_EMOJI_RE.sub('', txt)
+            candidate = re.sub(r'[ \t]{2,}', ' ', candidate).strip()
+            if candidate:
+                txt = candidate
+        result.append(dict(p, text=txt))
+    return result
+
+
+def mirror_short_customer_bubbles(parts: list[dict], customer_message: str) -> list[dict]:
+    """If customer message has < 6 words, keep text bubbles to at most 2 short bubbles."""
+    words = [w for w in str(customer_message or '').split() if w.strip()]
+    if len(words) >= 6 or not isinstance(parts, list):
+        return parts
+    text_parts = [p for p in parts if isinstance(p, dict) and p.get('type') == 'text']
+    if len(text_parts) <= 2:
+        return parts
+    non_text = [p for p in parts if not (isinstance(p, dict) and p.get('type') == 'text')]
+    merged_first = ' '.join(p['text'].strip() for p in text_parts[:-1] if p.get('text'))
+    last = dict(text_parts[-1])
+    return [*non_text, dict(type='text', text=merged_first), last]

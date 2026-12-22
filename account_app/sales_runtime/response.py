@@ -10,7 +10,11 @@ from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
 from .contracts import DecisionRejected, DecisionUnavailable, FACT_FIELDS, message_context
-from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims
+from .copy_guard import (
+    ROOMY_FIT, enforce_single_question, has_verified_low_stock, is_repetitive_reply,
+    mirror_short_customer_bubbles, moderate_pet_names_and_emojis, strip_fake_scarcity,
+    validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims,
+)
 from .known_facts import (
     extract_answer_first_topics, is_kurdish, kurdish_instruction,
     missing_answer_topics, reasked_known_fact, update_known_facts,
@@ -3436,20 +3440,30 @@ class Responses:
         guard_answer_first = store_flag_enabled(
             self.store.db, scope.store, 'sales_answer_first_guard_enabled', default=True,
         )
+        style_guard_on = store_flag_enabled(
+            self.store.db, scope.store, 'sales_style_guard_enabled', default=True,
+        )
         asked_topics = list(context.get('answer_first_topics') or [])
         known_facts_ctx = context.get('known_facts') or {}
+        recent_replies = list(context.get('recent_replies') or [])
         parts = None
         last_raw_parts = None
         best_valid_parts = None
         answer_first_retried = False
+        repeat_retried = False
         for attempt in range(3):
             try:
                 parts = self.writer.repair(context, parts, error) if attempt else self.writer(context)
                 last_raw_parts = parts
                 validated = self.validate_parts(parts, context, catalog, strict)
                 best_valid_parts = validated
+                reply_blob = '\n'.join(p.get('text', '') for p in validated if p.get('type') == 'text')
+                if style_guard_on and not repeat_retried and is_repetitive_reply(reply_blob, recent_replies):
+                    repeat_retried = True
+                    error = 'style_guard: رد مكرر ومطابق لرد سابق؛ أعيدي الصياغة بأسلوب مختلف ومختصر.'
+                    if getattr(type(self.writer), 'repair', None) is not None:
+                        continue
                 if guard_answer_first and not answer_first_retried:
-                    reply_blob = '\n'.join(p.get('text', '') for p in validated if p.get('type') == 'text')
                     missed = missing_answer_topics(reply_blob, asked_topics)
                     reasked = reasked_known_fact(reply_blob, known_facts_ctx, question_field=question)
                     if missed or reasked:
@@ -3871,7 +3885,21 @@ class Responses:
     def validate_parts(self, parts, context, catalog, strict):
         from ..customer_copy import public_product_wording
         question = context['question_field']
-        if not (context.get('value_facts') or {}).get('low_stock'):
+        store_for_guard = (context.get('action_results') or {}).get('store_id') or 'default'
+        style_guard_on = store_flag_enabled(self.store.db, store_for_guard, 'sales_style_guard_enabled', default=True)
+        focus_pid = (context.get('state') or {}).get('focus_product_id')
+        focus_prod = catalog.products.get(focus_pid) if (focus_pid and catalog) else None
+        allow_low_stock = has_verified_low_stock(focus_prod, context.get('variant_stock'))
+        if style_guard_on:
+            parts = [
+                dict(p, text=strip_fake_scarcity(p['text'], allow_low_stock=allow_low_stock))
+                if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str) else p
+                for p in parts
+            ]
+            parts = enforce_single_question(parts)
+            parts = moderate_pet_names_and_emojis(parts, context.get('recent_replies'))
+            parts = mirror_short_customer_bubbles(parts, context.get('customer_message', ''))
+        elif not (context.get('value_facts') or {}).get('low_stock'):
             parts = [dict(p, text=re.sub(
                 r'\s*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?(?!\w)', '', p['text']))
                 if isinstance(p, dict) and isinstance(p.get('text'), str) else p for p in parts]
