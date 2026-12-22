@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from account_app import app as m, checkout, child_availability, product_variants
-from account_app.sales_runtime import live
+from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
 from account_app.sales_runtime.known_facts import detect_post_sale_intent
@@ -128,6 +128,64 @@ class ConversationTests(unittest.TestCase):
         self.send('قمصله ولاديه', ad=False)
         _, parts = self.send('دزيلي شكله ام ١٢', ad=False)
         self.assertEqual(['J3'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
+
+    def test_model_reply_keeps_the_address_the_customer_asked_for(self):
+        self.start()
+        self.entry.responses.writer = lambda context: [dict(type='text', text='تدللين حياتي، تحبين أدزلج الصور؟')]
+        _, before = self.send('السلام عليكم شلونكم', ad=False)
+        self.assertIn('تدللين', self.text(before))
+        for text in ('يابه اني رجال', 'زين شنو عندكم جديد', 'القماش شلونه'):
+            _, parts = self.send(text, ad=False)
+            self.assertNotEqual('female', consistency.used_address(self.text(parts)), parts)
+            self.assertNotRegex(self.text(parts), 'حياتي|حبيبتي|تحبين')
+
+    def test_unknown_customer_keeps_the_first_form_of_address(self):
+        self.start()
+        said = iter(['تدللين عيوني، يعجبج الموديل؟', 'تدلل أخي، يعجبك الموديل؟'])
+        self.entry.responses.writer = lambda context: [dict(type='text', text=next(said, 'تدلل أخي'))]
+        self.send('هلو', ad=False)
+        _, parts = self.send('زين شنو عندكم جديد', ad=False)
+        self.assertNotRegex(self.text(parts), 'أخي|تدلل(?!ين)|يعجبك')
+
+    def test_address_rewrite_leaves_colours_garments_and_receipts(self):
+        fix = consistency.align_address
+        self.assertEqual('اللون بيج يلبس من 5 سنوات، يعجبك؟', fix('اللون بيج يلبس من 5 سنوات، يعجبج؟', 'male'))
+        self.assertEqual('أهلاً وسهلاً بيك أخي', fix('أهلاً وسهلاً بيج حبيبتي', 'male'))
+        self.assertEqual('تدللين عيوني، أثبتلج إياه باسمج؟', fix('تدلل أخي، أثبتلك إياه باسمك؟', 'female'))
+        receipt = 'تم تثبيت الطلب. يرجى فحص الطلب بحضور المندوب'
+        self.assertEqual(receipt, fix(receipt, 'male'))
+        self.assertEqual('تحبين نثبته؟', fix('تحبين نثبته؟', ''))
+
+    def test_known_age_is_never_asked_again(self):
+        self.start()
+        self.send('اريد قمصلة ولادي عمر 6 سنوات', ad=False)
+        self.entry.responses.writer = lambda context: [dict(
+            type='text', text='خامتها دافية، شكد عمر الطفل حياتي حتى أشوفلج قياسه؟')]
+        for text in ('شنو خامتها', 'زين والقماش'):
+            _, parts = self.send(text, ad=False)
+            self.assertIsNone(consistency.AGE_QUESTION.search(self.text(parts)), parts)
+
+    def test_age_split_over_two_messages_is_known(self):
+        self.assertEqual([72], consistency.known_ages({}, ['زين', 'سنوات', '6']))
+        self.assertEqual([72, 108], consistency.known_ages({}, ['٦ سنوات و٩ سنوات']))
+        self.assertEqual([], consistency.known_ages({'children': [{'age_months': 72}]}, ['وبنتي هم اريد الها']))
+
+    def test_age_question_is_replaced_and_the_rest_kept(self):
+        drop = consistency.drop_known_age_question
+        self.assertEqual('سعرها 18 ألف، نثبته لعمر 6 سنوات؟',
+                         drop('سعرها 18 ألف، شكد عمر الطفل حتى أشوفلج قياسه؟', [72], 'نثبته لعمر 6 سنوات؟'))
+        self.assertEqual('دزّيلي صورة الموديل؟', drop('دزّيلي صورة الموديل أو گوليلي شكد العمر المطلوب؟', [72]))
+        self.assertEqual('شكد عمر الطفل الثاني؟', drop('شكد عمر الطفل الثاني؟', [72]))
+        self.assertEqual('شكد عمر الطفل؟', drop('شكد عمر الطفل؟', []))
+
+    def test_single_photo_caption_uses_the_known_age(self):
+        self.start()
+        self.entry.responses.writer = lambda context: [dict(type='text', text=(
+            'القماصل الولادية بسعر 18 ألف وموديل التصفية بـ 12 ألف.'))]
+        self.send('اريد قمصلة ولادي عمر 6 سنوات', ad=False)
+        for text in ('ام ١٨', 'دزيلي غير موديل', 'دزيلي صورته'):
+            _, parts = self.send(text, ad=False)
+            self.assertIsNone(consistency.AGE_QUESTION.search(self.text(parts)), parts)
 
     def test_price_label_selects_the_model_for_this_child(self):
         self.start()

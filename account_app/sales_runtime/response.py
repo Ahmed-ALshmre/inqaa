@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
-from . import hybrid_playbook
+from . import consistency, hybrid_playbook
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -94,8 +94,25 @@ class Responses:
                 explicit = row[1] or ''
         except Exception:
             pass
-        history = [dict(role='user', text=m.get('text')) for m in messages if m.get('actor') == 'customer']
-        return owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
+        # The whole conversation counts, not only the messages this caller happened to load.
+        said = [m.get('text') for m in messages if m.get('actor') == 'customer']
+        said += reversed(consistency.customer_texts(self.store.db, scope.key))
+        history = [dict(role='user', text=text) for text in said if text]
+        return (owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
+                or consistency.thanks_hint([current, *reversed(said)])
+                or consistency.established_address(self.store.db, scope.key))
+
+    def _known_ages(self, scope):
+        return consistency.known_ages(self.store.snapshot(scope)['data'].get('known_facts'),
+                                      consistency.customer_texts(self.store.db, scope.key, 12))
+
+    def _age_step(self, product, months, gender):
+        """The next question once the child's age is known: book it, or say it does not fit."""
+        male, label = gender == 'male', consistency.ages_label(months)
+        if all(child_size_index.available_for_age(product, month) for month in months):
+            return f'تحب نثبتلك إياه لعمر {label}؟' if male else f'تحبين نثبتلج إياه لعمر {label}؟'
+        return (f'بس ما متوفر لعمر {label}، تحب أشوفلك غيره؟' if male
+                else f'بس ما متوفر لعمر {label}، تحبين أشوفلج غيره؟')
 
     def _refused_focus_reply(self, data, catalog, current):
         """Alternatives when the focused model only comes in colours the customer refuses now."""
@@ -649,6 +666,23 @@ class Responses:
                         order_id=up['order_id'], product_id=up['product_id'], price_iqd=up.get('price_iqd'),
                     ))
                 ])
+            up_ages = (self._known_ages(scope) if not chosen_size and up_prod.get('selection_mode') == 'age' else [])
+            if len(up_ages) == 1 and child_size_index.available_for_age(up_prod, up_ages[0]):
+                # The child's age is known: confirm it instead of asking for it again.
+                verb = 'تحب' if g_u == 'male' else 'تحبين'
+                size_u = consistency.ages_label(up_ages)
+                if chosen_color or not avail_colors:
+                    return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                        type='text', text=f'{verb} نطلب إضافة {up_name} لعمر {size_u} ويا نفس التوصيل؟',
+                        post_booking_upsell=dict(up, selected_color=chosen_color, selected_size=size_u,
+                                                 awaiting_consent=True))])
+                chosen_size = size_u
+            if len(up_ages) > 1:
+                options = ' لو '.join(consistency.ages_label([month]) for month in up_ages[:3])
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f'{up_name} تريده لعمر {options}؟' if g_u == 'male'
+                    else f'{up_name} تريدينه لعمر {options}؟',
+                    post_booking_upsell=dict(up, selected_color=chosen_color))])
             if not chosen_size and up_prod.get('size_system') != 'none':
                 ask_sz = (f'من عيوني أخي، بس گوللي شكد العمر أو القياس المطلوب لـ{up_name} حتى أضيفه ويا طلبك؟ 🌷'
                           if g_u == 'male'
@@ -809,8 +843,10 @@ class Responses:
                     q_txt = f'{price_bit}شنو اللون اللي تحب{"ه أخي" if g_faq == "male" else "يه حياتي"}؟'
                     q_f = next_q_faq
                 elif focus_faq_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
-                    q_txt = f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟'
-                    q_f = f'product.{focus_faq_id}.size'
+                    faq_ages = self._known_ages(scope)
+                    q_txt = (f'{price_bit}{self._age_step(focus_faq_prod, faq_ages, g_faq)}' if faq_ages
+                             else f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟')
+                    q_f = 'purchase_intent' if faq_ages else f'product.{focus_faq_id}.size'
                 elif focus_faq_prod.get('size_system') != 'none':
                     q_txt = f'{price_bit}شنو القياس اللي يناسب{"ك أخي" if g_faq == "male" else "ج حياتي"}؟'
                     q_f = f'product.{focus_faq_id}.size'
@@ -1219,7 +1255,10 @@ class Responses:
                     else:
                         is_age_prod = (single_prod.get('size_system') == 'age'
                                        or single_prod.get('audience') in {'boys', 'girls', 'children'})
-                        if is_age_prod:
+                        known_ages = self._known_ages(scope) if is_age_prod else []
+                        if known_ages:
+                            ask_txt = f'{label_bit}{self._age_step(single_prod, known_ages, alt_gender)} 🌷'
+                        elif is_age_prod:
                             ask_txt = (f'{label_bit}تحب نثبتلك هالموديل أخي، بس گوللي شكد العمر اللي يناسبك؟ 🌷'
                                        if alt_gender == 'male'
                                        else f'{label_bit}تحبين نثبتلج هالموديل حياتي، بس گوليلي شكد العمر اللي يناسبج؟ 🌷')
@@ -1482,6 +1521,7 @@ class Responses:
                 gender = self._customer_gender(scope, current, messages)
                 has_known_size = bool(
                     stated_age_months is not None
+                    or (product.get('selection_mode') == 'age' and self._known_ages(scope))
                     or any(line.get('size') or line.get('age_months') or line.get('weight_kg') for line in lines)
                 )
                 if (len(avail_colors) >= 2 and not colors and not any(line.get('color') for line in lines)
@@ -4454,6 +4494,7 @@ class Responses:
         return kept
 
     def save(self, scope, key, reply_key, turn_id, version, parts):
+        parts = self._consistent(scope, turn_id, parts)
         # Deterministic replies skip the writer, so the honest fit line is attached here too.
         parts = self._with_fit_note(parts, self._saved_fit_context(scope, turn_id))
         cleaned_parts = []
@@ -4485,6 +4526,40 @@ class Responses:
         record = self.store.apply(scope, key, version, dict(turn_id=turn_id), persist)['result']
         self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
         return dict(action='queued',parts=len(cleaned_parts))
+
+    def _consistent(self, scope, turn_id, parts):
+        """Every reply, local or written by the model, passes here before it is saved."""
+        if not any(isinstance(part.get('text'), str) for part in parts):
+            return parts
+        months = self._known_ages(scope) if scope.store == 'baraah-kids' else []
+        row = self.store.db.execute('SELECT payload FROM sales_v2_events WHERE scope=? AND id=?',
+                                    (scope.key, turn_id)).fetchone()
+        event = json.loads(row[0]) if row else {}
+        gender = self._customer_gender(scope, event.get('text') or '')
+        if event.get('media_kind') == 'audio':
+            # The model heard the voice; follow it unless the customer said otherwise.
+            texts = [dict(role='user', text=t) for t in consistency.customer_texts(self.store.db, scope.key)]
+            heard = consistency.used_address(' '.join(p.get('text') or '' for p in parts))
+            if heard and not owner_sales.address_gender('', '', history=texts):
+                gender = heard
+        if not gender:
+            gender = consistency.used_address(' '.join(p.get('text') or '' for p in parts)) or next(
+                filter(None, (consistency.used_address(p.get('text')) for p in parts)), '')
+        step = ''
+        if months:
+            state = self.store.snapshot(scope)['data']
+            focus = self.catalog_loader(scope.store).products.get(state.get('focus_product_id'))
+            if focus and focus.get('selection_mode') == 'age' and not state.get('order_id'):
+                step = self._age_step(focus, months, gender)
+        result = []
+        for part in parts:
+            if isinstance(part.get('text'), str) and part['text'].strip():
+                text = consistency.drop_known_age_question(part['text'], months, step)
+                if step and text != part['text'] and text.endswith(step):
+                    part = dict(part, question_field='purchase_intent', question_key='purchase_intent')
+                part = dict(part, text=consistency.align_address(text, gender))
+            result.append(part)
+        return result
 
     def enqueue_parts(self, scope, key, version, parts):
         # Each transport batch keeps the existing five-part contract. Persist

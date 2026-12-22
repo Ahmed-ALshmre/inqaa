@@ -1,6 +1,7 @@
 """Structured customer memory (`known_facts`), answer-first topic checks, and Kurdish detection."""
 import re
 
+from .consistency import AGE_QUESTION
 from .. import catalog_profile, checkout, product_variants, sales_answers, sales_playbook
 from .contact import declarations
 
@@ -300,7 +301,8 @@ def reasked_known_fact(reply_text: str, known_facts: dict | None, *, question_fi
         return None
     # 1. Age already known -> reject asking child's age again (unless explicitly asking about a 2nd child)
     if known_facts.get('children') and not re.search(r'(?:الطفل\s+الثاني|القطعة\s+الثانية|الثاني)', clean):
-        if re.search(r'(?:شكد|كم|اي|أي|لأي|لاي)\s+عمر\s*(?:الطفل|ابن|بنت|البنوت|الولد)?|عمره\s+شكد|عمرها\s+شكد', clean):
+        if (re.search(r'(?:شكد|كم|اي|أي|لأي|لاي)\s+عمر\s*(?:الطفل|ابن|بنت|البنوت|الولد)?|عمره\s+شكد|عمرها\s+شكد', clean)
+                or AGE_QUESTION.search(clean)):
             return 'age'
     # 2. Color already known -> reject asking color again unless we are explicitly in an OOS color replacement step
     if known_facts.get('colors') and question_field not in {'alternative.color', 'inventory.alternative'}:
