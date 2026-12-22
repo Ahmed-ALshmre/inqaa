@@ -6,8 +6,9 @@ import json
 import re
 
 try:
-    from . import product_variants as variants
+    from . import child_fit, product_variants as variants
 except ImportError:
+    import child_fit
     import product_variants as variants
 
 
@@ -219,6 +220,15 @@ def size_key(product, value='', age_months=None, *, allow_explicit_clothing=Fals
             if age is None:
                 age = variants.year_size(clean)
             age_months = round(age * 12) if age is not None else None
+        if type(age_months) is int and product.get('variant_stock') and data['years']:
+            # An approved off-range age is sold as the nearest real garment size.
+            low = round(min(lo for lo, _ in data['years']) * 12)
+            high = round(max(hi for _, hi in data['years']) * 12)
+            down, up = child_fit.flex(product)
+            if down and low - down <= age_months < low:
+                age_months = low
+            elif up and high < age_months <= high + up:
+                age_months = high
         return f'{age_months} شهر' if type(age_months) is int else ''
     return clean.upper()
 

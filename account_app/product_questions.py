@@ -9,20 +9,20 @@ except ImportError:
     import customer_copy, sales_answers, sales_strategy
 
 LABELS = {'fabric': 'نوع القماش', 'fabric_feel': 'سمك القماش وملمسه', 'season': 'الموسم',
-          'stretch': 'الليكرا والمطاطية', 'cut': 'قصة القطعة', 'lining': 'البطانة',
+          'stretch': 'الليكرا والمطاطية', 'cut': 'قصة القطعة', 'fit': 'القصّة وملاءمة القياس', 'lining': 'البطانة',
           'closure': 'الإغلاق', 'care': 'الغسل والعناية', 'length': 'الطول', 'width': 'العرض', 'thigh_width': 'عرض الفخذ',
           'photo_source': 'مصدر الصورة', 'price': 'السعر', 'location':'عنوان المحل', 'details': 'تفصيل المنتج', 'service':'متابعة خاصة بهذه المحادثة — لا تُعمّم',
           'origin':'بلد الصنع','composition':'محتويات القطعة وملحقاتها','delivery_time':'مدة التوصيل',
           'inspection_policy':'سياسة الفحص','payment':'طريقة الدفع','delivery_fee':'أجور التوصيل',
           'colors':'الألوان','sizes':'القياسات','availability':'التوفر','wholesale':'وحدة البيع بالجملة'}
 FIELDS = {'fabric': 'fabric', 'fabric_feel': 'fabric_feel', 'season': 'season', 'stretch': 'stretch',
-          'cut': 'cut', 'lining': 'lining', 'closure': 'closure', 'care': 'care_instructions',
+          'cut': 'cut', 'fit': 'fit_guidance', 'lining': 'lining', 'closure': 'closure', 'care': 'care_instructions',
           'photo_source': 'real_photo_notes', 'price': 'price', 'location':'shop_address',
           'origin': 'country_of_origin', 'composition': 'bundle_contents', 'wholesale': 'wholesale_terms'}
 
 DASHBOARD_FACTS = frozenset({
     'fabric', 'fabric_feel', 'season', 'stretch', 'cut', 'lining', 'closure',
-    'care', 'length', 'width', 'thigh_width', 'photo_source', 'price', 'origin', 'composition',
+    'care', 'fit', 'length', 'width', 'thigh_width', 'photo_source', 'price', 'origin', 'composition',
     'colors', 'sizes', 'availability', 'wholesale',
 })
 DASHBOARD_ANSWER_TOPICS = ((FIELDS.keys() | {'length', 'width', 'thigh_width'}) & DASHBOARD_FACTS) - {'price'}
@@ -169,6 +169,9 @@ def dashboard_gap(row, product):
         if topic == 'details' and product_albums.color_conflict(product):
             return 'ألوان المخزون تحتاج تدقيق بالكتالوج.', ['colors']
         return None
+
+    if topic == 'fit':
+        return None if str(product.get('fit_guidance') or '').strip() else (question, ['fit'])
 
     excerpts, gaps = [], []
     product_family = catalog_profile.effective_family(product)

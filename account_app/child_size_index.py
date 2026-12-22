@@ -6,10 +6,10 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 try:
-    from . import catalog_profile, checkout, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
+    from . import catalog_profile, checkout, child_fit, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
     from .sales_runtime.settings import get_store_json
 except ImportError:
-    import catalog_profile, checkout, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
+    import catalog_profile, checkout, child_fit, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
     from account_app.sales_runtime.settings import get_store_json
 
 # Owner should review/override per-store via app_settings key `child_cm_age_map` (JSON).
@@ -238,6 +238,12 @@ def available_for_age(product: dict, age_months: int, warehouse_variants: list |
             sz = str(row.get('size') or '').strip()
             if _variant_covers_age(sz, int(age_months), cmap):
                 matched.append(dict(row))
+        if not matched:
+            bounds = product_age_range(product, cm_map=cmap)
+            if child_fit.status(product, int(age_months), bounds) == 'flex':
+                edge = bounds[0] if age_months < bounds[0] else bounds[1]
+                matched = [dict(row) for row in rows if isinstance(row, dict) and int(row.get('quantity') or 0) > 0
+                           and _variant_covers_age(str(row.get('size') or '').strip(), edge, cmap)]
         return matched
 
     # General stock product (no detailed warehouse variants)
@@ -246,8 +252,7 @@ def available_for_age(product: dict, age_months: int, warehouse_variants: list |
     rng = product_age_range(product, cm_map=cmap)
     if not rng:
         return []
-    lo, hi = rng
-    if not (lo <= int(age_months) <= hi):
+    if child_fit.status(product, int(age_months), rng) not in {'in', 'flex'}:
         return []
     colors = product_variants.colors(product.get('colors') or '')
     size_desc = str(product.get('sizes') or f'{round(age_months / 12)} سنوات')
@@ -333,13 +338,15 @@ def _effective_audience(product: dict | None) -> str:
 def rank_alternatives(db, store_id: str, catalog_products, *, source_product: dict | None = None,
                       age_months: int | None = None, audience: str = '', requested_color: str = '',
                       requested_category: str = '', excluded_categories=(), limit: int = 3,
-                      cm_map: dict | None = None, strict_category: bool = False) -> list[dict]:
+                      cm_map: dict | None = None, strict_category: bool = False,
+                      known_facts: dict | None = None) -> list[dict]:
     """Return 2-3 genuinely in-stock alternative products ordered by tier, 14d sales, then closest price."""
     cmap = cm_map or load_cm_age_map(db, store_id)
     sales = _recent_sales_counts(db, store_id, days=14)
     src_id = (source_product or {}).get('product_id')
     src_cat = requested_category or (catalog_profile.effective_family(source_product) if source_product else '')
-    src_aud = audience or _effective_audience(source_product)
+    # What the customer said about the child outranks the advertised product.
+    src_aud = child_audience(known_facts) or audience or _effective_audience(source_product)
     src_price = _product_unit_price(source_product) if source_product else 0
     related_ids = set(product_links.normalize_related_ids((source_product or {}).get('related_product_ids')))
     src_groups = set((source_product or {}).get('recommendation_groups') or [])
@@ -351,7 +358,7 @@ def rank_alternatives(db, store_id: str, catalog_products, *, source_product: di
         pid = prod.get('product_id')
         if not pid or pid == src_id:
             continue
-        if not _product_has_live_stock(prod):
+        if not _product_has_live_stock(prod) or not allowed_for_customer(prod, known_facts):
             continue
         pf = catalog_profile.effective_family(prod)
         if excluded and pf in excluded:
@@ -422,3 +429,71 @@ def closest_available_age_hint(catalog_products, age_months: int, *, audience: s
         return f'{best_age_m} شهر'
     years = best_age_m / 12
     return f'{int(years)} سنوات' if years.is_integer() else f'{years:.1f} سنة'
+
+
+def child_audience(known_facts, child_index: int = -1) -> str:
+    children = (known_facts or {}).get('children') or []
+    try:
+        gender = children[child_index].get('gender')
+    except (IndexError, AttributeError):
+        return ''
+    return {'girl': 'girls', 'boy': 'boys'}.get(gender, '')
+
+
+def _product_colors(product) -> set:
+    rows = product.get('variant_stock')
+    if rows:
+        return {variant_inventory.color_key(r.get('color') or '') for r in rows
+                if isinstance(r, dict) and int(r.get('quantity') or 0) > 0} - {''}
+    return {variant_inventory.color_key(c) for c in product_variants.colors(product.get('colors') or '')} - {''}
+
+
+def allowed_for_customer(product, known_facts) -> bool:
+    """Never re-offer a rejected model or a model that only comes in rejected colors."""
+    facts = known_facts or {}
+    if product.get('product_id') in set(facts.get('rejected_product_ids') or []):
+        return False
+    refused = {variant_inventory.color_key(c) for c in facts.get('colors_rejected') or []}
+    colors = _product_colors(product)
+    return not (refused and colors and colors <= refused)
+
+
+def rank_for_customer(products, known_facts, inventory=None, sales_stats=None, *, child_index: int = -1,
+                      limit: int = 4, cm_map: dict | None = None) -> list[dict]:
+    """Suggest like a sales person: gender, age (with approved flex), category, stock, then sales."""
+    facts = known_facts or {}
+    cmap = cm_map or DEFAULT_CHILD_CM_AGE_MAP
+    children = facts.get('children') or []
+    child = children[child_index] if children and -len(children) <= child_index < len(children) else {}
+    age_months = child.get('age_months')
+    gender = child_audience(facts, child_index)
+    wanted = list(facts.get('category_interest') or [])
+    if 'sets' in wanted or 'tracksuits' in wanted:
+        wanted += ['sets', 'tracksuits']
+    budget = facts.get('budget_hint') or 0
+    sales = sales_stats or {}
+    values = products.values() if isinstance(products, dict) else products
+    scored = []
+    for product in values:
+        if inventory and product.get('product_id') in inventory:
+            product = dict(product, variant_stock=inventory[product['product_id']])
+        if not _product_has_live_stock(product) or not allowed_for_customer(product, facts):
+            continue
+        audience = _effective_audience(product)
+        if gender and audience not in {gender, 'children', ''}:
+            continue
+        if age_months is not None and not available_for_age(product, age_months, cm_map=cmap):
+            continue
+        family = catalog_profile.effective_family(product)
+        price = _product_unit_price(product)
+        scored.append(((0 if not wanted or family in wanted else 1,
+                        -sales.get(product.get('product_id'), 0),
+                        abs(price - budget) if budget else 0, str(product.get('product_id'))), product))
+    scored.sort(key=lambda item: item[0])
+    return [product for _, product in scored[:limit]]
+
+
+def top_seller_ids(db, store_id: str, days: int = 7, limit: int = 3) -> set:
+    counts = _recent_sales_counts(db, store_id, days=days)
+    return set(sorted(counts, key=lambda pid: -counts[pid])[:limit])
+

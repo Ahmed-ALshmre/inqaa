@@ -866,6 +866,24 @@ def send(module, sender_id, messages, *, post=None, operation_key=None, reply_to
     return dict(result, ok=True, status='success')
 
 
+def _is_recent_bot_text(db, sender_id, text):
+    queries = (
+        ("""SELECT 1 FROM (SELECT text, raw_payload FROM messages WHERE sender_id=? AND direction='outgoing'
+             ORDER BY id DESC LIMIT 10) WHERE TRIM(text)=?
+             AND COALESCE(json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END,
+                          '$.sender_type'),'ai')<>'staff' LIMIT 1""", (sender_id, text)),
+        ("""SELECT 1 FROM (SELECT payload FROM sales_v2_outbox WHERE instr(scope,?)>0 ORDER BY id DESC LIMIT 10)
+             WHERE TRIM(json_extract(payload,'$.text'))=? LIMIT 1""", (sender_id, text)),
+    )
+    for query, params in queries:
+        try:
+            if db.execute(query, params).fetchone():
+                return True
+        except sqlite3.Error:
+            continue
+    return False
+
+
 def _record_zernio_staff_echo(module, db, store_id, sender_id, account_id, message, occurred_at):
     """Persist an outgoing staff reply from Zernio inbox, deduplicated and excluding bot's own sends."""
     native_id = str(message.get('platformMessageId') or message.get('id') or '').strip()
@@ -907,6 +925,9 @@ def _record_zernio_staff_echo(module, db, store_id, sender_id, account_id, messa
     attachments = message.get('attachments') if isinstance(message.get('attachments'), list) else []
     first_img = next((a.get('url') for a in attachments if isinstance(a, dict) and a.get('type') == 'image' and a.get('url')), '')
     if not text and not first_img:
+        return False
+    if text and _is_recent_bot_text(db, sender_id, text):
+        # The echo can arrive before our own send is recorded; never mistake the bot for staff.
         return False
     msg_type = 'image' if (first_img and not text) else 'text'
     raw_meta = {

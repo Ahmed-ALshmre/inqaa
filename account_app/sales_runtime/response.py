@@ -3,6 +3,10 @@ import json
 import os
 import re
 
+import sqlite3
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import hybrid_playbook
@@ -15,6 +19,7 @@ from .copy_guard import (
     mirror_short_customer_bubbles, moderate_pet_names_and_emojis, strip_fake_scarcity,
     validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims,
 )
+from . import objections
 from .known_facts import (
     extract_answer_first_topics, is_kurdish, kurdish_instruction,
     missing_answer_topics, reasked_known_fact, update_known_facts,
@@ -107,7 +112,9 @@ class Responses:
                         break
         if age_years is None:
             return []
-        audience = catalog_profile.query_audience(text) or catalog_profile.query_audience(joined)
+        profile = update_known_facts({}, joined)
+        audience = (catalog_profile.query_audience(text) or catalog_profile.query_audience(joined)
+                    or child_size_index.child_audience(profile))
         asked_cats = catalog_profile.query_types(text or '')
         excluded_cats = set(catalog_profile.excluded_types(text or ''))
         asked_colors = product_variants.requested(text or '')['colors']
@@ -118,7 +125,8 @@ class Responses:
         for pid, prod in catalog.products.items():
             if pid == exclude_id or prod.get('status', 'active') != 'active':
                 continue
-            if product_albums.stock_state(prod) != 'available':
+            if (product_albums.stock_state(prod) != 'available'
+                    or not child_size_index.allowed_for_customer(prod, profile)):
                 continue
             if prod.get('selection_mode') != 'age':
                 continue
@@ -158,6 +166,56 @@ class Responses:
             scored.append(((0 if (asked_colors and color_hit) else 1, exact_cat), prod, photos[0]))
         scored.sort(key=lambda item: item[0])
         return [(prod, ph) for _, prod, ph in scored[:limit]]
+
+    def _fit_context(self, product, current, known_facts):
+        """Recorded cut facts for an off-range or body-dependent age. Never invents a cut."""
+        if not product or product.get('selection_mode') != 'age':
+            return {}
+        children = (known_facts or {}).get('children') or []
+        child = children[-1] if children else {}
+        age = product_variants.child_age(current)
+        months = round(float(age) * 12) if age is not None else child.get('age_months')
+        bounds = child_size_index.product_age_range(product)
+        extra = {}
+        note = child_fit.flex_note(product, months, bounds) if age is not None else ''
+        if note:
+            extra['fit_note'] = note
+        advice = child_fit.advice(product, months, child.get('build') or '', bounds)
+        if advice:
+            extra['fit_advice'] = advice
+        return extra
+
+    def _saved_fit_context(self, scope, turn_id):
+        try:
+            current = self.store.evidence(scope, turn_id)['payload'].get('text', '')
+            if product_variants.child_age(current) is None:
+                return {}
+            state = self.store.snapshot(scope)['data']
+            product = self.catalog_loader(scope.store).products.get(state.get('focus_product_id'))
+            return self._fit_context(product, current, state.get('known_facts'))
+        except (Conflict, KeyError, TypeError, ValueError):
+            return {}
+
+    def _register_fit_question(self, scope, product, question):
+        """Ask staff once about this model's cut without pausing the conversation."""
+        from .. import product_questions
+        now = datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()
+        db = self.store.db
+        try:
+            product_questions.init(db)
+            if db.execute("""SELECT 1 FROM product_questions WHERE store_id=? AND product_id=?
+                    AND topic='fit' AND status='pending'""", (scope.store, product['product_id'])).fetchone():
+                return
+            review_id = db.execute("""INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                VALUES(?,?,?,?,'pending',?)""", (scope.sender, scope.store, question,
+                                               'سؤال قياس يحتاج جواب الموظفة', now)).lastrowid
+            db.execute("""INSERT OR IGNORE INTO product_questions(store_id,product_id,product_name,topic,question,
+                question_key,sender_id,review_id,created_at,updated_at) VALUES(?,?,?,'fit',?,?,?,?,?,?)""",
+                (scope.store, product['product_id'], product.get('product_name', ''), question,
+                 product_questions.question_key(question), scope.sender, review_id, now, now))
+            db.commit()
+        except sqlite3.Error as exc:
+            print(f'[FitQuestion] {exc}', flush=True)
 
     def _post_booking_cross_category_upsell(self, scope, snap, turn_id):
         """Strictly POST-BOOKING visual upsell from a STRICTLY DIFFERENT product category
@@ -783,7 +841,7 @@ class Responses:
             age_months = round(float(age_years) * 12) if age_years is not None else None
             if store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True):
                 candidates = child_size_index.rank_alternatives(
-                    self.store.db, scope.store, catalog.products,
+                    self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
                     source_product=source, age_months=age_months, limit=3,
                 )
             else:
@@ -1235,7 +1293,7 @@ class Responses:
             asked_cats_q = catalog_profile.query_types(current)
             req_cat_q = asked_cats_q[0] if len(asked_cats_q) == 1 else ''
             ranked_age = child_size_index.rank_alternatives(
-                self.store.db, scope.store, catalog.products,
+                self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
                 age_months=age_q_months, audience=aud_q, requested_category=req_cat_q,
                 strict_category=bool(req_cat_q), limit=4,
             )
@@ -1718,6 +1776,13 @@ class Responses:
                 and not photo_prefix and not quote_turn
                 and len(lines) <= 1 and len(product_variants.child_ages(current)) <= 1):
             asked_age_y = product_variants.child_age(current)
+            said_child = child_size_index.child_audience(update_known_facts({}, current))
+            wrong_gender = bool(said_child and product.get('audience') in {'girls', 'boys'}
+                                and product.get('audience') != said_child)
+            if asked_age_y is None and wrong_gender:
+                known = (state.get('known_facts') or {}).get('children') or []
+                if known and known[-1].get('age_months'):
+                    asked_age_y = known[-1]['age_months'] / 12
             if asked_age_y is not None:
                 asked_age_m = round(float(asked_age_y) * 12)
                 asked_age_lbl = f'{int(asked_age_y) if float(asked_age_y).is_integer() else asked_age_y} سنوات'
@@ -1728,12 +1793,12 @@ class Responses:
                         age_out = True
                 elif product_variants.order_choice_error(product, 'size', asked_age_lbl) or not child_size_index.available_for_age(product, asked_age_m):
                     age_out = True
-                if age_out:
+                if age_out or wrong_gender:
                     mandatory_alt = store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
                     age_fb = dict(product_id=focus, field='age_months', requested=asked_age_m)
                     ranked_alt = (
                         child_size_index.rank_alternatives(
-                            self.store.db, scope.store, catalog.products,
+                            self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
                             source_product=product, age_months=asked_age_m, limit=3,
                         )
                         if mandatory_alt else []
@@ -1761,7 +1826,19 @@ class Responses:
                         src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
                         g_ao = self._customer_gender(scope, current, messages)
                         q_ao = 'يا موديل يعجبك منهم؟' if g_ao == 'male' else 'يا موديل يعجبج منهم؟'
-                        txt_ao = f'{src_nm} مو متوفر لعمر {asked_age_lbl}، بس عدنا بدائل متوفرة لهالعمر: {"، ".join(alt_bits)} 🌷 {q_ao}'
+                        miss = ('مو لهالجنس' if wrong_gender else f'مو متوفر لعمر {asked_age_lbl}')
+                        txt_ao = f'{src_nm} {miss}، بس عدنا بدائل متوفرة لهالعمر: {"، ".join(alt_bits)} 🌷 {q_ao}'
+                        if (not child_fit.has_cut_data(product)
+                                and child_fit.status(product, asked_age_m, child_size_index.product_age_range(product)) == 'near'):
+                            body_q = child_fit.BODY_QUESTION_MALE if g_ao == 'male' else child_fit.BODY_QUESTION
+                            txt_ao = (f'لعمر {asked_age_lbl} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
+                                      f'وإذا تريدين {src_nm} نفسه، {body_q}')
+                            self._register_fit_question(scope, product, current)
+                            written_alt = [dict(type='text', text=txt_ao, question_field='product', question_key='product',
+                                                question_stage='alternatives', shown_alternatives=alt_ids,
+                                                offered_match_ids=alt_ids)]
+                            return self.save(scope, key, reply_key, turn_id, snap['version'],
+                                             [*alt_photos[:3], *written_alt][:5])
                         alt_ctx = dict(
                             mode='continue', customer_message=current, recent_messages=messages,
                             recent_replies=accepted, question_field='product',
@@ -1775,6 +1852,11 @@ class Responses:
                             attached_alternative_products=alt_prods_meta,
                             available_alternative_photos=len(alt_photos),
                             product_facts={},
+                            hybrid_sales_playbook=hybrid_playbook.build_playbook(
+                                current, store_id=scope.store, state=state, product=product, policy=policy,
+                                catalog_stock=product_albums.stock_state(product), question='product',
+                                amounts={}, recent_messages=messages, catalog=catalog,
+                            ),
                         )
                         try:
                             raw_alt = self.writer(alt_ctx)
@@ -1839,7 +1921,7 @@ class Responses:
                     req_age_y = product_variants.child_age(current)
                     req_age_m = round(float(req_age_y) * 12) if req_age_y is not None else None
                     alt_cands = child_size_index.rank_alternatives(
-                        self.store.db, scope.store, catalog.products,
+                        self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
                         source_product=product, age_months=req_age_m,
                         requested_color=missing_cols[0], limit=3,
                     )
@@ -2378,8 +2460,12 @@ class Responses:
         answer_first_topics = extract_answer_first_topics('\n'.join(reversed(unanswered_customer_texts)))
         kurdish_lang = get_store_setting(self.store.db, scope.store, 'sales_kurdish_reply_language', 'arabic')
         kurdish_note = kurdish_instruction(kurdish_lang) if is_kurdish(current) else ''
+        fit_extra = self._fit_context(product, current, known_facts_ctx)
+        sales_guidance = objections.guidance(current, known_facts_ctx)
         context = dict(
             mode=mode, state=state, facts=allowed_facts, product_facts=product_facts,
+            **({'sales_guidance': sales_guidance} if sales_guidance else {}),
+            **fit_extra,
             known_facts=known_facts_ctx,
             known_facts_rule='لا تسأل عن أي معلومة موجودة في known_facts. إذا تعارضت معلومة جديدة مع القديمة، اعتمد الأحدث.',
             answer_first_topics=answer_first_topics,
@@ -3543,6 +3629,7 @@ class Responses:
         best_valid_parts = None
         answer_first_retried = False
         repeat_retried = False
+        dry_retried = False
         for attempt in range(3):
             try:
                 parts = self.writer.repair(context, parts, error) if attempt else self.writer(context)
@@ -3577,7 +3664,14 @@ class Responses:
                         error = 'answer_first_guard: ' + '؛ '.join(notes)
                         if getattr(type(self.writer), 'repair', None) is not None:
                             continue
-                return validated
+                if style_guard_on and not dry_retried:
+                    reason = objections.dry_reason(reply_blob, context.get('customer_message', ''), asked_topics)
+                    if reason:
+                        dry_retried = True
+                        error = 'style_guard: ' + reason + '؛ أعيدي الصياغة.'
+                        if getattr(type(self.writer), 'repair', None) is not None:
+                            continue
+                return self._with_fit_note(validated, context)
             except (ValueError, DecisionUnavailable) as exc:
                 failure = exc
                 error = str(exc)
@@ -3585,7 +3679,7 @@ class Responses:
                     break
         # Never create a human review solely because the answer-first retry failed: accept best valid reply!
         if best_valid_parts is not None:
-            return best_valid_parts
+            return self._with_fit_note(best_valid_parts, context)
 
         # Try FREE deterministic recovery (greeting/courtesy/same-day/facts/soft-repair of safe draft)
         # BEFORE escalating to the expensive backup consultant model.
@@ -3621,6 +3715,21 @@ class Responses:
         if question == 'product' or context.get('progress', {}).get('product_unresolved'):
             raise DecisionUnavailable('product_reply_retryable') from failure
         raise DecisionRejected('writer_invalid_after_validation') from failure
+
+    @staticmethod
+    def _with_fit_note(parts, context):
+        """An off-range offer always carries its honest explanation."""
+        note = context.get('fit_note') or context.get('fit_advice')
+        blob = ' '.join(p.get('text', '') for p in parts if p.get('type') == 'text')
+        if not note or re.search(r'قياسات[هة]|قصّت|قصت|قصة|ينلبس|ناخذ قياس', blob):
+            return parts
+        out, added = [], False
+        for part in parts:
+            if not added and part.get('type') == 'text':
+                part = dict(part, text=f"{note} {part['text']}")
+                added = True
+            out.append(part)
+        return out
 
     def recover_wording(self, context, catalog, strict, *, raw_parts=None, last_error=''):
         if context.get('clarify_accessory'):
@@ -3998,6 +4107,14 @@ class Responses:
                 if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str) else p
                 for p in parts
             ]
+            top = child_size_index.top_seller_ids(store_db, store_for_guard) if store_db is not None else set()
+            parts = [
+                dict(p, text=objections.strip_unverified_social_proof(
+                    child_fit.strip_unrecorded_cut_claims(p['text'], focus_prod) if focus_prod else p['text'],
+                    bool(focus_pid in top)))
+                if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str) else p
+                for p in parts
+            ]
             parts = enforce_single_question(parts)
             parts = moderate_pet_names_and_emojis(parts, context.get('recent_replies'))
             if not (context.get('photo_clarification') or {}).get('per_model_photos') and not (context.get('photo_clarification') and len(parts) >= 3):
@@ -4262,6 +4379,8 @@ class Responses:
         return kept
 
     def save(self, scope, key, reply_key, turn_id, version, parts):
+        # Deterministic replies skip the writer, so the honest fit line is attached here too.
+        parts = self._with_fit_note(parts, self._saved_fit_context(scope, turn_id))
         cleaned_parts = []
         for part in parts:
             if part.get('type') != 'text' or not isinstance(part.get('text'), str):

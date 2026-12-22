@@ -673,7 +673,11 @@ def order_choice_error(product,field,value):
             age = child_age(value)
             if age is None:
                 age = year_size(value)
-            if age is None or not any(lo <= age <= hi for lo, hi in data['years']):
+            try:
+                from . import child_fit
+            except ImportError:
+                import child_fit
+            if age is None or not any(lo <= age <= hi for lo, hi in child_fit.expand_years(product, data['years'])):
                 return 'قياس '+str(value)+' مو موجود بهالموديل، قياساته '+customer_copy.fact(product.get('sizes'),'sizes')
             return ''
         data['labels'] = list(dict.fromkeys(data['labels'] + list(owner_adult_labels(product))))

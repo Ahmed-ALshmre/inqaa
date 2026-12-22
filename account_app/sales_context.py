@@ -12,7 +12,7 @@ except ImportError:
     from delivery_state import VISIBLE_SQL
 
 PRODUCT_KNOWLEDGE_FIELDS = (
-    'lining', 'transparency', 'stretch', 'closure', 'measurements', 'fit_notes',
+    'lining', 'transparency', 'stretch', 'closure', 'measurements', 'fit_notes', 'fit_tendency', 'fit_guidance',
     'bundle_contents', 'sale_unit', 'real_photo_notes', 'video_url', 'faq', 'inspection_policy',
     'fabric_feel', 'cut', 'season', 'care_instructions',
 )

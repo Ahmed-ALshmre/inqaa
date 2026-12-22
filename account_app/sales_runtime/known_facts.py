@@ -46,6 +46,93 @@ def detect_post_sale_intent(text: str) -> str | None:
     return None
 
 
+_CHILD_SPLIT_RE = re.compile(r'\s+و\s*(?=(?:ل?ابن|ل?بن[تي]|ل?ولد|للولد|للبنت|الثاني))')
+_GIRL_RE = re.compile(r'(?<!\w)(?:و|ل)?(?:بنت(?:ي|ها)?|لل?بنت|بني[هة]|بنيتي|بنوت[هة]?|بناتي|طفل[هة]|عمرها|للأميرة|للاميرة)(?!\w)')
+_BOY_RE = re.compile(r'(?<!\w)(?:و|ل)?(?:ولد(?:ي|ها)?|لل?ولد|ابن(?:ي|ها)?|ولادي|عمره|للبطل)(?!\w)')
+_PURPOSES = (('school', r'مدرس|دوام|روض[هة]'), ('eid', r'(?<!\w)(?:ال)?عيد(?!\w)'), ('gift', r'هدي[هة]'),
+             ('winter', r'شتا|شتوي|برد'), ('outing', r'طلع[هة]|مناسب[هة]|عرس|حفل[هة]'), ('home', r'للبيت|بيتي'))
+_REFUSE_COLOR_RE = re.compile(r'(?:ما\s*(?:اريد|نريد|احب|تحب|يحب|يعجبني|يعجبها)|ماريد|مو|بدون|غير)\s+(?:ال)?(?:لون\s+)?')
+_REFUSE_MODEL_RE = re.compile(r'ما\s*عجب(?:ني|تني|ها|ه)|(?:ما\s*(?:اريد|نريد)|ماريد)\s+(?:هاي|هذا|هذي|هالموديل)')
+
+
+def _merge_child(children: list, segment: str) -> None:
+    clean = checkout.normalized(segment)
+    if not clean:
+        return
+    aud = catalog_profile.query_audience(segment)
+    gender = ('girl' if aud == 'girls' or _GIRL_RE.search(clean) else
+              'boy' if aud == 'boys' or _BOY_RE.search(clean) else '')
+    ages = product_variants.child_ages(segment)
+    target = None
+    for age_y in ages:
+        age_m = round(float(age_y) * 12)
+        target = next((c for c in children if c.get('age_months') == age_m
+                       and (not gender or c.get('gender') in (None, gender))), None)
+        if target is None:
+            target = {'age_months': age_m}
+            children.append(target)
+    target = target or (children[-1] if children else None)
+    details = {}
+    build = product_variants.child_build(segment)
+    if build:
+        details['build'] = build
+    height = re.search(r'طول(?:ه|ها)?\s*(\d{2,3})', clean)
+    if height:
+        details['height_cm'] = int(height[1])
+    weight = re.search(r'(?:وزن(?:ه|ها)?\s*(\d{1,2}))|(\d{1,2})\s*(?:كيلو|كغم)', clean)
+    if weight:
+        details['weight_kg'] = int(weight[1] or weight[2])
+    if not build and re.search(r'(?<!\w)(?:طويل[هة]?)(?!\w)', clean):
+        details['build'] = 'tall'
+    if not build and re.search(r'(?<!\w)(?:قصير[هة]?)(?!\w)', clean) and re.search(r'ابن|بنت|ولد|طفل|هو|هي', clean):
+        details['build'] = 'short'
+    if target is None:
+        if not (gender or details):
+            return
+        target = {}
+        children.append(target)
+    if gender and (ages or not target.get('gender')):
+        target['gender'] = gender
+        target['label'] = 'بنتي' if gender == 'girl' else 'ابني'
+    target.update(details)
+
+
+def _update_preferences(kf: dict, raw_text: str, state: dict) -> None:
+    clean = checkout.normalized(raw_text)
+    if not clean:
+        return
+    for purpose, pattern in _PURPOSES:
+        if re.search(pattern, clean):
+            kf['purpose'] = purpose
+            break
+    interest = [c for c in catalog_profile.query_types(raw_text)]
+    if interest:
+        kf['category_interest'] = list(dict.fromkeys(interest))
+    budget = re.search(r'(?:ميزانيتي|بحدود|اقل من)\s*(\d{1,3})(?:\s*(?:الف|آلاف|الاف))?', clean)
+    if budget:
+        kf['budget_hint'] = int(budget[1]) * 1000
+    refused = list(kf.get('colors_rejected') or [])
+    wanted = list(kf.get('colors_wanted') or [])
+    for color in product_variants.colors(raw_text):
+        name = checkout.normalized(color)
+        negated = any(clean[match.end():].startswith(name) for match in _REFUSE_COLOR_RE.finditer(clean))
+        if negated:
+            wanted = [c for c in wanted if c != color]
+            if color not in refused:
+                refused.append(color)
+        else:
+            refused = [c for c in refused if c != color]
+            if color not in wanted:
+                wanted.append(color)
+    kf['colors_rejected'], kf['colors_wanted'] = refused[-6:], wanted[-6:]
+    focus = state.get('focus_product_id')
+    if focus and _REFUSE_MODEL_RE.search(clean):
+        rejected = list(kf.get('rejected_product_ids') or [])
+        if focus not in rejected:
+            rejected.append(focus)
+        kf['rejected_product_ids'] = rejected[-12:]
+
+
 def update_known_facts(state: dict, text: str = '', *, product_id: str | None = None) -> dict:
     """Update and return state['known_facts'] from local extractors (latest value wins on conflict)."""
     kf = dict(state.get('known_facts') or {})
@@ -53,31 +140,11 @@ def update_known_facts(state: dict, text: str = '', *, product_id: str | None = 
     product_ids = list(kf.get('product_ids') or [])
     colors = list(kf.get('colors') or [])
 
-    # 1. Children ages & gender from text
+    # 1. Children ages & gender from text ("لبنتي عمر 3 وابني عمر 6" is two children)
     raw_text = str(text or '')
-    clean_kf = checkout.normalized(raw_text)
-    aud = catalog_profile.query_audience(raw_text)
-    if aud == 'girls' or re.search(r'(?<!\w)(?:بنت(?:ي|ها)?|بنوت[هة]?|بناتي|طفل[هة]|عمرها)(?!\w)', clean_kf):
-        gender = 'girl'
-    elif aud == 'boys' or re.search(r'(?<!\w)(?:ولد(?:ي|ها)?|ابن(?:ي|ها)?|ولادي|عمره)(?!\w)', clean_kf):
-        gender = 'boy'
-    else:
-        gender = ''
-    ages = product_variants.child_ages(raw_text)
-    if ages:
-        for age_y in ages:
-            age_m = round(float(age_y) * 12)
-            existing = next((c for c in children if c.get('age_months') == age_m), None)
-            if existing:
-                if gender and not existing.get('gender'):
-                    existing['gender'] = gender
-            else:
-                entry = {'age_months': age_m}
-                if gender:
-                    entry['gender'] = gender
-                children.append(entry)
-    elif gender and children and not children[-1].get('gender'):
-        children[-1]['gender'] = gender
+    for segment in _CHILD_SPLIT_RE.split(raw_text):
+        _merge_child(children, segment)
+    _update_preferences(kf, raw_text, state)
 
     # Also sync ages from cart lines
     for line in (state.get('cart') or []):
@@ -104,6 +171,7 @@ def update_known_facts(state: dict, text: str = '', *, product_id: str | None = 
     for col in req_colors:
         if col not in colors:
             colors.append(col)
+    colors = [c for c in colors if c not in (kf.get('colors_rejected') or [])]
 
     # 3. Quantity from text or cart
     qty = sales_playbook.requested_quantity(raw_text)

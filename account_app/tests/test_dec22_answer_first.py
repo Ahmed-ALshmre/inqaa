@@ -15,7 +15,7 @@ class KnownFactsAndAnswerFirstUnitTests(unittest.TestCase):
     def test_known_facts_extracts_and_updates_latest_values(self):
         state = {'cart': [], 'contact': {}}
         kf = update_known_facts(state, 'عندي بنت عمرها 5 سنوات اريد لون وردي')
-        self.assertEqual([{'age_months': 60, 'gender': 'girl'}], kf['children'])
+        self.assertEqual([{'age_months': 60, 'gender': 'girl', 'label': 'بنتي'}], kf['children'])
         self.assertIn('وردي', kf['colors'])
         self.assertFalse(kf['phone_present'])
         kf2 = update_known_facts(state, 'بغداد الكرادة 07801234567')

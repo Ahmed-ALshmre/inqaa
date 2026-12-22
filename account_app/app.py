@@ -24,9 +24,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 try:
-    from . import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking
+    from . import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
 except ImportError:
-    import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking
+    import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
 try:
     from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant
     from .media import extract_media, media_type, message_media, known_sticker
@@ -314,7 +314,7 @@ CHECKER_MODEL   = os.environ.get("CHECKER_MODEL", "google/gemini-3.1-pro-preview
 VISION_MODEL    = os.environ.get("VISION_MODEL",  "google/gemini-3.1-pro-preview")
 CHECKER_ENABLED = os.environ.get("CHECKER_ENABLED", "0") == "1"
 VISION_ENABLED  = os.environ.get("VISION_ENABLED", "1") == "1"
-CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-2.5-flash")
+CATALOG_MATCH_MODEL = os.environ.get("CATALOG_MATCH_MODEL", "google/gemini-3.5-flash-lite")
 CATALOG_MATCH_ENABLED = os.environ.get("CATALOG_MATCH_ENABLED", "1") != "0"
 CATALOG_IMAGE_PATH = os.environ.get(
     "CATALOG_IMAGE_PATH",
@@ -1534,7 +1534,7 @@ PRODUCT_FIELDS = (
     "lining", "transparency", "stretch", "closure", "measurements", "fit_notes",
     "bundle_contents", "sale_unit", "real_photo_notes", "video_url", "faq", "inspection_policy",
     "image_colors", "image_embedding", "status", "notes", "order_name",
-    "related_product_ids", "sales_cues", "discount_iqd", "clearance", *catalog_profile.FIELDS,
+    "related_product_ids", "sales_cues", "discount_iqd", "clearance", *child_fit.FIELDS, *catalog_profile.FIELDS,
 )
 
 
@@ -1560,7 +1560,7 @@ def _normalize_product(raw_product):
     product["sales_cues"] = list(dict.fromkeys(
         item for item in cues if isinstance(item, str) and item in allowed_cues
     )) if isinstance(cues, list) else []
-    return catalog_profile.normalize(product)
+    return catalog_profile.normalize(child_fit.normalize(product))
 
 
 def _normalize_product_image_value(value):
@@ -5685,6 +5685,7 @@ def detect_message_type(ev):
 def load_active_products(db):
     db = db or (get_db() if has_app_context() else None)
     products = product_questions.apply(db, current_store_id(), load_products_from_file())
+    products = child_fit.with_store_default(db, current_store_id(), products)
     return [variant_inventory.sales_view(product_albums.sales_product(product))
             for product in variant_inventory.with_stock(db, current_store_id(), products)
             if product.get('status') == 'active']
