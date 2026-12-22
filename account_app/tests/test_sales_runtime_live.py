@@ -941,6 +941,14 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         failure = self.model_response(None, status=503)
         with patch.object(m.ai_transport, 'post', side_effect=[plan, failure, failure]), \
              patch('account_app.sales_runtime.response.Responses.recover_wording', return_value=None):
+            first_res = self.work()[1]
+            # Dec 22 Task 3: first transient 503 schedules a 45s automatic retry before human escalation.
+            self.assertTrue(first_res.get('retry_scheduled'), first_res)
+        with m.app.app_context():
+            m.get_db().execute("UPDATE ai_jobs SET available_at=0 WHERE status='pending'")
+            m.get_db().commit()
+        with patch.object(m.ai_transport, 'post', side_effect=[failure, failure]), \
+             patch('account_app.sales_runtime.response.Responses.recover_wording', return_value=None):
             self.assertTrue(self.work()[1]['needs_human'])
         response = self.client.post(f'/api/conversations/{self.sender}/ai?store_id=khuyoot', json={'enabled': True},
                                     headers={'X-CSRF-Token': 'test-csrf'})

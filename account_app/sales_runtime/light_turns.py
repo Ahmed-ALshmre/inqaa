@@ -167,11 +167,11 @@ def build_light_reply(kind: str, state: dict, catalog, *, last_reply: dict | Non
                 q, qf = ('يا لون يعجبك؟' if male else 'يا لون يعجبج؟'), 'cart.new.color'
             else:
                 q, qf = ('شنو قياسك؟' if male else 'شنو قياسج؟'), 'cart.new.size'
-            hello = 'وعليكم السلام أخي 🌷' if male else 'وعليكم السلام حبيبتي 🌷'
+            hello = 'وعليكم السلام يا هلا أخي 🌷' if male else 'وعليكم السلام يا هلا حبيبتي 🌷'
             text = f'{hello} {name}{price_bit}. {q}'
             return [dict(type='text', text=text, question_field=qf, light_turn='greeting')]
-        text = ('وعليكم السلام أخي 🌷 دزّلي صورة الموديل أو گلي لأي عمر تدور؟'
-                if male else 'وعليكم السلام حبيبتي 🌷 دزّيلي صورة الموديل أو گليلي لأي عمر تدورين؟')
+        text = ('وعليكم السلام يا هلا أخي 🌷 دزّلي صورة الموديل أو گلي لأي عمر تدور؟'
+                if male else 'وعليكم السلام يا هلا حبيبتي 🌷 دزّيلي صورة الموديل أو گليلي لأي عمر تدورين؟')
         return [dict(type='text', text=text, question_field='product', light_turn='greeting')]
 
     if kind == 'ping':

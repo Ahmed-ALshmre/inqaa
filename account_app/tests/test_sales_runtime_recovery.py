@@ -267,7 +267,8 @@ class RecoveryTests(unittest.TestCase):
         kwargs=dict(store_id=self.scope.store,channel=self.scope.channel,account_id=self.scope.account,
                     sender_id=self.scope.sender,message_id='m',text='متوفر؟',ad={'ad_id':'120251717777850095'})
         result=entry.receive(**kwargs)
-        self.assertEqual(('needs_review','backup_model_failed',''),(result['action'],result['error_code'],result['reply']))
+        # Dec 22 Task 3: transient 503 backup outage stays retryable (`service_failure`) without duplicating consultation.
+        self.assertEqual(('service_failure','backup_model_failed',''),(result['action'],result['error_code'],result['reply']))
         entry.receive(**kwargs)
         backup.advise.assert_called_once()
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])

@@ -516,7 +516,7 @@ def external_page_replies(db, scope, cutoff):
     return sorted(set(results))[-12:]
 
 
-def _binding(module, data, store_key=''):
+def _binding(module, data, store_key='', *, create_customer=True):
     account, conversation = data.get('account'), data.get('conversation')
     if not isinstance(account, dict) or not isinstance(conversation, dict):
         raise ValueError('Missing account or conversation')
@@ -553,6 +553,16 @@ def _binding(module, data, store_key=''):
                           (account_id, participant)).fetchone()
     if existing:
         sender_id = existing['sender_id']
+    elif not create_customer:
+        existing_by_conv = db.execute(
+            'SELECT * FROM zernio_conversations WHERE account_id=? AND conversation_id=?',
+            (account_id, conv_id),
+        ).fetchone()
+        if existing_by_conv:
+            return existing_by_conv['sender_id'], account_id, config['platform']
+        return None, account_id, config['platform']
+    if not create_customer:
+        return sender_id, account_id, config['platform']
     old = db.execute('SELECT * FROM zernio_conversations WHERE sender_id=?', (sender_id,)).fetchone()
     if old and (old['account_id'] != account_id or old['participant_id'] != participant
                 or old['store_id'] != store or old['platform'] != config['platform']
@@ -836,6 +846,9 @@ def _record_zernio_staff_echo(module, db, store_id, sender_id, account_id, messa
         str(v).strip() for v in (message.get('id'), message.get('platformMessageId'))
         if isinstance(v, str) and v.strip()
     ]
+    # Only record staff echo for an existing conversation/customer; never create phantom customers on test echoes.
+    if not db.execute('SELECT 1 FROM customers WHERE sender_id=? LIMIT 1', (sender_id,)).fetchone():
+        return False
     dedupe_mid = f'zernio-staff-{account_id}-{native_id}'[:250]
     if db.execute('SELECT 1 FROM processed_messages WHERE mid=?', (dedupe_mid,)).fetchone():
         return False
@@ -969,14 +982,17 @@ def install(module):
                 if not isinstance(message.get('text') or '', str) or not isinstance(message.get('attachments', []), list):
                     raise ValueError('Invalid message content')
                 event_time(message.get('sentAt') or data['timestamp'])
-            sender_id, account_id, platform = _binding(module, data, store_key)
+            sender_id, account_id, platform = _binding(module, data, store_key, create_customer=not is_outgoing_echo)
         except (ValueError, TypeError, KeyError, AttributeError):
             return jsonify(error='Invalid or unmapped Zernio event'), 422
         if is_outgoing_echo:
-            saved = _record_zernio_staff_echo(
-                module, module.get_db(), sender_store(sender_id), sender_id, account_id, message, occurred_at,
+            saved = (
+                _record_zernio_staff_echo(
+                    module, module.get_db(), sender_store(sender_id), sender_id, account_id, message, occurred_at,
+                )
+                if sender_id else False
             )
-            return jsonify(ok=True, staff_echo=True, saved=saved)
+            return jsonify(ok=True, ignored=True, staff_echo=True, saved=saved)
         _save_ad(module, sender_id, data, occurred_at)
         if data['event'] == 'referral.received':
             return jsonify(ok=True, referral=True)

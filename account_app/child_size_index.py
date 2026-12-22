@@ -307,16 +307,35 @@ def _product_unit_price(product: dict) -> int:
         return int(digits) if digits else 0
 
 
+def _effective_audience(product: dict | None) -> str:
+    if not isinstance(product, dict):
+        return ''
+    explicit = str(product.get('audience') or '').strip().lower()
+    is_kids_age = bool(
+        product.get('selection_mode') == 'age'
+        or product.get('size_system') == 'age'
+        or product_age_range(product)
+    )
+    if explicit in {'girls', 'boys', 'children'}:
+        return explicit
+    if is_kids_age:
+        inferred = product_links._audience(product)
+        return inferred if inferred in {'girls', 'boys', 'children'} else 'children'
+    if explicit in {'women', 'men'}:
+        return explicit
+    return product_links._audience(product)
+
+
 def rank_alternatives(db, store_id: str, catalog_products, *, source_product: dict | None = None,
                       age_months: int | None = None, audience: str = '', requested_color: str = '',
                       requested_category: str = '', excluded_categories=(), limit: int = 3,
-                      cm_map: dict | None = None) -> list[dict]:
+                      cm_map: dict | None = None, strict_category: bool = False) -> list[dict]:
     """Return 2-3 genuinely in-stock alternative products ordered by tier, 14d sales, then closest price."""
     cmap = cm_map or load_cm_age_map(db, store_id)
     sales = _recent_sales_counts(db, store_id, days=14)
     src_id = (source_product or {}).get('product_id')
     src_cat = requested_category or (catalog_profile.effective_family(source_product) if source_product else '')
-    src_aud = audience or (product_links._audience(source_product) if source_product else '')
+    src_aud = audience or _effective_audience(source_product)
     src_price = _product_unit_price(source_product) if source_product else 0
     related_ids = set(product_links.normalize_related_ids((source_product or {}).get('related_product_ids')))
     src_groups = set((source_product or {}).get('recommendation_groups') or [])
@@ -333,7 +352,12 @@ def rank_alternatives(db, store_id: str, catalog_products, *, source_product: di
         pf = catalog_profile.effective_family(prod)
         if excluded and pf in excluded:
             continue
-        if src_aud and not catalog_profile.compatible_audience(product_links._audience(prod), src_aud):
+        if strict_category and src_cat and pf != src_cat:
+            continue
+        cand_aud = _effective_audience(prod)
+        if src_aud and src_aud != 'children' and not catalog_profile.compatible_audience(cand_aud, src_aud):
+            continue
+        if src_aud == 'children' and cand_aud in {'women', 'men'}:
             continue
         # Check age compatibility if age_months specified
         if age_months is not None:

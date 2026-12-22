@@ -2350,6 +2350,9 @@ def send_due_followups(db=None, limit=25):
         try:
             metadata = followup_metadata(row['meta_json'])
             reason = _followup_block_reason(db, sender_id)
+            if sales_playbook.assistant_identity_statement(row['message_text']):
+                customer_identity_handoff({'sender_id': sender_id, 'text': ''})
+                reason = 'identity_handoff'
             latest = _latest_incoming_message(db, sender_id)
             rolling_start = (sales_engagement.timestamp(now)-timedelta(hours=24)).isoformat()
             sent_count = db.execute("SELECT COUNT(*) FROM followups WHERE sender_id=? AND status='sent' AND sent_at>=?", (sender_id,rolling_start)).fetchone()[0]
@@ -4302,8 +4305,8 @@ def create_human_review(db, ev, reason, candidates=None, notify_telegram=True, *
     now = now_baghdad_iso()
     candidates = candidates or []
     prio = priority or inbox_queries.classify_review_priority((ev or {}).get("text", ""), reason)
-    if prio == 'hot_checkout' and inbox_queries.HOT_CHECKOUT_REASON not in str(reason or ''):
-        reason = inbox_queries.HOT_CHECKOUT_REASON
+    if prio == 'hot_checkout' and '🔥 حجز جاهز' not in str(reason or ''):
+        reason = f'{inbox_queries.HOT_CHECKOUT_REASON} — {reason}' if str(reason or '').strip() else inbox_queries.HOT_CHECKOUT_REASON
     existing = db.execute("SELECT id FROM human_reviews WHERE sender_id=? AND status='pending' AND reason=?",
                           (ev.get('sender_id'), reason)).fetchone()
     if existing:
@@ -21184,12 +21187,13 @@ def api_set_conversation_ai(sender_id):
     if not owner or (owner['store_id'] or DEFAULT_STORE_ID) != current_store_id():
         return jsonify({'ok': False, 'error': 'المحادثة غير موجودة في هذا المتجر'}), 404
     was_enabled = is_customer_ai_enabled(db, sender_id)
+    had_pending_review = bool(has_pending_human_review(db, sender_id))
     set_customer_ai_enabled(db, sender_id, enabled, allow_manual_resume=True)
     if not enabled:
         db.execute("UPDATE followups SET status='cancelled' WHERE sender_id=? AND status='pending'", (sender_id,))
         db.commit()
     auto_reply = None
-    if enabled and not was_enabled and is_ai_enabled(db):
+    if enabled and (not was_enabled or had_pending_review) and is_ai_enabled(db):
         latest=latest_incoming_message(db,sender_id)
         if latest and not delivery_state.has_answer_after(db, sender_id, latest['id']):
             route = sales_runtime_live.route(db, sender_id)

@@ -864,10 +864,12 @@ def schedule_live_followup(module, db, scope, entry, action):
                     )
                 except Exception:
                     pass
-        smart_on = module.get_app_setting('sales_smart_followup_enabled', '1', db, scope.store) != '0'
+        get_setting = getattr(module, 'get_app_setting', None)
+        smart_on = (get_setting('sales_smart_followup_enabled', '1', db, scope.store) != '0') if callable(get_setting) else True
         if smart_on:
             try:
-                hours = int(str(module.get_app_setting('sales_smart_followup_hours', '4', db, scope.store) or '4').strip())
+                raw_h = get_setting('sales_smart_followup_hours', '4', db, scope.store) if callable(get_setting) else '4'
+                hours = int(str(raw_h or '4').strip())
             except (TypeError, ValueError):
                 hours = 4
             hours = max(3, min(6, hours))
@@ -1209,7 +1211,20 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
                                VALUES(?,?,0,?,?,'accepted',?)''',
                             (scope.key, wait_key, snap_w['version'], encode(wait_part), send_res.get('provider_id')),
                         )
-                        record_fn(wait_part, send_res.get('provider_id'))
+                        tok_w = module._current_store_id.set(scope.store)
+                        try:
+                            module.save_message(
+                                db, scope.sender, 'outgoing', 'text', wait_part['text'],
+                                raw_payload=dict(
+                                    sender_type='ai', _delivery_status='accepted',
+                                    _partial_delivery_reply=1, _temporary_wait_notice=True,
+                                    _reply_to_message_id=incoming_id,
+                                    provider_id=send_res.get('provider_id'),
+                                ),
+                                commit=False,
+                            )
+                        finally:
+                            module._current_store_id.reset(tok_w)
             with Store(db).transaction():
                 if not allowed(scope):
                     return dict(ok=True, reason='conversation_changed')

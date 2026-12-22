@@ -416,7 +416,9 @@ class LinkingTests(unittest.TestCase):
                       sender_id=self.scope.sender)
         result = entry.receive(**target, message_id='wholesale', media_kind='image', media_ref=['one'],
                                text='نص درزن بيش')
-        self.assertEqual('human', result['action'], result)
+        # Dec 22 Task 3: missing product fact records product_questions + review and continues selling actively.
+        self.assertEqual('continue', result['action'], result)
+        self.assertTrue(result.get('missing_fact'), result)
         writer.assert_not_called()
         self.db.row_factory = Row
         row = self.db.execute('SELECT id,topic FROM product_questions').fetchone()
@@ -642,11 +644,12 @@ class LinkingTests(unittest.TestCase):
         args=dict(store_id='khuyoot',channel='chatwoot',account_id='a',sender_id='missing',
                   ad={'ad_id':'120251717777850095'})
         result=entry.receive(**args,message_id='m',text='شنو القماش؟')
-        self.assertEqual('human',result['action']);self.assertEqual('',result['reply'])
+        # Dec 22 Task 3: missing product fact records review + product_questions and keeps conversation active.
+        self.assertEqual('continue',result['action']);self.assertTrue(result.get('missing_fact'))
         writer.assert_not_called()
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM product_questions').fetchone()[0])
-        self.assertEqual('human',entry.receive(**args,message_id='m',text='شنو القماش؟')['action'])
+        self.assertEqual('continue',entry.receive(**args,message_id='m',text='شنو القماش؟')['action'])
         # Missing fact on the ALREADY focused product cannot be populated by backup consultation.
         backup.advise.assert_not_called()
         self.assertEqual(1,self.db.execute('SELECT COUNT(*) FROM human_reviews').fetchone()[0])

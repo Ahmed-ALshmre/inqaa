@@ -214,15 +214,15 @@ class Entrypoint:
                 ps_kind = detect_post_sale_intent(text)
                 if ps_kind == 'exchange_or_return':
                     return self.handoff_service(scope, event['id'], 'exchange_or_return')
-                if ps_kind == 'order_cancellation':
-                    return self.handoff_service(scope, event['id'], 'order_cancellation')
                 if ps_kind == 'order_tracking':
-                    # Keep immediate fresh-order pure ETA answers intact (<=30 min post-booking)
+                    # Keep immediate fresh-order pure ETA answers and conditional cancellation for runtime.turn()
+                    norm_ps = checkout.normalized(text)
                     is_pure_fresh_eta = bool(
                         state.get('order_id')
-                        and not re.search(r'(?:ما\s*|م)وصل|تاخر|تأخر|ماكو|وين\s+صار', checkout.normalized(text))
+                        and not re.search(r'(?:ما\s*|م)وصل|تاخر|تأخر|ماكو|وين\s+صار', norm_ps)
                     )
-                    if not is_pure_fresh_eta:
+                    is_conditional_cancel = bool(re.search(r'(?:الغ[يى]|الغاء|لغي)\s*(?:ال)?(?:طلب|حجز|طلبي)', norm_ps))
+                    if not is_pure_fresh_eta and not is_conditional_cancel:
                         return self.handoff_service(scope, event['id'], 'order_tracking')
         from .. import conversation_quality,sales_answers,sales_playbook,product_variants
         clean=checkout.normalized(text)
@@ -507,7 +507,10 @@ class Entrypoint:
         if light_kind == 'emoji_or_sticker':
             has_ctx = bool(state.get('cart') or state.get('focus_product_id') or (ad and (ad.get('ad_id') or ad.get('ref'))))
             if not has_ctx:
-                return dict(action='skipped', event_id=event['id'], light_turn='emoji_or_sticker')
+                if media_kind == 'sticker':
+                    return dict(action='skipped', event_id=event['id'], light_turn='emoji_or_sticker')
+                return dict(action='continue', event_id=event['id'], light_turn='emoji_or_sticker',
+                            reply=dict(action='skipped', parts=0))
         if light_kind in {'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker'}:
             return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)
         return self.finish_turn(scope, event['id'])
@@ -535,9 +538,17 @@ class Entrypoint:
                     last_reply = None
             last_qf = (last_reply or {}).get('question_field')
             last_text = str((last_reply or {}).get('text') or '')
-            # Handle opening greeting directly so ad-linked product + age question are always included even offline.
-            if light_kind == 'greeting' and not state.get('cart') and not state.get('focus_product_id') and not last_reply:
-                return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
+            # When opening greeting comes from a verified ad product, reply directly with product+price+age question.
+            if (light_kind == 'greeting' and not state.get('cart') and not state.get('focus_product_id')
+                    and not last_reply and ad and (ad.get('ad_id') or ad.get('ref'))):
+                cat_g = self.load_catalog(scope.store)
+                ad_id_str = str(ad.get('ad_id') or '')
+                has_ad_prod = bool(ad_id_str and any(
+                    ad_id_str in [str(a) for a in (p.get('ad_ids') or [])]
+                    for p in cat_g.products.values()
+                ))
+                if has_ad_prod:
+                    return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
             # Handle 'ack' after price/checkout prompt directly when contact details are still missing
             # (if phone+address are already present, let finish_turn execute booking!).
             contact_now = state.get('contact') or {}
@@ -676,6 +687,14 @@ class Entrypoint:
             # while keeping the condition active so auto-booking stays blocked until customer confirms!
             outcome = dict(outcome, soft_delivery_deadline=True)
         if self.responses:
+            cached_fact = self.store.db.execute(
+                'SELECT result FROM sales_v2_operations WHERE scope=? AND operation_key=?',
+                (scope.key, f'handoff:{event_id}'),
+            ).fetchone()
+            if cached_fact:
+                rec_f = json.loads(cached_fact[0])
+                if rec_f.get('missing_fact'):
+                    return dict(rec_f, reply=dict(action='queued', parts=1))
             reply=self.responses.prepare(scope,event_id,outcome)
             if reply['action']=='missing_fact':
                 return self.handoff_fact(scope,event_id,outcome['state_version'],reply)

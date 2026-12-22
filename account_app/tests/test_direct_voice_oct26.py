@@ -118,10 +118,12 @@ class DirectVoicePipelineTests(unittest.TestCase):
         return result
 
     def assert_handoff(self, result):
-        self.assertEqual(result['reply'], '')
+        # Dec 22 Task 3: unreadable/unclear voice sends one polite clarify reply, keeps pending review,
+        # keeps AI active so customer can type their answer, and never creates an order.
+        self.assertEqual(result['reply'], 'حبيبتي ما وصلني الصوت واضح، تگدرين تكتبيلي؟')
         self.assertTrue(result['meta']['voice_review'])
         self.assertTrue(result['meta']['human_review_id'])
-        self.assertFalse(self.m.is_customer_ai_enabled(self.db, self.sender))
+        self.assertTrue(self.m.is_customer_ai_enabled(self.db, self.sender))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM messages WHERE direction='outgoing'").fetchone()[0], 0)
 

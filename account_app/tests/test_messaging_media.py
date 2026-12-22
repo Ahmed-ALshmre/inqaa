@@ -461,9 +461,13 @@ class MessagingMediaTests(unittest.TestCase):
                 body=self.body([{'type':kind,'payload':{'url':url}}])
                 with patch.object(self.m,'is_ai_enabled',return_value=True), patch.object(self.m,'is_customer_ai_enabled',return_value=True), patch.object(self.m,'create_human_review',return_value=901) as review, patch.object(self.m,'has_pending_human_review',return_value=None), patch.object(self.m,'call_main_ai') as ai:
                     response=self.m.process_webhook(self.db,body,use_debounce=False)
-                self.assertEqual(response['reply'],'')
+                if kind == 'audio':
+                    self.assertEqual(response['reply'], 'حبيبتي ما وصلني الصوت واضح، تگدرين تكتبيلي؟')
+                    self.assertFalse(response['meta']['waiting_for_human_action'])
+                else:
+                    self.assertEqual(response['reply'], '')
+                    self.assertTrue(response['meta']['waiting_for_human_action'])
                 self.assertFalse(response['send_image'])
-                self.assertTrue(response['meta']['waiting_for_human_action'])
                 review.assert_called_once();ai.assert_not_called()
         self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE sender_id=? AND direction='outgoing'",(self.sender,)).fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE sender_id=? AND direction='incoming'",(self.sender,)).fetchone()[0],3)

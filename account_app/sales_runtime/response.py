@@ -807,7 +807,11 @@ class Responses:
                 next_step=dict(field='product' if (photos or candidates) else None, options=[]), greeting=greeting,
                 amounts={}, action_results=dict(photos_attached=bool(photos), attached_alternative_photos=bool(photos)), copy_budget=230,
                 unavailable_product=dict(product_id=unavailable_id, available=False),
-                available_alternative_photos=len(photos))
+                available_alternative_photos=len(photos),
+                attached_alternative_products=[
+                    dict(product_id=p['product_id'], product_name=p.get('product_name') or '')
+                    for p in candidates[:len(photos)]
+                ] if photos else [])
             try:
                 parts = self.write(context, catalog, scope, turn_id, snap['version'])
             except (DecisionRejected, DecisionUnavailable):
@@ -1184,6 +1188,10 @@ class Responses:
         # Task 9: Second-item offer (max ONCE per conversation, never after refusal, only when real 2-piece offer exists)
         if (product and not state.get('order_id') and not photo_prefix
                 and not has_contact_in_turn and not state['contact'].get('phone')
+                and not photo_choice
+                and 'price' not in requested_fields(current)
+                and not re.search(r'(?:شكد|اشكد|بكم|بيش|سعر|توصيل|عرض|خصم)', clean)
+                and not plan.get('answer')
                 and len(lines) == 1 and sum(int(l.get('quantity') or 1) for l in lines) == 1
                 and not any(f.startswith('cart.') for f in readiness['missing_fields'])
                 and not readiness['conditions']
@@ -1215,7 +1223,10 @@ class Responses:
             and not photo_prefix and not state.get('order_id')
             and (
                 product_unresolved
-                or re.search(r'(?:شنو|شعدكم|شنو\s+عدكم|شنو\s+عندكم|اكو|عندكم|عدكم|ممكن\s+اشوف|دزيلي).{0,22}(?:لعمر|عمر|بناتي|ولادي|موديلات)', clean)
+                or (
+                    re.search(r'(?:شنو|شعدكم|شنو\s+عدكم|شنو\s+عندكم|ممكن\s+اشوف|دزيلي).{0,22}(?:لعمر|عمر|بناتي|ولادي|موديلات)', clean)
+                    and not (product and product_albums.stock_state(product) != 'available')
+                )
             )
             and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
         )
@@ -1225,7 +1236,8 @@ class Responses:
             req_cat_q = asked_cats_q[0] if len(asked_cats_q) == 1 else ''
             ranked_age = child_size_index.rank_alternatives(
                 self.store.db, scope.store, catalog.products,
-                age_months=age_q_months, audience=aud_q, requested_category=req_cat_q, limit=4,
+                age_months=age_q_months, audience=aud_q, requested_category=req_cat_q,
+                strict_category=bool(req_cat_q), limit=4,
             )
             age_hits = []
             seen_u_b = set()
@@ -1714,7 +1726,7 @@ class Responses:
                     inv_sz = variant_inventory.size_key(product, age_months=asked_age_m)
                     if not variant_inventory.choices(product, size=inv_sz):
                         age_out = True
-                elif product_variants.order_choice_error(product, 'size', asked_age_lbl):
+                elif product_variants.order_choice_error(product, 'size', asked_age_lbl) or not child_size_index.available_for_age(product, asked_age_m):
                     age_out = True
                 if age_out:
                     mandatory_alt = store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
@@ -1730,10 +1742,15 @@ class Responses:
                         alt_photos = []
                         alt_bits = []
                         alt_ids = []
+                        alt_prods_meta = []
                         for cand in ranked_alt:
                             phs = self.product_photos(cand, [])[:1]
-                            if phs and phs[0].get('url'):
+                            if phs and phs[0].get('url') and phs[0]['url'] not in sent_image_urls:
                                 alt_photos.append(dict(phs[0]))
+                                alt_prods_meta.append(dict(
+                                    product_id=cand['product_id'],
+                                    product_name=cand.get('product_name') or '',
+                                ))
                             alt_ids.append(cand['product_id'])
                             nm_a = customer_copy.fact(cand.get('product_name') or '') or cand['product_id']
                             try:
@@ -1745,11 +1762,36 @@ class Responses:
                         g_ao = self._customer_gender(scope, current, messages)
                         q_ao = 'يا موديل يعجبك منهم؟' if g_ao == 'male' else 'يا موديل يعجبج منهم؟'
                         txt_ao = f'{src_nm} مو متوفر لعمر {asked_age_lbl}، بس عدنا بدائل متوفرة لهالعمر: {"، ".join(alt_bits)} 🌷 {q_ao}'
-                        alt_text_part = dict(
-                            type='text', text=txt_ao, question_field='product', question_key='product',
-                            question_stage='alternatives', shown_alternatives=alt_ids, offered_match_ids=alt_ids,
+                        alt_ctx = dict(
+                            mode='continue', customer_message=current, recent_messages=messages,
+                            recent_replies=accepted, question_field='product',
+                            next_step=dict(field='product', options=[]), greeting=greeting,
+                            amounts={}, copy_budget=230,
+                            action_results=dict(
+                                order_saved=False, store_id=scope.store,
+                                photos_attached=bool(alt_photos),
+                                attached_alternative_photos=bool(alt_photos),
+                            ),
+                            attached_alternative_products=alt_prods_meta,
+                            available_alternative_photos=len(alt_photos),
+                            product_facts={},
                         )
-                        return self.save(scope, key, reply_key, turn_id, snap['version'], [*alt_photos[:3], alt_text_part][:5])
+                        try:
+                            raw_alt = self.writer(alt_ctx)
+                            written_alt = self.validate_parts(raw_alt, alt_ctx, catalog, getattr(type(self.writer), 'structured_sales', False))
+                            written_alt = [dict(p) for p in written_alt if isinstance(p, dict) and p.get('type') == 'text']
+                            if not written_alt:
+                                raise DecisionRejected('empty_alt_reply')
+                            written_alt[-1].update(
+                                question_field='product', question_key='product',
+                                question_stage='alternatives', shown_alternatives=alt_ids, offered_match_ids=alt_ids,
+                            )
+                        except (ValueError, DecisionRejected, DecisionUnavailable):
+                            written_alt = [dict(
+                                type='text', text=txt_ao, question_field='product', question_key='product',
+                                question_stage='alternatives', shown_alternatives=alt_ids, offered_match_ids=alt_ids,
+                            )]
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [*alt_photos[:3], *written_alt][:5])
                     if mandatory_alt and not ranked_alt:
                         g_ao = self._customer_gender(scope, current, messages)
                         nearest = child_size_index.closest_available_age_hint(catalog.products, asked_age_m)
@@ -1775,6 +1817,8 @@ class Responses:
         # Task 4.2: Requested color out of stock on focused product -> offer available colors of same model
         # AND/OR 2-3 genuinely in-stock alternative products with photos!
         if (product and not state.get('order_id') and not photo_prefix and not quote_turn
+                and not photo_choice and not any(l.get('color') for l in lines)
+                and not re.search(r'غير\s+لون|الوان\s+(?:ثاني|اخر|غير)', clean)
                 and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)):
             asked_cols = product_variants.requested(current)['colors']
             if asked_cols:
@@ -2088,7 +2132,7 @@ class Responses:
             len(product_variants.colors(p.get('text') or '')) > 1
             for p in accepted if isinstance(p, dict) and p.get('type') == 'text'
         )
-        if same_palette_confirmation or (seeking_other_colors and colors_already_listed):
+        if same_palette_confirmation or (seeking_other_colors and (colors_already_listed or re.search(r'^لا\b|غير\s+الوان\s+ما\s*عدكم', clean))):
             omit_color_list = True
         amounts = {}
         booked_order_amounts = None
@@ -3506,13 +3550,22 @@ class Responses:
                 validated = self.validate_parts(parts, context, catalog, strict)
                 best_valid_parts = validated
                 reply_blob = '\n'.join(p.get('text', '') for p in validated if p.get('type') == 'text')
-                if style_guard_on and not repeat_retried and is_repetitive_reply(reply_blob, recent_replies):
+                if (style_guard_on and not repeat_retried
+                        and not str(question or '').startswith('contact.')
+                        and is_repetitive_reply(reply_blob, recent_replies)):
                     repeat_retried = True
                     error = 'style_guard: رد مكرر ومطابق لرد سابق؛ أعيدي الصياغة بأسلوب مختلف ومختصر.'
                     if getattr(type(self.writer), 'repair', None) is not None:
                         continue
-                if guard_answer_first and not answer_first_retried:
-                    missed = missing_answer_topics(reply_blob, asked_topics)
+                if guard_answer_first and not answer_first_retried and context.get('mode') == 'continue':
+                    unresolved_prod = bool((context.get('progress') or {}).get('product_unresolved'))
+                    prod_only_topics = {'price', 'total_with_delivery', 'color_options', 'size_availability', 'fabric'}
+                    eff_topics = [
+                        t for t in asked_topics
+                        if not (t == 'color_options' and (context.get('action_results') or {}).get('omit_color_list'))
+                        and not (unresolved_prod and t in prod_only_topics)
+                    ]
+                    missed = missing_answer_topics(reply_blob, eff_topics)
                     reasked = reasked_known_fact(reply_blob, known_facts_ctx, question_field=question)
                     if missed or reasked:
                         answer_first_retried = True
@@ -3934,7 +3987,8 @@ class Responses:
         from ..customer_copy import public_product_wording
         question = context['question_field']
         store_for_guard = (context.get('action_results') or {}).get('store_id') or 'default'
-        style_guard_on = store_flag_enabled(self.store.db, store_for_guard, 'sales_style_guard_enabled', default=True)
+        store_db = getattr(getattr(self, 'store', None), 'db', None)
+        style_guard_on = store_flag_enabled(store_db, store_for_guard, 'sales_style_guard_enabled', default=True)
         focus_pid = (context.get('state') or {}).get('focus_product_id')
         focus_prod = catalog.products.get(focus_pid) if (focus_pid and catalog) else None
         allow_low_stock = has_verified_low_stock(focus_prod, context.get('variant_stock'))
@@ -3946,7 +4000,8 @@ class Responses:
             ]
             parts = enforce_single_question(parts)
             parts = moderate_pet_names_and_emojis(parts, context.get('recent_replies'))
-            parts = mirror_short_customer_bubbles(parts, context.get('customer_message', ''))
+            if not (context.get('photo_clarification') or {}).get('per_model_photos') and not (context.get('photo_clarification') and len(parts) >= 3):
+                parts = mirror_short_customer_bubbles(parts, context.get('customer_message', ''))
         elif not (context.get('value_facts') or {}).get('low_stock'):
             parts = [dict(p, text=re.sub(
                 r'\s*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?(?!\w)', '', p['text']))
@@ -3960,7 +4015,7 @@ class Responses:
                 raise ValueError('reply.color: clarify unavailable color before checkout')
         if copy_guard_enabled:
             validate_copy(parts, question, context['action_results'])
-            if strict and store_flag_enabled(self.store.db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
+            if strict and store_flag_enabled(store_db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
                 validate_no_bare_oos(parts, context['action_results'])
         advice = (context.get('consultant_guidance') or {}).get('guidance', '')
         if advice and len(advice.strip()) >= 24:
@@ -4156,7 +4211,7 @@ class Responses:
                     part['text'] = re.sub(r'[،,]\s*$', '.', part['text'])
         if copy_guard_enabled:
             validate_copy(parts, question, context['action_results'])
-            if strict and store_flag_enabled(self.store.db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
+            if strict and store_flag_enabled(store_db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
                 validate_no_bare_oos(parts, context['action_results'])
         else:
             validate_fulfillment(parts, context['action_results'])

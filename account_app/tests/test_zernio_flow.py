@@ -231,7 +231,9 @@ class ZernioFlowTests(unittest.TestCase):
         job, _ = self.message(media=[{'type': 'audio', 'url': 'https://images.test/voice.ogg'}])
         self.run_job(job)
         self.vision.assert_not_called()
-        self.assertFalse(self.deliveries)
+        # Dec 22 Task 3: unreadable audio sends a single polite clarify message instead of complete silence.
+        self.assertEqual(len(self.deliveries), 1)
+        self.assertEqual(self.deliveries[0]['message'], 'حبيبتي ما وصلني الصوت واضح، تگدرين تكتبيلي؟')
         with m.app.app_context():
             row = m.get_db().execute("SELECT message_type FROM messages WHERE direction='incoming'").fetchone()
             self.assertEqual(row['message_type'], 'audio')

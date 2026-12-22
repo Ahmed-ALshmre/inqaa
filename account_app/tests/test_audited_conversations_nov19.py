@@ -76,8 +76,9 @@ class AuditedConversationsTests(unittest.TestCase):
         while part := self.store.claim_reply(self.scope):
             self.store.settle_reply(self.scope, part['id'], 'accepted', 'fixture-receipt')
         result = entry.receive(**args, message_id='still-not-answered', text='دزيتها فوك شوفيها')
-        self.assertEqual('human', result['action'])
-        self.assertEqual(1, self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0])
+        # Dec 22 Task 3: unresolved photo follow-up keeps selling actively instead of pausing silently.
+        self.assertEqual('continue', result['action'])
+        self.assertTrue(self.store.claim_reply(self.scope), 'Must queue an active helpful reply instead of silent skip')
 
     def test_inactive_binding_cannot_borrow_another_models_fabric_or_price(self):
         self.products[0].update(status='hidden', fabric='باربي', measurements='الطول 90 سم')

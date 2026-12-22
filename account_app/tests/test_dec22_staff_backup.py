@@ -150,6 +150,21 @@ class StaffBackupAndZernioEchoTests(unittest.TestCase):
             'ZERNIO_WEBHOOK_SECRET': secret,
             'ZERNIO_ACCOUNTS': json.dumps({acct_id: {'store_id': 'baraah-kids', 'platform': 'facebook'}}),
         }):
+            # Seed existing Zernio customer conversation (real staff echoes occur on existing threads)
+            import hashlib
+            sender_id = f"baraah-kids::zn-{acct_id}-{hashlib.sha256(b'999888777').hexdigest()[:32]}"
+            with m.app.app_context():
+                db = m.get_db()
+                tok = m._current_store_id.set('baraah-kids')
+                try:
+                    m.get_or_create_customer(db, sender_id, f'zernio-{acct_id}', 'facebook')
+                    db.execute(
+                        'INSERT OR REPLACE INTO zernio_conversations VALUES(?,?,?,?,?,?)',
+                        (sender_id, acct_id, 'conv-1', '999888777', 'facebook', 'baraah-kids'),
+                    )
+                    db.commit()
+                finally:
+                    m._current_store_id.reset(tok)
             payload = {
                 'id': 'ev-staff-echo-1',
                 'event': 'message.sent',

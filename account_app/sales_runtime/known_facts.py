@@ -148,15 +148,26 @@ def extract_answer_first_topics(text: str) -> list[str]:
         topics.append('total_with_delivery')
     sa_topics = set(sales_answers.topics(text))
     if ('price' in sa_topics or re.search(r'(?<!\w)(?:سعر|بكم|بيش|شكد|اشكد|بشكد)(?!\w)', clean)) and 'total_with_delivery' not in topics:
-        if not re.search(r'(?:شكد|كم)\s+(?:ال)?(?:توصيل|شحن|طول|عرض|عمر|وزن|يوم)', clean):
+        if not re.search(r'(?:شكد|كم)\s+(?:ال)?(?:توصيل|شحن|طول|عرض|عمر|وزن|يوم|مد[هة])', clean):
             topics.append('price')
-    if 'colors' in sa_topics or re.search(r'(?:الوان|ألوان|لون)\s*(?:ثاني|اخر|أخر|اخرى|أخرى|غير|متوفر)|(?:يتوفر|متوفر|اكو|عندكم).{0,12}(?:الوان|ألوان)', clean):
+    if re.search(
+        r'(?:شنو|شكو|ما\s*هي|ماهي|ايش|اكو|عندكم|عدكم|يتوفر|متوفر)\s+(?:ال)?(?:الوان|ألوان)|'
+        r'(?:الوان|ألوان|لون)\s*(?:ثاني|اخر|أخر|اخرى|أخرى|غير|متوفر[هة]?|شنو)|'
+        r'(?:غير|ثاني)\s+لون|بالوان\s+اخر',
+        clean,
+    ):
         topics.append('color_options')
-    if 'sizes' in sa_topics or re.search(r'(?:متوفر|موجود|اكو|عندكم).{0,14}(?:عمر|قياس|مقاس|سايز)|(?:عمر|قياس|مقاس)\s*\d+\s*(?:متوفر|موجود)', clean):
+    if re.search(
+        r'(?:متوفر|موجود|اكو|عندكم|عدكم)\s+(?:ال)?(?:عمر|قياس|مقاس|سايز)|'
+        r'(?:عمر|قياس|مقاس)\s*\d+\s*(?:متوفر|موجود)|'
+        r'(?:شنو|ما\s*هي|كم)\s+(?:ال)?(?:قياسات|مقاسات|اعمار|أعمار)',
+        clean,
+    ):
         topics.append('size_availability')
     if 'delivery_time' in sa_topics or re.search(r'(?:كم\s+يوم|شكد\s+ياخذ|متى|شوكت|يمتى)\s+(?:يوصل|توصل|التوصيل)', clean):
         topics.append('delivery_time')
-    if 'delivery' in sa_topics and 'total_with_delivery' not in topics:
+    if ('delivery' in sa_topics and 'total_with_delivery' not in topics
+            and re.search(r'شكد\s+(?:ال)?توصيل|كم\s+(?:ال)?توصيل|سعر\s+(?:ال)?توصيل|اجور\s+(?:ال)?توصيل|التوصيل\s+(?:شكد|بكم|بيش|مجاني)|اكو\s+توصيل', clean)):
         topics.append('delivery_fee')
     if 'fabric' in sa_topics:
         topics.append('fabric')
