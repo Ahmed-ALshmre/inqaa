@@ -822,6 +822,106 @@ def send(module, sender_id, messages, *, post=None, operation_key=None, reply_to
     return dict(result, ok=True, status='success')
 
 
+def _record_zernio_staff_echo(module, db, store_id, sender_id, account_id, message, occurred_at):
+    """Persist an outgoing staff reply from Zernio inbox, deduplicated and excluding bot's own sends."""
+    native_id = str(message.get('platformMessageId') or message.get('id') or '').strip()
+    if not native_id:
+        return False
+    if message.get('isAutomated') or message.get('isDeleted') or message.get('deletedAt'):
+        return False
+    sent_via_raw = str(message.get('sentVia') or '').strip().lower()
+    if sent_via_raw in {'api', 'webhook', 'automation', 'bot'}:
+        return False
+    candidate_ids = [
+        str(v).strip() for v in (message.get('id'), message.get('platformMessageId'))
+        if isinstance(v, str) and v.strip()
+    ]
+    dedupe_mid = f'zernio-staff-{account_id}-{native_id}'[:250]
+    if db.execute('SELECT 1 FROM processed_messages WHERE mid=?', (dedupe_mid,)).fetchone():
+        return False
+    # Exclude messages sent by our own bot (already recorded in zernio_message_products or messages).
+    for cid in candidate_ids:
+        if db.execute(
+            """SELECT 1 FROM zernio_message_products
+               WHERE store_id=? AND sender_id=? AND external_id=? AND direction='outgoing' LIMIT 1""",
+            (store_id, sender_id, cid),
+        ).fetchone():
+            return False
+        if db.execute(
+            """SELECT 1 FROM messages
+               WHERE sender_id=? AND direction='outgoing'
+                 AND (json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$.provider_id')=?
+                      OR json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$._platform_message_id')=?)
+               LIMIT 1""",
+            (sender_id, cid, cid),
+        ).fetchone():
+            return False
+    text = str(message.get('text') or message.get('message') or '').strip()
+    attachments = message.get('attachments') if isinstance(message.get('attachments'), list) else []
+    first_img = next((a.get('url') for a in attachments if isinstance(a, dict) and a.get('type') == 'image' and a.get('url')), '')
+    if not text and not first_img:
+        return False
+    msg_type = 'image' if (first_img and not text) else 'text'
+    raw_meta = {
+        'sender_type': 'staff',
+        'sent_via': 'zernio_inbox',
+        'provider_id': str(message.get('id') or native_id),
+        '_platform_message_id': str(message.get('platformMessageId') or ''),
+        '_delivery_status': 'accepted',
+        'occurred_at': occurred_at,
+    }
+    token = module._current_store_id.set(store_id)
+    try:
+        module.save_message(db, sender_id, 'outgoing', msg_type, text, first_img or None, raw_payload=raw_meta, commit=False)
+        db.execute('INSERT OR IGNORE INTO processed_messages(mid, processed_at) VALUES (?,?)', (dedupe_mid, module.now_baghdad_iso()))
+        record_message_product(db, store_id, sender_id, candidate_ids, direction='outgoing', text=text, image_url=first_img, created_at=occurred_at)
+        db.commit()
+    finally:
+        module._current_store_id.reset(token)
+    return True
+
+
+def sync_recent_staff_replies(module, db, store_id, sender_id, *, get=None):
+    """Read-only poll of Zernio inbox messages to capture staff replies sent outside webhook echo."""
+    token = os.environ.get('ZERNIO_API_KEY', '').strip()
+    if not token or not enabled_for_store(store_id):
+        return 0
+    row = db.execute(
+        'SELECT account_id, conversation_id, platform FROM zernio_conversations WHERE sender_id=? AND store_id=?',
+        (sender_id, store_id),
+    ).fetchone()
+    if not row or not row['conversation_id']:
+        return 0
+    http_get = get or requests.get
+    try:
+        resp = http_get(
+            API_URL + '/inbox/conversations/' + quote(row['conversation_id'], safe='') + '/messages',
+            params={'accountId': row['account_id'], 'limit': 20},
+            headers={'Authorization': 'Bearer ' + token},
+            timeout=(2, 4),
+            allow_redirects=False,
+        )
+        if not 200 <= resp.status_code < 300:
+            return 0
+        body = resp.json()
+        items = body.get('messages', body.get('data')) if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return 0
+    except (sqlite3.Error, ValueError, TypeError, requests.RequestException):
+        return 0
+    saved = 0
+    for msg in items[:20]:
+        if not isinstance(msg, dict) or msg.get('direction') not in ('outgoing', 'outbound'):
+            continue
+        try:
+            occurred = event_time(msg.get('createdAt') or msg.get('sentAt') or datetime.now(timezone.utc).isoformat())
+        except ValueError:
+            occurred = datetime.now(timezone.utc).isoformat()
+        if _record_zernio_staff_echo(module, db, store_id, sender_id, row['account_id'], msg, occurred):
+            saved += 1
+    return saved
+
+
 def install(module):
     @module.app.post('/zernio/webhook')
     @module.app.post('/zernio/webhook/<store_key>')
@@ -841,7 +941,7 @@ def install(module):
             return jsonify(error='Expected a JSON object'), 400
         if data.get('event') == 'webhook.test' or data.get('test') is True:
             return jsonify(ok=True, test=True)
-        if data.get('event') not in ('message.received', 'referral.received'):
+        if data.get('event') not in ('message.received', 'message.sent', 'message.echo', 'referral.received'):
             return jsonify(ok=True, ignored=True)
         try:
             if not isinstance(data.get('id'), str) or not data['id'].strip() or len(data['id']) > 250:
@@ -853,8 +953,12 @@ def install(module):
             metadata = data.get('metadata') or {}
             if not isinstance(metadata, dict):
                 raise ValueError('Invalid metadata')
-            if data['event'] == 'message.received':
-                if message.get('direction') != 'incoming':
+            is_outgoing_echo = (
+                data['event'] in ('message.sent', 'message.echo')
+                or message.get('direction') in ('outgoing', 'outbound')
+            )
+            if data['event'] in ('message.received', 'message.sent', 'message.echo'):
+                if not is_outgoing_echo and message.get('direction') != 'incoming':
                     return jsonify(ok=True, ignored=True)
                 if message.get('platform') not in PLATFORMS:
                     raise ValueError('Unsupported message platform')
@@ -868,6 +972,11 @@ def install(module):
             sender_id, account_id, platform = _binding(module, data, store_key)
         except (ValueError, TypeError, KeyError, AttributeError):
             return jsonify(error='Invalid or unmapped Zernio event'), 422
+        if is_outgoing_echo:
+            saved = _record_zernio_staff_echo(
+                module, module.get_db(), sender_store(sender_id), sender_id, account_id, message, occurred_at,
+            )
+            return jsonify(ok=True, staff_echo=True, saved=saved)
         _save_ad(module, sender_id, data, occurred_at)
         if data['event'] == 'referral.received':
             return jsonify(ok=True, referral=True)

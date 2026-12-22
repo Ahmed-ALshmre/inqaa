@@ -2308,6 +2308,21 @@ def send_due_followups(db=None, limit=25):
                 ).fetchone()
                 if not reason and last_out_row and int(latest['id'] or 0) > int(last_out_row[0] or 0):
                     reason = 'unanswered_customer_question'
+            if not reason and not is_ai_enabled(db):
+                if staff_backup_minutes(db, current_store_id()) <= 0:
+                    reason = 'ai_globally_disabled'
+                else:
+                    last_staff = db.execute(
+                        f"""SELECT id FROM messages
+                            WHERE sender_id=? AND direction='outgoing'
+                              AND json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{{}}' END,
+                                               '$.sender_type')='staff'
+                              AND {delivery_state.ANSWERED_SQL}
+                            ORDER BY id DESC LIMIT 1""",
+                        (sender_id,),
+                    ).fetchone()
+                    if last_staff and (not latest or int(last_staff[0]) > int(latest['id'] or 0)):
+                        reason = 'staff_replied'
             if reason:
                 db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=? AND status='pending'",
                            (json.dumps(dict(metadata,cancel_reason=reason),ensure_ascii=False),row['id']))
@@ -2425,20 +2440,37 @@ def send_due_followups(db=None, limit=25):
     return {'sent':sent,'skipped':skipped,'reason':None}
 
 
-def is_ai_enabled(db):
-    return get_app_setting("ai_enabled", "1", db) != "0"
+_staff_backup_sender = ContextVar("_staff_backup_sender", default=None)
+
+
+def is_ai_enabled(db, store_id=None):
+    active_backup = _staff_backup_sender.get()
+    if active_backup is not None:
+        sid = _safe_store_id(store_id or current_store_id())
+        if active_backup[0] == sid:
+            return True
+    return get_app_setting("ai_enabled", "1", db, store_id) != "0"
+
+
+def staff_backup_minutes(db, store_id=None):
+    raw = get_app_setting("ai_staff_backup_minutes", "0", db, store_id)
+    try:
+        return max(0, int(str(raw or "0").strip()))
+    except (TypeError, ValueError):
+        return 0
 
 
 def set_store_ai_enabled(db, store_id, enabled):
-    """Pause one store's automatic replies and discard its queued followups."""
+    """Pause one store's automatic replies and discard its queued followups unless staff backup is active."""
     sid = _safe_store_id(store_id)
     set_store_setting(db, "ai_enabled", "1" if enabled else "0", sid, commit=False)
     cancelled = 0
     if not enabled:
-        cancelled = db.execute("""UPDATE followups SET status='cancelled'
-            WHERE status='pending' AND sender_id IN
-              (SELECT sender_id FROM customers WHERE COALESCE(NULLIF(store_id,''),'default')=?)""",
-            (sid,)).rowcount
+        if staff_backup_minutes(db, sid) <= 0:
+            cancelled = db.execute("""UPDATE followups SET status='cancelled'
+                WHERE status='pending' AND sender_id IN
+                  (SELECT sender_id FROM customers WHERE COALESCE(NULLIF(store_id,''),'default')=?)""",
+                (sid,)).rowcount
         sales_runtime_live.pause_store(db, sid)
     db.commit()
     return cancelled
@@ -14516,13 +14548,25 @@ def _process_manychat_webhook_async(fake_body, subscriber_id, platform, outbound
             runtime_assigned = signed_intake and sales_runtime_live.enroll(
                 sys.modules[__name__], db, current_store_id(), subscriber_id, *signed_channel, saved_id)
             if background_after_intake:
-                delay = (0 if sales_playbook.human_requested(ev.get('text'))
+                backup_mins = staff_backup_minutes(db, current_store_id())
+                pause_row = db.execute(
+                    'SELECT reason FROM conversation_pause_state WHERE sender_id=?', (subscriber_id,)
+                ).fetchone()
+                is_manual_pause = bool(pause_row and pause_row['reason'] == 'manual') or not is_customer_ai_enabled(db, subscriber_id)
+                use_staff_backup = bool(not is_ai_enabled(db) and backup_mins > 0 and not is_manual_pause)
+                delay = (backup_mins * 60 if use_staff_backup else
+                         0 if sales_playbook.human_requested(ev.get('text'))
                          else sales_progress.debounce_seconds(ev.get('text'), detect_message_type(ev), DEBOUNCE_DELAY))
                 payload = dict(fake_body=fake_body, subscriber_id=subscriber_id, platform=platform,
                                outbound_subscriber_id=outbound_subscriber_id, saved_id=saved_id)
                 kind = 'webhook'
                 if runtime_assigned:
                     kind, payload = sales_runtime_live.JOB_KIND, {'incoming_id': saved_id}
+                if use_staff_backup:
+                    payload['staff_backup'] = True
+                    payload['backup_incoming_id'] = saved_id
+                    if signed_channel:
+                        payload['backup_signed_channel'] = list(signed_channel)
                 ai_jobs.enqueue(db, current_store_id(), subscriber_id, kind, payload, str(saved_id), delay=delay)
             else:
                 db.commit()
@@ -16909,6 +16953,75 @@ def api_ai_job(sender_id, job_id):
                    result=json.loads(row['result']) if row['result'] else None)
 
 
+def _run_staff_backup_job(db, job, payload, incoming_id, *, signed_channel=None, is_runtime_job=False):
+    """Execute a delayed staff-backup job only if store AI is still off and staff has not replied."""
+    store_id = job['store_id']
+    sender_id = job['sender_id']
+    # 1. Store AI is now enabled -> normal flow owns new turns; skip backup.
+    if get_app_setting('ai_enabled', '1', db, store_id) != '0':
+        return {'ok': True, 'reason': 'store_ai_enabled'}
+    # 2. Manual conversation pause -> never override.
+    pause_row = db.execute('SELECT reason FROM conversation_pause_state WHERE sender_id=?', (sender_id,)).fetchone()
+    if (pause_row and pause_row['reason'] == 'manual') or not is_customer_ai_enabled(db, sender_id):
+        return {'ok': True, 'reason': 'manual_pause'}
+    # 3. Newer customer incoming message arrived -> old backup job does nothing.
+    latest_in = db.execute(
+        "SELECT MAX(id) FROM messages WHERE sender_id=? AND direction='incoming'",
+        (sender_id,),
+    ).fetchone()
+    if latest_in and latest_in[0] and incoming_id and int(latest_in[0]) > int(incoming_id):
+        return {'ok': True, 'reason': 'newer_customer_message'}
+    # 4. Sync read-only Zernio staff replies if Zernio channel is enabled, then check for staff reply.
+    if signed_channel and signed_channel[0] == 'zernio' and os.environ.get('ZERNIO_API_KEY', '').strip():
+        try:
+            zernio.sync_recent_staff_replies(sys.modules[__name__], db, store_id, sender_id)
+        except Exception:
+            pass
+    inc_row = db.execute('SELECT id, created_at FROM messages WHERE id=?', (incoming_id,)).fetchone() if incoming_id else None
+    inc_ts = str(inc_row['created_at'] or '') if inc_row else ''
+    staff_row = db.execute(
+        f"""SELECT id, created_at FROM messages
+            WHERE sender_id=? AND direction='outgoing'
+              AND json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{{}}' END,
+                               '$.sender_type')='staff'
+              AND {delivery_state.ANSWERED_SQL}
+            ORDER BY id DESC LIMIT 1""",
+        (sender_id,),
+    ).fetchone()
+    if staff_row and (
+        (incoming_id and int(staff_row['id']) > int(incoming_id))
+        or (inc_ts and str(staff_row['created_at'] or '') >= inc_ts)
+    ):
+        return {'ok': True, 'reason': 'staff_replied'}
+    # Activate scoped ContextVar ONLY inside this backup job; always reset in finally.
+    backup_token = _staff_backup_sender.set((store_id, sender_id))
+    try:
+        if is_runtime_job:
+            row = sales_runtime_live.route(db, sender_id)
+            if not row or row['store_id'] != store_id:
+                return {'ok': False, 'error': 'تعيين محرك البيع لهذه المحادثة غير متاح.'}
+            return sales_runtime_live.process(
+                sys.modules[__name__], db, row, payload['incoming_id'],
+                retry_attempt=int(payload.get('retry_attempt') or 0),
+                use_backup_model=bool(payload.get('use_backup_model')),
+            )
+        if signed_channel and incoming_id:
+            if sales_runtime_live.enroll(sys.modules[__name__], db, store_id, sender_id, *signed_channel, int(incoming_id)):
+                db.commit()
+                row = sales_runtime_live.route(db, sender_id)
+                if row:
+                    locked = acquire_sender_lock(db, sender_id, wait_seconds=1)
+                    if not locked:
+                        raise ai_jobs.Busy()
+                    try:
+                        return sales_runtime_live.process(sys.modules[__name__], db, row, int(incoming_id))
+                    finally:
+                        release_sender_lock(db, sender_id)
+        return _finish_customer_webhook_async(**payload) or {'ok': True}
+    finally:
+        _staff_backup_sender.reset(backup_token)
+
+
 def run_ai_job(job, payload):
     with app.app_context():
         token = _current_store_id.set(job['store_id'])
@@ -16948,11 +17061,29 @@ def run_ai_job(job, payload):
                     lambda model, evidence, rules, proposal=None: sales_intelligence.analyze(
                         ai_transport.post, OPENROUTER_KEY, model, track, evidence, rules, proposal))
             if job['kind'] == 'webhook':
+                payload = dict(payload)
+                is_staff_backup = bool(payload.pop('staff_backup', False))
+                backup_incoming_id = payload.pop('backup_incoming_id', payload.get('saved_id'))
+                backup_signed_channel = payload.pop('backup_signed_channel', None)
+                if is_staff_backup:
+                    return _run_staff_backup_job(
+                        db, job, payload, backup_incoming_id,
+                        signed_channel=tuple(backup_signed_channel) if backup_signed_channel else None,
+                        is_runtime_job=False,
+                    )
                 return _finish_customer_webhook_async(**payload) or {'ok': True}
             locked = acquire_sender_lock(get_db(), job['sender_id'], wait_seconds=1)
             if not locked:
                 raise ai_jobs.Busy()
             if job['kind'] == sales_runtime_live.JOB_KIND:
+                payload = dict(payload)
+                is_staff_backup = bool(payload.pop('staff_backup', False))
+                backup_incoming_id = payload.pop('backup_incoming_id', payload.get('incoming_id'))
+                payload.pop('backup_signed_channel', None)
+                if is_staff_backup:
+                    return _run_staff_backup_job(
+                        db, job, payload, backup_incoming_id, is_runtime_job=True,
+                    )
                 row = sales_runtime_live.route(db, job['sender_id'])
                 if not row or row['store_id'] != job['store_id']:
                     return {'ok': False, 'error': 'تعيين محرك البيع لهذه المحادثة غير متاح.'}
