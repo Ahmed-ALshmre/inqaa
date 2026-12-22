@@ -505,11 +505,11 @@ class Runtime:
                                              'payment', 'inspection_policy', 'fabric', 'fabric_feel',
                                              'cut', 'width', 'length', 'stretch', 'season'})
         plural_reference = re.search(r'ثنتين|ثنين|صورتين|هذني|كلهن|كلهم|كل\s+(?:صور[ةه]|وحد[ةه])', checkout.normalized(text))
-        new_photo_only = payload.get('media_kind') == 'image' and not text.strip()
+        new_photo_only = payload.get('media_kind') in {'image', 'video'} and not text.strip()
         if (latest_match and not refers_to_other_image and not plural_reference
                 and (len(pending.get('product_ids', [])) < 2
                      or (new_photo_only and question_before_album(self.store, scope, pending_id))
-                     or (not new_photo_only and payload.get('media_kind') == 'image' and safe_fields
+                     or (not new_photo_only and payload.get('media_kind') in {'image', 'video'} and safe_fields
                          and re.search(r'(?:قماش|لون|سعر|قياس|طول|خام)(?:ه|ها)(?!\w)', checkout.normalized(text))))
                 and not purchase_selected(text) and not catalog_photo_request(text)
                 and (safe_fields or new_photo_only or not fields and product_variants.weight_answer(text))):
@@ -794,7 +794,7 @@ class Runtime:
         checkout_text, _ = delivery_note(text_now)
         text_lines = [line for line in checkout_text.splitlines() if line.strip()]
         stated_totals = {amount for line in text_lines if (amount := stated_checkout_total(line)) is not None}
-        image_only = evidence['payload'].get('media_kind') == 'image' and (
+        image_only = evidence['payload'].get('media_kind') in {'image', 'video'} and (
             not text_lines or checkout.is_confirmation(text_now))
         photo_text, other_text = split_color_photo_request(text_now)
         photo_request = bool(photo_text) or catalog_photo_request(text_now)

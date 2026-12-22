@@ -45,7 +45,7 @@ def question_before_photo(messages):
             if re.search(r'صور[ةه]|سكرين|اسم\s+(?:الموديل|القطع[ةه])', checkout.normalized(previous)):
                 continue
             break
-        if message.get('media_kind') == 'image':
+        if message.get('media_kind') in {'image', 'video'}:
             break
         if not previous.strip() or checkout.is_confirmation(previous):
             continue
@@ -793,7 +793,7 @@ class Responses:
             m.get('text', '') for m in messages[-8:] if m.get('actor') == 'customer' and m.get('text')
         )
         current=messages[-1].get('text','') if messages else ''
-        if (not current.strip() and messages and messages[-1].get('media_kind') == 'image'
+        if (not current.strip() and messages and messages[-1].get('media_kind') in {'image', 'video'}
                 and snap['data'].get('media_observations', {}).get(str(turn_id), {}).get('status') == 'matched'):
             current = question_before_photo(messages)
         clean = checkout.normalized(current).strip(' .،!؟?')
@@ -1007,7 +1007,7 @@ class Responses:
         # Contact-image phone rescue (7ade3e57): if address is saved and customer sent an image
         # during checkout but phone is still missing, ask for phone in text directly instead of
         # congratulating them without booking!
-        if (messages and messages[-1].get('media_kind') == 'image'
+        if (messages and messages[-1].get('media_kind') in {'image', 'video'}
                 and state.get('media_observations', {}).get(str(turn_id), {}).get('status') in {'contact_image', 'unknown'}
                 and state.get('purchase_event') and not state.get('order_id')
                 and state['contact'].get('address') and not state['contact'].get('phone')):
@@ -1135,7 +1135,7 @@ class Responses:
             requested=bool(outcome.get('alternatives_requested')), history=messages[:-1],
             already_suggested=repeat_offer, offer_clearance=False, offer_basket_addon=False)
         matched_photo_only = bool(product and state.get('focus_source') == 'image'
-                                  and messages[-1].get('media_kind') == 'image'
+                                  and messages[-1].get('media_kind') in {'image', 'video'}
                                   and (not current.strip() or checkout.is_confirmation(current)))
         if outcome.get('alternatives_requested') and self.product_photos:
             if outcome.get('all_models_requested'):
@@ -1560,7 +1560,7 @@ class Responses:
                         continue
                     break
                 previous = message.get('text', '')
-                if message.get('media_kind') == 'image':
+                if message.get('media_kind') in {'image', 'video'}:
                     break
                 if not previous.strip() or checkout.is_confirmation(previous):
                     continue
@@ -3121,7 +3121,7 @@ class Responses:
                 age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
                 if age_hits:
                     g_res = self._customer_gender(scope, current, messages)
-                    sent_img_now = bool(messages and messages[-1].get('media_kind') == 'image')
+                    sent_img_now = bool(messages and messages[-1].get('media_kind') in {'image', 'video'})
                     bits = []
                     for p_h, _ in age_hits:
                         nm = customer_copy.fact(p_h.get('product_name') or '')

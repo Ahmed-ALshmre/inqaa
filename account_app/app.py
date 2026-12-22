@@ -28,7 +28,7 @@ try:
 except ImportError:
     import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
 try:
-    from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant
+    from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant, video_frames
     from .media import extract_media, media_type, message_media, known_sticker
     from .reply_layout import approved_parts, plan_sales_bubbles, polish_surface_punctuation
     from .staff_access import install as install_staff, authenticate as authenticate_staff, tables as staff_tables, StaffPermissionDenied
@@ -36,7 +36,7 @@ try:
     from .pricing import quote as price_order, expand_bundles, delivery_terms, product_discount, terms as product_price_terms
     from .checkout import CHECKOUT_ETA_SUFFIX, COLOR_REVIEW_STATUS, checkout_declaration, contact_fields, invalid_shipping_address, has_shipping_landmark, phone_number, is_confirmation, is_existing_order_followup, unsupported_order_action, order_line_error, optional_order_weight, measurement_history_error, child_cart_error, chosen_color_error, unresolved_purchase_terms, unresolved_condition
 except ImportError:
-    import ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, inbound_media, reply_consultant
+    import ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, inbound_media, reply_consultant, video_frames
     import baraah
     import sales_engagement
     import menger
@@ -7090,7 +7090,9 @@ def auto_link_ad_from_image(store_id, ad, *, min_confidence=85):
     ids = ad_attribution.normalize_product_ids([str(ad.get('ad_id') or '').strip()])
     ad_id = ids[0] if ids else ''
     image_url = ad_attribution.safe_url(ad.get('image_url') or '')
-    if not ad_id or not image_url:
+    media_urls = [url for url in (ad_attribution.safe_url(ad.get(key) or '') for key in ('video_url', 'source_url'))
+                  if url and video_frames.openable(url)]
+    if not ad_id or not (image_url or media_urls):
         return dict(linked=False, reason='missing_ad_id_or_image')
 
     store_products = load_products_from_file(store_id=sid)
@@ -7111,13 +7113,33 @@ def auto_link_ad_from_image(store_id, ad, *, min_confidence=85):
 
     token = _current_store_id.set(sid)
     try:
-        res = match_customer_image_with_catalog(image_url, active_products)
+        res = match_customer_image_with_catalog(image_url, active_products) if image_url else {}
+        if not res.get('product_found') and not res.get('service_error'):
+            # Video ads arrive without a picture: use screenshots of the ad itself.
+            res = dict(reason='ad_media_unopened') if media_urls and not image_url else res
+            for media_url in media_urls:
+                shots = video_frames.pictures(media_url)
+                if not shots:
+                    continue
+                seen = video_frames.identify(shots, match_customer_image_with_catalog, active_products)
+                if seen['unavailable']:
+                    res = dict(service_error=True, reason='vision_unavailable')
+                elif len(seen['product_ids']) == 1 and (len(shots) == 1 or seen['votes'][seen['product_ids'][0]] >= 2):
+                    res = dict(product_found=True, product_id=seen['product_ids'][0],
+                               confidence=seen['confidence'], reference_source='ad_video')
+                else:
+                    # Several models in one ad: its ID must not be tied to a single product.
+                    res = dict(reason='ad_shows_several_products' if seen['product_ids'] else 'unmatched')
+                break
     finally:
         _current_store_id.reset(token)
 
     if not isinstance(res, dict) or not res.get('product_found') or not res.get('product_id'):
         if isinstance(res, dict) and not res.get('service_error'):
-            _AD_IMAGE_MISS_CACHE[miss_key] = now_ts
+            # An ad that could not be opened is tried again after half an hour, not six.
+            unopened = res.get('reason') == 'ad_media_unopened'
+            _AD_IMAGE_MISS_CACHE[miss_key] = now_ts - (_AD_IMAGE_MISS_TTL_SECONDS - 1800 if unopened else 0)
+            print(f"[AutoAdLink] ad_id={ad_id} store={sid} not linked: {res.get('reason') or 'unmatched'}", flush=True)
         return dict(linked=False, reason=(res or {}).get('reason') or 'unmatched')
 
     confidence = int(res.get('confidence') or 0)

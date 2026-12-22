@@ -3,7 +3,7 @@ import base64
 from hashlib import sha256
 import threading
 
-from .. import chatwoot, inbound_media, media, product_variants, zernio
+from .. import chatwoot, inbound_media, media, product_variants, video_frames, zernio
 from .delivery import deliver_confirmation, deliver_replies, recover_confirmations
 from .entrypoint import Entrypoint
 from .store import Scope
@@ -14,7 +14,12 @@ def media_input(attachments):
     if not files:
         return ('sticker' if attachments else 'text'), None
     images = [item['payload']['url'] for item in files if item.get('type') == 'image']
-    return ('image', images) if images else ('file', None)
+    if images:
+        return 'image', images
+    # A video, reel or post link is looked at through its own screenshots.
+    videos = [url for item in files if item.get('type') in {'video', 'file'}
+              and video_frames.openable(url := (item.get('payload') or {}).get('url'))]
+    return ('video', list(dict.fromkeys(videos))) if videos else ('file', None)
 
 
 class ImageObserver:
@@ -28,6 +33,8 @@ class ImageObserver:
         self.extract_contact = extract_contact
 
     def __call__(self, scope, kind, references, products):
+        if kind == 'video':
+            return self.watch(scope, references, products)
         if kind != 'image':
             return dict(status='unsupported')
         urls = list(dict.fromkeys(references or ()))
@@ -126,6 +133,26 @@ class ImageObserver:
         if len(matches) == 1 and len(colors) == 1 and '' not in colors:
             observation['observed_color'] = next(iter(colors))
         return observation
+
+    def watch(self, scope, references, products):
+        """Recognize the product shown in the customer's latest video or link."""
+        base = chatwoot.configuration()['chatwoot_api_url'] if scope.channel == 'chatwoot' else ''
+        for url in list(dict.fromkeys(references or ()))[-2:][::-1]:
+            shots = video_frames.pictures(url, base)
+            if not shots:
+                continue
+            seen = video_frames.identify(shots, self.match, products)
+            if not seen['product_ids']:
+                if seen['unavailable']:
+                    return dict(status='unavailable')
+                continue
+            if len(seen['product_ids']) > 1:
+                return dict(status='ambiguous', product_ids=seen['product_ids'][:4])
+            result = dict(status='matched', product_ids=seen['product_ids'])
+            if color := product_variants.single_color(seen['color']):
+                result['observed_color'] = color
+            return result
+        return dict(status='unsupported')
 
 
 class ChannelPreview:

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from urllib.parse import urlsplit
 
-from .. import ad_attribution, checkout, delivery_state, inbox_queries, product_albums, sales_playbook, variant_inventory
+from .. import ad_attribution, checkout, delivery_state, inbox_queries, product_albums, sales_playbook, variant_inventory, video_frames
 from .backup import consultation_markers
 from .contracts import DecisionRejected, DecisionUnavailable
 from .delivery import deliver_confirmation, deliver_replies
@@ -17,6 +17,7 @@ from .intent import purchase_selected
 from .orders import migrate_tasks
 from .purchase_signal import can_auto_resume
 from .preview import ImageObserver, media_input
+from .references import References
 from .runtime import Runtime
 from .store import Conflict, Scope, Store, encode, initial_state
 
@@ -451,6 +452,23 @@ def pending_input(module, db, row, incoming_id, staff_reply_id):
     if kind == 'image' and photo_sources:
         payload['photo_sources'] = {url: photo_sources[url] for url in (reference or ()) if url in photo_sources}
     return payload, audio_pending
+
+
+def open_pasted_link(entry, scope, event):
+    """Treat a reel or post pasted as text like a sent video, once its picture can be read.
+
+    A product's own saved link is already exact, and a link that cannot be
+    opened never hides the question written beside it.
+    """
+    links = video_frames.links(event.get('text'))[-2:]
+    if event.get('media_kind') != 'text' or not links or entry.media is None:
+        return
+    catalog = entry.load_catalog(scope.store)
+    if References(entry.store, catalog).match_links(links):
+        return
+    seen = entry.media(scope, 'video', links, list(catalog.products.values()))
+    if seen.get('status') in {'matched', 'ambiguous'} or not video_frames.LINK.sub('', event['text']).strip():
+        event.update(media_kind='video', media_ref=links)
 
 
 def recent_staff_stock_conflict(module, db, scope, incoming_id, staff_reply_id):
@@ -1208,7 +1226,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         if staff_product_id:
             event['staff_sold_out_product'] = staff_product_id
     ad_info = event.get('ad') or {}
-    if ad_info.get('ad_id') and ad_info.get('image_url') and hasattr(module, 'auto_link_ad_from_image'):
+    if ad_info.get('ad_id') and any(ad_info.get(k) for k in ('image_url', 'video_url', 'source_url')) and hasattr(module, 'auto_link_ad_from_image'):
         try:
             module.auto_link_ad_from_image(scope.store, ad_info)
         except Exception as exc:
@@ -1216,6 +1234,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
     entry = make_entry(module, db, scope, allowed, use_backup_model=use_backup_model)
     try:
         if not prior:
+            open_pasted_link(entry, scope, event)
             start_new_purchase(db, scope, incoming_id, event['text'], allowed)
         result = entry.receive(store_id=scope.store, channel=scope.channel, account_id=scope.account,
                                sender_id=scope.sender, message_id=external_id, **event)
