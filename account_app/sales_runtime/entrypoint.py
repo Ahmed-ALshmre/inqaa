@@ -11,12 +11,13 @@ from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request
+from .known_facts import detect_post_sale_intent, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
-from .settings import store_flag_enabled
+from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
 from .. import checkout, variant_inventory
@@ -184,8 +185,46 @@ class Entrypoint:
                 dict(event_id=event['id'], signal=resume_signal), _resume_control,
             )
             state = self.store.snapshot(scope)['data']
-        from .. import conversation_quality,sales_answers,sales_playbook,checkout,product_variants
-        import re
+        # Task 5.2: Maintain structured customer memory (`known_facts`) on every turn.
+        if text.strip():
+            try:
+                snap_kf = self.store.snapshot(scope)
+                def _upd_kf(st):
+                    update_known_facts(st, text)
+                    return dict(known_facts_updated=True)
+                self.store.apply(
+                    scope, f"known-facts:{event['id']}", snap_kf['version'],
+                    dict(event_id=event['id']), _upd_kf,
+                )
+                state = self.store.snapshot(scope)['data']
+            except Conflict:
+                state = self.store.snapshot(scope)['data']
+        # Task 5.3: Post-sale complaint/tracking detector BEFORE any sales/age logic.
+        if text.strip() and media_kind == 'text':
+            has_prior_order = bool(state.get('order_id'))
+            if not has_prior_order:
+                try:
+                    has_prior_order = self.store.db.execute(
+                        'SELECT 1 FROM orders WHERE store_id=? AND sender_id=? LIMIT 1',
+                        (store_id, sender_id),
+                    ).fetchone() is not None
+                except Exception:
+                    has_prior_order = False
+            if has_prior_order and not declarations(text, state.get('contact') or {}):
+                ps_kind = detect_post_sale_intent(text)
+                if ps_kind == 'exchange_or_return':
+                    return self.handoff_service(scope, event['id'], 'exchange_or_return')
+                if ps_kind == 'order_cancellation':
+                    return self.handoff_service(scope, event['id'], 'order_cancellation')
+                if ps_kind == 'order_tracking':
+                    # Keep immediate fresh-order pure ETA answers intact (<=30 min post-booking)
+                    is_pure_fresh_eta = bool(
+                        state.get('order_id')
+                        and not re.search(r'(?:ما\s*|م)وصل|تاخر|تأخر|ماكو|وين\s+صار', checkout.normalized(text))
+                    )
+                    if not is_pure_fresh_eta:
+                        return self.handoff_service(scope, event['id'], 'order_tracking')
+        from .. import conversation_quality,sales_answers,sales_playbook,product_variants
         clean=checkout.normalized(text)
         identity_typo=(re.search(r'ذكاء\s*(?:ا?صطناع\w*|صناعي)',clean) and
                        re.search(r'يرد|مخلي|انت|انتي|بوت',clean) and not re.search(r'صور|اعلان|فيديو',clean))
@@ -570,17 +609,48 @@ class Entrypoint:
         try:
             outcome = self.runtime.turn(scope, event_id)
         except DecisionUnavailable:
-            # General age/gender browsing query ("شنو عندكم لعمر X") works deterministically even during LLM outage.
-            if self.responses and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True):
-                from .. import child_size_index, product_variants
+            # General age/gender browsing query ("شنو عندكم لعمر X") or Kurdish product query works even during LLM outage.
+            if self.responses:
+                from .. import child_size_index, customer_copy, pricing, product_albums, product_variants
                 snap_q = self.store.snapshot(scope)
-                ev_txt = self.store.evidence(scope, event_id)['payload'].get('text', '')
-                if not snap_q['data'].get('order_id') and (
-                        product_variants.child_age(ev_txt) is not None or child_size_index.parse_age_range(ev_txt)):
+                ev_payload = self.store.evidence(scope, event_id)['payload']
+                ev_txt = ev_payload.get('text', '')
+                if (store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
+                        and not snap_q['data'].get('order_id')
+                        and (product_variants.child_age(ev_txt) is not None or child_size_index.parse_age_range(ev_txt))):
                     outcome = dict(action='continue', state_version=snap_q['version'])
                     reply = self.responses.prepare(scope, event_id, outcome)
                     if isinstance(reply, dict) and reply.get('action') == 'queued':
                         return dict(outcome, reply=reply)
+                if is_kurdish(ev_txt):
+                    catalog = self.load_catalog(scope.store)
+                    focus_pid = snap_q['data'].get('focus_product_id')
+                    prod = catalog.products.get(focus_pid) if focus_pid else None
+                    if not prod:
+                        ad_id = (ev_payload.get('ad') or {}).get('ad_id')
+                        if ad_id:
+                            prod = next((p for p in catalog.products.values() if str(ad_id) in [str(a) for a in (p.get('ad_ids') or [])]), None)
+                    if not prod:
+                        prod = next((p for p in catalog.products.values() if p.get('status', 'active') == 'active' and product_albums.stock_state(p) == 'available'), None)
+                    lang = get_store_setting(self.store.db, scope.store, 'sales_kurdish_reply_language', 'arabic').strip().lower()
+                    if prod:
+                        nm = customer_copy.fact(prod.get('product_name') or '') or 'هالموديل'
+                        try:
+                            _, pr_k, _ = pricing.terms(prod)
+                            pr_txt = customer_copy.chat_amount(pr_k)
+                        except Exception:
+                            pr_txt = str(prod.get('price') or '')
+                        cols = customer_copy.fact(prod.get('colors') or '')
+                        szs = customer_copy.fact(prod.get('sizes') or '', 'sizes')
+                        if lang == 'kurdish':
+                            k_txt = f'سڵاو، {nm} بەردەستە بە نرخی {pr_txt}.' + (f' قیاسەکان: {szs}.' if szs else '') + ' تەمەن یان قیاس چەندە؟'
+                        else:
+                            k_txt = f'أهلاً بيج، {nm} متوفر وسعره {pr_txt}.' + (f' الألوان: {cols}.' if cols else '') + (f' القياسات: {szs}.' if szs else '') + ' لأي عمر أو قياس تحتاجين؟'
+                    else:
+                        k_txt = 'سڵاو، وێنەی مۆدێلەکە یان تەمەنی منداڵەکە بنێرە؟' if lang == 'kurdish' else 'أهلاً بيج، دزّيلي صورة الموديل أو العمر المطلوب؟'
+                    parts_k = [dict(type='text', text=k_txt, question_field='product', kurdish_fallback=True)]
+                    self.store.enqueue_reply(scope, f'kurdish-reply:{event_id}', snap_q['version'], parts_k)
+                    return dict(action='continue', event_id=event_id, reply=dict(action='queued', parts=1))
             raise
         deadlines = [c for c in self.store.snapshot(scope)['data']['conditions'] if c.get('kind') == 'delivery_deadline']
         if deadlines:

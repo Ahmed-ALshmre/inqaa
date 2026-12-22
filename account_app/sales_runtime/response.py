@@ -11,7 +11,11 @@ from .cart import CartService
 from .store import Conflict, digest
 from .contracts import DecisionRejected, DecisionUnavailable, FACT_FIELDS, message_context
 from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims
-from .settings import store_flag_enabled
+from .known_facts import (
+    extract_answer_first_topics, is_kurdish, kurdish_instruction,
+    missing_answer_topics, reasked_known_fact, update_known_facts,
+)
+from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
 from .intent import constraint, direct_clothing_size, direct_color, purchase_selected
@@ -2028,7 +2032,11 @@ class Responses:
                                and not mentioned and not feedback
                                and not repeat_selection and not purchase_turn
                                and not recommendations and not (question or '').endswith('.color'))
-        if seeking_other_colors or same_palette_confirmation:
+        colors_already_listed = any(
+            len(product_variants.colors(p.get('text') or '')) > 1
+            for p in accepted if isinstance(p, dict) and p.get('type') == 'text'
+        )
+        if same_palette_confirmation or (seeking_other_colors and colors_already_listed):
             omit_color_list = True
         amounts = {}
         booked_order_amounts = None
@@ -2263,8 +2271,23 @@ class Responses:
             amounts = {}
         product_promos = hybrid_playbook.extract_product_promotions(product) if product else None
         customer_gender = self._customer_gender(scope, current, messages)
+        known_facts_ctx = update_known_facts(dict(state), current, product_id=focus)
+        unanswered_customer_texts = [current]
+        for prev_m in reversed(messages[:-1]):
+            if prev_m.get('actor') == 'customer':
+                if prev_m.get('text'):
+                    unanswered_customer_texts.append(prev_m['text'])
+            else:
+                break
+        answer_first_topics = extract_answer_first_topics('\n'.join(reversed(unanswered_customer_texts)))
+        kurdish_lang = get_store_setting(self.store.db, scope.store, 'sales_kurdish_reply_language', 'arabic')
+        kurdish_note = kurdish_instruction(kurdish_lang) if is_kurdish(current) else ''
         context = dict(
             mode=mode, state=state, facts=allowed_facts, product_facts=product_facts,
+            known_facts=known_facts_ctx,
+            known_facts_rule='لا تسأل عن أي معلومة موجودة في known_facts. إذا تعارضت معلومة جديدة مع القديمة، اعتمد الأحدث.',
+            answer_first_topics=answer_first_topics,
+            **({'kurdish_instruction': kurdish_note} if kurdish_note else {}),
             **({'customer_gender': customer_gender} if customer_gender == 'male' else {}),
             **({'booked_order': dict(order_id=state['order_id'], **booked_order_amounts)} if booked_order_amounts else {}),
             **({'current_product': dict(
@@ -3410,18 +3433,44 @@ class Responses:
     def write(self, context, catalog, scope, turn_id, version):
         question = context['question_field']
         strict = getattr(type(self.writer), 'structured_sales', False)
+        guard_answer_first = store_flag_enabled(
+            self.store.db, scope.store, 'sales_answer_first_guard_enabled', default=True,
+        )
+        asked_topics = list(context.get('answer_first_topics') or [])
+        known_facts_ctx = context.get('known_facts') or {}
         parts = None
         last_raw_parts = None
+        best_valid_parts = None
+        answer_first_retried = False
         for attempt in range(3):
             try:
                 parts = self.writer.repair(context, parts, error) if attempt else self.writer(context)
                 last_raw_parts = parts
-                return self.validate_parts(parts, context, catalog, strict)
+                validated = self.validate_parts(parts, context, catalog, strict)
+                best_valid_parts = validated
+                if guard_answer_first and not answer_first_retried:
+                    reply_blob = '\n'.join(p.get('text', '') for p in validated if p.get('type') == 'text')
+                    missed = missing_answer_topics(reply_blob, asked_topics)
+                    reasked = reasked_known_fact(reply_blob, known_facts_ctx, question_field=question)
+                    if missed or reasked:
+                        answer_first_retried = True
+                        notes = []
+                        if missed:
+                            notes.append('الزبون سأل عن ' + '، '.join(missed) + ' ولم تُجب')
+                        if reasked:
+                            notes.append(f'لا تعيدي سؤال ({reasked}) لأن المعلومة موجودة في known_facts')
+                        error = 'answer_first_guard: ' + '؛ '.join(notes)
+                        if getattr(type(self.writer), 'repair', None) is not None:
+                            continue
+                return validated
             except (ValueError, DecisionUnavailable) as exc:
                 failure = exc
                 error = str(exc)
                 if isinstance(exc, DecisionUnavailable) or getattr(type(self.writer), 'repair', None) is None:
                     break
+        # Never create a human review solely because the answer-first retry failed: accept best valid reply!
+        if best_valid_parts is not None:
+            return best_valid_parts
 
         # Try FREE deterministic recovery (greeting/courtesy/same-day/facts/soft-repair of safe draft)
         # BEFORE escalating to the expensive backup consultant model.

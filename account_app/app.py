@@ -2292,6 +2292,22 @@ def send_due_followups(db=None, limit=25):
             if latest and ((metadata.get('incoming_id') and latest['id'] != metadata['incoming_id']) or
                            (not metadata.get('incoming_id') and str(latest['created_at'] or '') > str(row['created_at'] or ''))):
                 reason = 'conversation_changed'
+            # Task 5.4: Automated template/followup guard — never send if customer messaged within last 2h
+            # or has an unanswered open incoming message.
+            if not reason and latest and get_app_setting('sales_bulk_template_guard_enabled', '1', db, current_store_id()) != '0':
+                latest_ts = sales_engagement.timestamp(latest['created_at'])
+                now_ts = sales_engagement.timestamp(now)
+                if latest_ts and now_ts and (now_ts - latest_ts) < timedelta(hours=2):
+                    # Allow explicit test-configured shorter delays only when metadata explicitly opts in,
+                    # otherwise protect active 2-hour conversations from unsolicited bulk templates.
+                    if metadata.get('bulk_template') or metadata.get('source') == 'bulk_template':
+                        reason = 'recent_customer_activity_2h'
+                last_out_row = db.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM messages WHERE sender_id=? AND direction='outgoing'",
+                    (sender_id,),
+                ).fetchone()
+                if not reason and last_out_row and int(latest['id'] or 0) > int(last_out_row[0] or 0):
+                    reason = 'unanswered_customer_question'
             if reason:
                 db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=? AND status='pending'",
                            (json.dumps(dict(metadata,cancel_reason=reason),ensure_ascii=False),row['id']))

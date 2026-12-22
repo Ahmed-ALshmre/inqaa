@@ -1,0 +1,235 @@
+"""Structured customer memory (`known_facts`), answer-first topic checks, and Kurdish detection."""
+import re
+
+from .. import catalog_profile, checkout, product_variants, sales_answers, sales_playbook
+from .contact import declarations
+
+KURDISH_CHARS_RE = re.compile(r'[ەێۆڕڵگچپژڤ]')
+KURDISH_WORDS_RE = re.compile(r'(?<!\w)(?:سڵاو|سلاو|چەندە|بە\s*چەند|نرخی|تەمەن|هەیە|دەمەوێت|ئەمەوێت|ڕەنگ|قیاس)(?!\w)')
+
+POST_SALE_TRACKING_RE = re.compile(
+    r'(?:ما\s*|م)وصل(?:ني|تني|نا|ت|ن|ل)?|تاخر|تأخر|متاخر|متأخر|شوكت\s+يوصل|يمتى\s+يوصل|متى\s+يوصل|'
+    r'وين\s+(?:صار|طلبي|الطلب)|طلبي\s+ماكو|لهسه\s+ماكو|بعده\s+ما\s*وصل'
+)
+POST_SALE_ISSUE_RE = re.compile(
+    r'غير\s+لون|غير\s+قياس|مو\s+نفس\s+(?:ال)?صور[هة]|مخالف|غلط|مبدلين|ارجاع|استرجاع|ترجيع|استبدال|تبديل|تالف|مشكوك'
+)
+POST_SALE_CANCEL_RE = re.compile(r'(?:الغ[يى]|الغاء|لغي)\s*(?:ال)?(?:طلب|حجز|طلبي|حجزي)?')
+
+
+def is_kurdish(text: str) -> bool:
+    raw = str(text or '').strip()
+    if not raw:
+        return False
+    return bool(KURDISH_CHARS_RE.search(raw) or KURDISH_WORDS_RE.search(raw))
+
+
+def kurdish_instruction(language: str = 'arabic') -> str:
+    if str(language or 'arabic').strip().lower() == 'kurdish':
+        return 'الزبون يكتب بالكردية: افهم المطلوب ورد بالكردية البسيطة والواضحة.'
+    return 'الزبون يكتب بالكردية: افهم المطلوب ورد بعربي عراقي بسيط جداً وواضح.'
+
+
+def detect_post_sale_intent(text: str) -> str | None:
+    """Return 'exchange_or_return', 'order_cancellation', 'order_tracking', or None for a customer with a prior order."""
+    clean = checkout.normalized(text)
+    if not clean:
+        return None
+    # Do not hijack an explicit new-purchase request unless it complains about an existing order.
+    if POST_SALE_ISSUE_RE.search(clean):
+        return 'exchange_or_return'
+    if POST_SALE_CANCEL_RE.search(clean) and not re.search(r'(?:لا|ما|مو)\s+(?:الغي|تلغي)', clean):
+        if re.search(r'طلب|حجز|الغاء|الغي', clean):
+            return 'order_cancellation'
+    if POST_SALE_TRACKING_RE.search(clean):
+        return 'order_tracking'
+    return None
+
+
+def update_known_facts(state: dict, text: str = '', *, product_id: str | None = None) -> dict:
+    """Update and return state['known_facts'] from local extractors (latest value wins on conflict)."""
+    kf = dict(state.get('known_facts') or {})
+    children = list(kf.get('children') or [])
+    product_ids = list(kf.get('product_ids') or [])
+    colors = list(kf.get('colors') or [])
+
+    # 1. Children ages & gender from text
+    raw_text = str(text or '')
+    clean_kf = checkout.normalized(raw_text)
+    aud = catalog_profile.query_audience(raw_text)
+    if aud == 'girls' or re.search(r'(?<!\w)(?:بنت(?:ي|ها)?|بنوت[هة]?|بناتي|طفل[هة]|عمرها)(?!\w)', clean_kf):
+        gender = 'girl'
+    elif aud == 'boys' or re.search(r'(?<!\w)(?:ولد(?:ي|ها)?|ابن(?:ي|ها)?|ولادي|عمره)(?!\w)', clean_kf):
+        gender = 'boy'
+    else:
+        gender = ''
+    ages = product_variants.child_ages(raw_text)
+    if ages:
+        for age_y in ages:
+            age_m = round(float(age_y) * 12)
+            existing = next((c for c in children if c.get('age_months') == age_m), None)
+            if existing:
+                if gender and not existing.get('gender'):
+                    existing['gender'] = gender
+            else:
+                entry = {'age_months': age_m}
+                if gender:
+                    entry['gender'] = gender
+                children.append(entry)
+    elif gender and children and not children[-1].get('gender'):
+        children[-1]['gender'] = gender
+
+    # Also sync ages from cart lines
+    for line in (state.get('cart') or []):
+        pid = line.get('product_id')
+        if pid and pid not in product_ids:
+            product_ids.append(pid)
+        if line.get('color'):
+            col = str(line['color']).strip()
+            if col and col not in colors:
+                colors.append(col)
+        if line.get('age_months'):
+            am = int(line['age_months'])
+            if not any(c.get('age_months') == am for c in children):
+                children.append({'age_months': am})
+
+    if product_id and product_id not in product_ids:
+        product_ids.append(product_id)
+    focus = state.get('focus_product_id')
+    if focus and focus not in product_ids:
+        product_ids.append(focus)
+
+    # 2. Colors from text (latest mentioned kept; if explicit replacement, put newest)
+    req_colors = product_variants.requested(raw_text).get('colors') or []
+    for col in req_colors:
+        if col not in colors:
+            colors.append(col)
+
+    # 3. Quantity from text or cart
+    qty = sales_playbook.requested_quantity(raw_text)
+    if qty and qty > 0:
+        kf['quantity'] = int(qty)
+    elif state.get('cart'):
+        total_q = sum(int(l.get('quantity') or 1) for l in state['cart'])
+        if total_q > 0:
+            kf['quantity'] = total_q
+
+    # 4. Contact details (province, address, phone_present)
+    contact = dict(state.get('contact') or {})
+    parsed = declarations(raw_text, contact) if raw_text else {}
+    province = parsed.get('province') or contact.get('province') or kf.get('province')
+    address = parsed.get('address') or contact.get('address') or kf.get('address')
+    phone_present = bool(parsed.get('phone') or contact.get('phone') or kf.get('phone_present'))
+
+    kf['children'] = children[-6:]
+    kf['product_ids'] = product_ids[-8:]
+    kf['colors'] = colors[-6:]
+    if province:
+        kf['province'] = province
+    if address:
+        kf['address'] = address
+    kf['phone_present'] = phone_present
+    state['known_facts'] = kf
+    return kf
+
+
+def extract_answer_first_topics(text: str) -> list[str]:
+    """Extract customer questions that MUST be answered first before any sales pivot."""
+    clean = checkout.normalized(text)
+    if not clean:
+        return []
+    topics = []
+    # Kurdish price/availability cues
+    if re.search(r'چەندە|چنده|بە\s*چەند|نرخی', str(text or '')):
+        topics.append('price')
+    if re.search(r'(?:المجموع|مجموع|حساب|يسو[يى]|يطلع).{0,25}(?:توصيل|شحن)|(?:توصيل|شحن).{0,25}(?:المجموع|مجموع|حساب|قطعتين|\d+\s*قطع)', clean):
+        topics.append('total_with_delivery')
+    elif re.search(r'(?:ويا|مع|وي)\s+(?:ال)?توصيل.{0,18}(?:شكد|بشكد|كم|بيش)|(?:شكد|بشكد|كم|بيش).{0,20}(?:ويا|مع|وي)\s+(?:ال)?توصيل', clean):
+        topics.append('total_with_delivery')
+    sa_topics = set(sales_answers.topics(text))
+    if ('price' in sa_topics or re.search(r'(?<!\w)(?:سعر|بكم|بيش|شكد|اشكد|بشكد)(?!\w)', clean)) and 'total_with_delivery' not in topics:
+        if not re.search(r'(?:شكد|كم)\s+(?:ال)?(?:توصيل|شحن|طول|عرض|عمر|وزن|يوم)', clean):
+            topics.append('price')
+    if 'colors' in sa_topics or re.search(r'(?:الوان|ألوان|لون)\s*(?:ثاني|اخر|أخر|اخرى|أخرى|غير|متوفر)|(?:يتوفر|متوفر|اكو|عندكم).{0,12}(?:الوان|ألوان)', clean):
+        topics.append('color_options')
+    if 'sizes' in sa_topics or re.search(r'(?:متوفر|موجود|اكو|عندكم).{0,14}(?:عمر|قياس|مقاس|سايز)|(?:عمر|قياس|مقاس)\s*\d+\s*(?:متوفر|موجود)', clean):
+        topics.append('size_availability')
+    if 'delivery_time' in sa_topics or re.search(r'(?:كم\s+يوم|شكد\s+ياخذ|متى|شوكت|يمتى)\s+(?:يوصل|توصل|التوصيل)', clean):
+        topics.append('delivery_time')
+    if 'delivery' in sa_topics and 'total_with_delivery' not in topics:
+        topics.append('delivery_fee')
+    if 'fabric' in sa_topics:
+        topics.append('fabric')
+    if 'payment' in sa_topics:
+        topics.append('payment')
+    return list(dict.fromkeys(topics))
+
+
+def missing_answer_topics(reply_text: str, asked_topics: list[str], *, product: dict | None = None) -> list[str]:
+    """Return any asked topics that are NOT answered in `reply_text`."""
+    if not asked_topics:
+        return []
+    clean = checkout.normalized(reply_text)
+    raw = str(reply_text or '')
+    missing = []
+    for topic in asked_topics:
+        if topic in {'price', 'total_with_delivery'}:
+            has_money = bool(
+                re.search(r'\{\{(?:unit_price|total|subtotal|discounted_subtotal|offer_total)\}\}', raw)
+                or re.search(r'\d+\s*(?:الف|ألف|آلاف|الاف|دينار)|\b\d{4,6}\b|الفين|ألفين', clean)
+            )
+            if not has_money:
+                missing.append(topic)
+        elif topic == 'color_options':
+            has_color = bool(product_variants.colors(reply_text)) or bool(
+                re.search(r'(?:ال)?الوان\s+(?:المتوفر|هي|عدنا|عندنا)|لون\s+واحد|متوفر\s+بس\s+لون', clean)
+            )
+            if not has_color:
+                missing.append(topic)
+        elif topic == 'size_availability':
+            has_size = bool(re.search(r'متوفر|موجود|مخلص|غير\s+متوفر|مو\s+متوفر|قياس|عمر|سنة|سنوات|سنتين|شهر|يلبس|بديل', clean))
+            if not has_size:
+                missing.append(topic)
+        elif topic == 'delivery_time':
+            has_time = bool(re.search(r'24|ساع[هة]|يوم|يومين|ايام', clean))
+            if not has_time:
+                missing.append(topic)
+        elif topic == 'delivery_fee':
+            has_fee = bool(
+                '{{delivery_fee}}' in raw
+                or re.search(r'مجان|بلاش|\d+\s*(?:الف|ألف|آلاف|الاف|دينار)|الفين|ألفين', clean)
+            )
+            if not has_fee:
+                missing.append(topic)
+        elif topic == 'fabric':
+            has_fab = bool(re.search(r'قماش|خام|قطن|فرو|صوف|جنز|جينز|دبل|ايطالي|باربي|مخمل|قديف|تركي|بطان|مبطن|اتاكد', clean))
+            if not has_fab:
+                missing.append(topic)
+        elif topic == 'payment':
+            has_pay = bool(re.search(r'عند\s+الاستلام|دفع|كاش|نقد', clean))
+            if not has_pay:
+                missing.append(topic)
+    return missing
+
+
+def reasked_known_fact(reply_text: str, known_facts: dict | None, *, question_field: str | None = None) -> str | None:
+    """Return 'age', 'color', or 'province' if reply re-asks a fact already stored in known_facts."""
+    if not isinstance(known_facts, dict):
+        return None
+    clean = checkout.normalized(reply_text)
+    if not clean:
+        return None
+    # 1. Age already known -> reject asking child's age again (unless explicitly asking about a 2nd child)
+    if known_facts.get('children') and not re.search(r'(?:الطفل\s+الثاني|القطعة\s+الثانية|الثاني)', clean):
+        if re.search(r'(?:شكد|كم|اي|أي|لأي|لاي)\s+عمر\s*(?:الطفل|ابن|بنت|البنوت|الولد)?|عمره\s+شكد|عمرها\s+شكد', clean):
+            return 'age'
+    # 2. Color already known -> reject asking color again unless we are explicitly in an OOS color replacement step
+    if known_facts.get('colors') and question_field not in {'alternative.color', 'inventory.alternative'}:
+        if not re.search(r'غير\s+متوفر|مخلص|لون\s+ثاني|القطعة\s+الثانية|للثاني', clean):
+            if re.search(r'(?:يا|أي|اي|شنو)\s+(?:ال)?لون\s+(?:تختار|تريد|تحب|يعجب|نثبت)', clean):
+                return 'color'
+    # 3. Province already known -> reject asking province again
+    if known_facts.get('province'):
+        if re.search(r'(?:من\s+)?(?:يا|أي|اي|شنو)\s+محافظ[هة]', clean):
+            return 'province'
+    return None
