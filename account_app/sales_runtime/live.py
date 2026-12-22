@@ -15,6 +15,7 @@ from .entrypoint import Entrypoint
 from .gateway import BACKUP_MODEL, BackupGateway, DecisionGateway, WriterGateway
 from .intent import purchase_selected
 from .orders import migrate_tasks
+from .purchase_signal import can_auto_resume
 from .preview import ImageObserver, media_input
 from .runtime import Runtime
 from .store import Conflict, Scope, Store, encode, initial_state
@@ -890,8 +891,45 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
     latest = module.latest_incoming_message(db, scope.sender)
     if latest.get('id') != incoming_id:
         return dict(ok=True, reason='conversation_changed')
-    if not configured(module, scope.store, scope.channel) or not module.is_ai_enabled(db) or not module.is_customer_ai_enabled(db, scope.sender):
+    if not configured(module, scope.store, scope.channel) or not module.is_ai_enabled(db):
         return dict(ok=True, reason='ai_disabled')
+    if not module.is_customer_ai_enabled(db, scope.sender):
+        snap_data = Store(db).snapshot(scope)['data']
+        resume_signal = can_auto_resume(
+            db, scope.store, scope.sender, scope.key, snap_data,
+            latest.get('text') or '', require_pause_row=True,
+        )
+        if not resume_signal:
+            return dict(ok=True, reason='ai_disabled')
+        resumed = module.set_customer_ai_enabled(
+            db, scope.sender, True, reason='purchase_signal_resume', commit=True,
+        )
+        if not resumed or not module.is_customer_ai_enabled(db, scope.sender):
+            return dict(ok=True, reason='ai_disabled')
+        row = route(db, scope.sender)
+        if not row:
+            return dict(ok=True, reason='conversation_changed')
+        try:
+            snap_after = Store(db).snapshot(scope)
+            def _record_resume(st):
+                st['control_mode'] = 'active'
+                st.pop('pause_reason', None)
+                st.setdefault('activity', []).append(
+                    dict(reason='purchase_signal_resume', signal=resume_signal, incoming_id=incoming_id)
+                )
+                st['activity'] = st['activity'][-25:]
+                return dict(resumed=True, signal=resume_signal)
+            Store(db).apply(
+                scope, f'purchase-resume-live:{incoming_id}', snap_after['version'],
+                dict(incoming_id=incoming_id, signal=resume_signal), _record_resume,
+            )
+        except Conflict:
+            pass
+        print(
+            f"[PurchaseSignalResume] store={scope.store} sender={scope.sender} "
+            f"incoming_id={incoming_id} signal={resume_signal}",
+            flush=True,
+        )
 
     def allowed(_scope):
         current = route(db, scope.sender)

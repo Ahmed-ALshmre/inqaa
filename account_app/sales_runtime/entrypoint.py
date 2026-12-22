@@ -13,6 +13,7 @@ from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
+from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
@@ -157,7 +158,28 @@ class Entrypoint:
             return dict(action='skipped', event_id=event['id'])
         state = self.store.snapshot(scope)['data']
         if state['control_mode'] != 'active':
-            return dict(action='human', event_id=event['id'])
+            resume_signal = can_auto_resume(
+                self.store.db, store_id, sender_id, scope.key, state, text,
+                require_pause_row=False,
+            )
+            if not resume_signal:
+                return dict(action='human', event_id=event['id'])
+            snap_now = self.store.snapshot(scope)
+            def _resume_control(st):
+                st['control_mode'] = 'active'
+                st.pop('pause_reason', None)
+                if st.get('handoff_reason') and not is_blocked_handoff(st.get('handoff_reason')):
+                    st.pop('handoff_reason', None)
+                st.setdefault('activity', []).append(
+                    dict(reason='purchase_signal_resume', signal=resume_signal, event_id=event['id'])
+                )
+                st['activity'] = st['activity'][-25:]
+                return dict(control_mode='active', reason='purchase_signal_resume', signal=resume_signal)
+            self.store.apply(
+                scope, f"purchase-resume:{event['id']}", snap_now['version'],
+                dict(event_id=event['id'], signal=resume_signal), _resume_control,
+            )
+            state = self.store.snapshot(scope)['data']
         from .. import conversation_quality,sales_answers,sales_playbook,checkout,product_variants
         import re
         clean=checkout.normalized(text)
