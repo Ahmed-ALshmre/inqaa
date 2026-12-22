@@ -108,6 +108,9 @@ def simple_photo_request(text):
     clean = re.sub(r'(?:\s+(?:حبيبتي|عيني|حبي|حياتي|بلا زحمة|لو سمحتي))+$', '', clean)
     if explicit_photo_followup(clean) or color_photo_request(clean):
         return True
+    # «دزيلي شكله ام ١٢» asks to see the named model.
+    if re.fullmatch(r'(?:ممكن\s+)?(?:دزي?لي|ارسلي(?:لي)?|راويني|وريني)\s+شكل(?:ه|ها|هن|هم)(?:\s+(?:ام|ابو)\s*\d{1,3})?', clean):
+        return True
     words = re.sub(r'[؟?!.،,\s]+', ' ', clean).strip()
     if re.fullmatch(r'(?:(?:ممكن|اريد|دزيلي|ارسلي|ماكو)\s+)?صور[هة]?\s+(?:الالوان|للالوان)'
                     r'(?:\s+(?:يعني|حتى|لان).+)?', words):

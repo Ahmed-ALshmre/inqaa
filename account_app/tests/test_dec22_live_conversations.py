@@ -107,6 +107,28 @@ class ConversationTests(unittest.TestCase):
             self.scope, self.entry.load_catalog('baraah-kids'), 'لا اريد عمر 15 سنة')
         self.assertEqual(([], True), (rows, known))
 
+    def test_refused_garment_is_not_offered_again(self):
+        self.start()
+        self.send('اريد عمر سنة', ad=False)
+        self.send('', kind='image', refs=['unknown-photo'], ad=False)
+        _, parts = self.send('اني ما اريد فستان', ad=False)
+        self.assertNotIn('فستان', self.text(parts))
+        self.assertNotIn('D1', [p.get('product_id') for p in parts])
+
+    def test_age_alone_keeps_the_garment_and_child_already_stated(self):
+        self.start()
+        self.send('متوفر قماصل ولادي', ad=False)
+        _, parts = self.send('٥ سنوات', ad=False)
+        self.assertEqual(['J1'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
+
+    def test_photo_request_by_price_sends_that_model(self):
+        self.start()
+        self.entry.responses.writer = lambda context: [dict(type='text', text=(
+            'القماصل الولادية بسعر 18 ألف وموديل التصفية بـ 12 ألف.'))]
+        self.send('قمصله ولاديه', ad=False)
+        _, parts = self.send('دزيلي شكله ام ١٢', ad=False)
+        self.assertEqual(['J3'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
+
     def test_price_label_selects_the_model_for_this_child(self):
         self.start()
         self.send('اريد قمصله ولاديه', ad=False)

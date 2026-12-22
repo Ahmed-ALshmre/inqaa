@@ -969,6 +969,7 @@ class Runtime:
                           and not re.search(r'غير موديل|موديل ثاني|غير هذ', checkout.normalized(text_now))):
                         return dict(action='continue', state_version=snap['version'],
                                     shown_alternatives=offered)
+            label_named = False
             # «ام ١٨» after a price was quoted without attached models: find it in
             # the stocked catalogue for the garment and child already discussed.
             if (not media and not pending and not state.get('cart') and not state.get('order_id')
@@ -976,6 +977,7 @@ class Runtime:
                     and reference.get('source') not in {'product_link', 'staff', 'ad', 'presentation'}):
                 named = self.models_by_price_label(scope, catalog, state, text_now)
                 if len(named) == 1:
+                    label_named = True
                     reference = dict(status='known', source='presentation', product_id=named[0])
                 elif 2 <= len(named) <= 4:
                     return dict(action='continue', state_version=snap['version'], shown_alternatives=named)
@@ -1736,7 +1738,7 @@ class Runtime:
                     text_now_norm_w,
                 )
             )
-            alternatives_requested = bool(text_turn and focus and (
+            alternatives_requested = bool(text_turn and focus and not label_named and (
                 alternative_photo_request(text_now, offered_alternatives) or alt_filter_reply or pitched_photo_want))
             if alternatives_requested and recent_pitched_ids and not decline and not captured.get('fields'):
                 return dict(

@@ -133,6 +133,11 @@ class Responses:
         if set(families) & {'sets', 'tracksuits'}:
             families = list(dict.fromkeys([*families, 'sets', 'tracksuits']))
         audience = latest(catalog_profile.query_audience) or child_size_index.child_audience(facts)
+        # "ما اريد فستان" rules a garment out until the customer asks for it again.
+        refused = set()
+        for said in recent:
+            refused |= set(catalog_profile.excluded_types(said)) - set(families)
+        families = [family for family in families if family not in refused]
         age = latest(product_variants.child_age)
         children = facts.get('children') or []
         months = round(float(age) * 12) if age else (children[-1].get('age_months') if children else None)
@@ -142,7 +147,8 @@ class Responses:
         for family in families or ['']:
             for product in child_size_index.rank_alternatives(
                     self.store.db, scope.store, catalog.products, known_facts=facts, age_months=months,
-                    audience=audience, requested_category=family, strict_category=bool(family), limit=limit):
+                    audience=audience, requested_category=family, strict_category=bool(family),
+                    excluded_categories=refused, limit=limit):
                 photo = (self.product_photos(product, [])[:1] or [None])[0] if self.product_photos else None
                 key = (photo or {}).get('url') or product['product_id']
                 if key not in seen:
@@ -1353,6 +1359,9 @@ class Responses:
                 age_months=age_q_months, audience=aud_q, requested_category=req_cat_q,
                 strict_category=bool(req_cat_q), limit=4,
             )
+            if not aud_q and not req_cat_q:
+                # "قماصل ولادي" then "٥ سنوات" is still a search for boys' jackets.
+                ranked_age = [p for p, _ in self.options_for_need(scope, catalog, current, limit=4)[0]] or ranked_age
             age_hits = []
             seen_u_b = set()
             for p_r in ranked_age:
