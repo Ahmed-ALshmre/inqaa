@@ -3,7 +3,10 @@ import json
 import re
 import sqlite3
 
-from .checkout import normalized as _norm_text
+try:
+    from .checkout import normalized as _norm_text
+except ImportError:
+    from checkout import normalized as _norm_text
 
 PRIORITY_RANK = {
     'hot_checkout': 4,
