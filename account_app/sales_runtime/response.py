@@ -97,6 +97,27 @@ class Responses:
         history = [dict(role='user', text=m.get('text')) for m in messages if m.get('actor') == 'customer']
         return owner_sales.address_gender(name, explicit, text=current, history=history, store_id=scope.store)
 
+    def _refused_focus_reply(self, data, catalog, current):
+        """Alternatives when the focused model only comes in colours the customer refuses now."""
+        facts = data.get('known_facts') or {}
+        focus = data.get('focus_product_id')
+        product = catalog.products.get(focus) if focus else None
+        if (not product or data.get('cart') or data.get('order_id') or not self.product_photos
+                or child_size_index.allowed_for_customer(product, facts)):
+            return []
+        said = checkout.normalized(current)
+        if not any(checkout.normalized(color) in said for color in facts.get('colors_rejected') or []):
+            return []
+        others = [p for pid, p in catalog.products.items()
+                  if pid != focus and p.get('status', 'active') == 'active']
+        photos = []
+        for item in child_size_index.rank_for_customer(others, facts, limit=3):
+            photos.extend(self.product_photos(item, [])[:1])
+        if not photos:
+            return []
+        return [*photos, dict(type='text', question_field='product',
+                              text='تدللين، هاي موديلات بغير هاللون 🌷 يا موديل عجبج منهم؟')]
+
     def _age_matched_photos(self, catalog, text, messages, *, exclude_id=None, limit=3):
         """Find up to `limit` available catalog items with real photos matching the child's age, category, color, and live warehouse stock."""
         if not self.product_photos:
@@ -835,6 +856,8 @@ class Responses:
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if not current.strip() and messages and messages[-1].get('media_kind', 'text') == 'text':
             return dict(action='skipped')
+        if refused := self._refused_focus_reply(snap['data'], catalog, current):
+            return self.save(scope, key, reply_key, turn_id, snap['version'], refused)
         if unavailable_id := outcome.get('unavailable_product'):
             source = catalog.products[unavailable_id]
             age_years = product_variants.child_age(current)
@@ -2084,6 +2107,14 @@ class Responses:
         # Leave an already asked color choice open across cart/offer stage changes.
         if weight_limit_question(clean) and question and question.endswith('.color'):
             question = None
+        if product and question == f'product.{focus}.size' and product.get('selection_mode') != 'weight':
+            kids = (snap['data'].get('known_facts') or {}).get('children') or []
+            months = kids[-1].get('age_months') if kids else None
+            if months and child_size_index.available_for_age(product, months):
+                if len(product_variants.colors(product.get('colors'))) > 1 and not wanted_colors and not chosen_color:
+                    question = f'product.{focus}.color'
+                else:
+                    question = None if state.get('order_id') else 'purchase_intent'
         offer_key = offer_signature(quote) if quote_turn else None
         if question == 'price.accept' and accepted and not requested_offer:
             previous_reply = accepted[-1]

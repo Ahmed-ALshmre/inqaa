@@ -9,7 +9,10 @@ import unittest
 
 from account_app import child_fit, child_size_index, product_variants, variant_inventory
 from account_app.sales_runtime import objections
+from account_app.sales_runtime.response import Responses
+from account_app.sales_runtime.store import Scope
 from account_app.sales_runtime.known_facts import update_known_facts
+from account_app.tests import test_hybrid_sales_engine as hybrid
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from tools import eval_against_staff, fit_from_staff_orders
 
@@ -159,6 +162,43 @@ class Replies(unittest.TestCase):
         result, parts = self.send('اريد لابني عمر 5 سنوات')
         self.assertEqual('continue', result['action'], result)
         self.assertEqual(['P2'], [p.get('product_id') for p in parts if p.get('type') == 'image'])
+
+
+    def planned(self, text, colors, photos=True):
+        """The real reply planner, for a focused model and a child whose age is already saved."""
+        store, catalog, policy = hybrid._make_store_and_catalog()
+        catalog.products['p004']['colors'] = colors
+        scope = Scope('baraah-kids', 'zernio', 'acc1', 'cust-known')
+        turn = store.append(scope, 'e1', kind='message', actor='customer',
+                            payload={'text': text, 'media_kind': 'text'})['id']
+        def seed(state):
+            state['focus_product_id'] = 'p004'
+            for said in ('لابني عمر 5 سنوات', text):
+                update_known_facts(state, said)
+            return {'ok': True}
+        store.apply(scope, 'seed', store.snapshot(scope)['version'], {'turn_id': turn}, seed)
+        writer = hybrid.CaptureWriter(lambda ctx: [{'type': 'text', 'text': 'تدللين حياتي.'}])
+        Responses(store, lambda s: catalog, writer, lambda s: policy,
+                  product_photos=lambda prod, colors: [dict(type='image', product_id=prod['product_id'],
+                                                            url=prod['image_url'])]).prepare(
+            scope, turn, {'action': 'continue', 'state_version': store.snapshot(scope)['version'],
+                          'answer_plan': {'facts': [], 'question_field': None}})
+        parts = []
+        while part := store.claim_reply(scope):
+            parts.append(part['payload'])
+            store.settle_reply(scope, part['id'], 'accepted', f'r{part["id"]}')
+        return writer.contexts, parts
+
+    def test_known_age_is_not_asked_again(self):
+        contexts, _ = self.planned('حلو', 'أخضر')
+        self.assertEqual('purchase_intent', contexts[0]['question_field'])
+
+    def test_refused_only_color_shows_other_models(self):
+        contexts, parts = self.planned('ما اريد بنفسجي، اكو غيرها؟', 'بنفسجي')
+        self.assertEqual([], contexts)
+        shown = [p['product_id'] for p in parts if p.get('type') == 'image']
+        self.assertTrue(shown)
+        self.assertNotIn('p004', shown)
 
 
 class ProductionBoot(unittest.TestCase):
