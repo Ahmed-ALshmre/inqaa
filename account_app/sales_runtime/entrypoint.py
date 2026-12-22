@@ -567,7 +567,21 @@ class Entrypoint:
         return dict(action='continue', event_id=event_id, light_turn=light_kind, reply=dict(action='queued', parts=len(parts)))
 
     def finish_turn(self, scope, event_id):
-        outcome = self.runtime.turn(scope, event_id)
+        try:
+            outcome = self.runtime.turn(scope, event_id)
+        except DecisionUnavailable:
+            # General age/gender browsing query ("شنو عندكم لعمر X") works deterministically even during LLM outage.
+            if self.responses and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True):
+                from .. import child_size_index, product_variants
+                snap_q = self.store.snapshot(scope)
+                ev_txt = self.store.evidence(scope, event_id)['payload'].get('text', '')
+                if not snap_q['data'].get('order_id') and (
+                        product_variants.child_age(ev_txt) is not None or child_size_index.parse_age_range(ev_txt)):
+                    outcome = dict(action='continue', state_version=snap_q['version'])
+                    reply = self.responses.prepare(scope, event_id, outcome)
+                    if isinstance(reply, dict) and reply.get('action') == 'queued':
+                        return dict(outcome, reply=reply)
+            raise
         deadlines = [c for c in self.store.snapshot(scope)['data']['conditions'] if c.get('kind') == 'delivery_deadline']
         if deadlines:
             from .. import sales_answers as _sa

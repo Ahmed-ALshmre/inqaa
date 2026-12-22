@@ -100,7 +100,7 @@ def reply(product, products, question, *, known_color='', history=()):
                        customer_copy.fact(candidate.get('sizes'), 'sizes'))['years'])}
     uncovered = [c['label'] for c in missing if c['age'] not in covered_ages]
     if uncovered:
-        parts.append('ما عندنا بديل مؤكد حالياً ' + ' و'.join('لعمر ' + label for label in uncovered) + '.')
+        parts.append('حالياً ما متوفر عدنا بديل ' + ' و'.join('لعمر ' + label for label in uncovered) + '، تحبين أشوفلج شي ثاني لهالعمر؟')
     if suggestions:
         parts.append('أي بديل عجبج؟' if len(suggestions) > 1 else 'يعجبج هالبديل؟')
     elif available:

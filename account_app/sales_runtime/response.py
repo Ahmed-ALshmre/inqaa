@@ -3,14 +3,15 @@ import json
 import os
 import re
 
-from .. import catalog_profile, checkout, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
+from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import hybrid_playbook
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
 from .contracts import DecisionRejected, DecisionUnavailable, FACT_FIELDS, message_context
-from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material, validate_order_claims
+from .copy_guard import ROOMY_FIT, validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims
+from .settings import store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
 from .intent import constraint, direct_clothing_size, direct_color, purchase_selected
@@ -766,27 +767,56 @@ class Responses:
             return dict(action='skipped')
         if unavailable_id := outcome.get('unavailable_product'):
             source = catalog.products[unavailable_id]
-            family = catalog_profile.effective_family(source)
-            candidates = [p for p in catalog.products.values() if p.get('status', 'active') == 'active'
-                          and product_albums.stock_state(p) == 'available'
-                          and family and catalog_profile.effective_family(p) == family]
+            age_years = product_variants.child_age(current)
+            age_months = round(float(age_years) * 12) if age_years is not None else None
+            if store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True):
+                candidates = child_size_index.rank_alternatives(
+                    self.store.db, scope.store, catalog.products,
+                    source_product=source, age_months=age_months, limit=3,
+                )
+            else:
+                family = catalog_profile.effective_family(source)
+                candidates = [p for p in catalog.products.values() if p.get('status', 'active') == 'active'
+                              and product_albums.stock_state(p) == 'available'
+                              and family and catalog_profile.effective_family(p) == family]
             photos = [photo for p in candidates for photo in
                       (self.product_photos(p, [])[:1] if self.product_photos else [])
                       if photo.get('url') and photo['url'] not in sent_image_urls]
+            if not candidates and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True):
+                g_no = self._customer_gender(scope, current, messages)
+                nearest = child_size_index.closest_available_age_hint(catalog.products, age_months) if age_months is not None else ''
+                near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
+                src_name = customer_copy.fact(source.get('product_name') or '') or 'هالموديل'
+                q_no = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_no == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
+                txt_no = f'{src_name} حالياً غير متوفر.{near_bit} {q_no}'
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=txt_no, question_field='product')])
             context = dict(mode='continue', customer_message=current, recent_messages=messages,
                 recent_replies=accepted, question_field='product' if (photos or candidates) else None,
                 next_step=dict(field='product' if (photos or candidates) else None, options=[]), greeting=greeting,
-                amounts={}, action_results=dict(photos_attached=bool(photos)), copy_budget=230,
+                amounts={}, action_results=dict(photos_attached=bool(photos), attached_alternative_photos=bool(photos)), copy_budget=230,
                 unavailable_product=dict(product_id=unavailable_id, available=False),
                 available_alternative_photos=len(photos))
-            parts = self.write(context, catalog, scope, turn_id, snap['version'])
+            try:
+                parts = self.write(context, catalog, scope, turn_id, snap['version'])
+            except (DecisionRejected, DecisionUnavailable):
+                bits_u = []
+                for cand in candidates[:3]:
+                    nm = customer_copy.fact(cand.get('product_name') or '') or cand['product_id']
+                    try:
+                        _, pr_u, _ = pricing.terms(cand)
+                        bits_u.append(f'{nm} ({customer_copy.chat_amount(pr_u)})')
+                    except Exception:
+                        bits_u.append(nm)
+                summary_u = '، '.join(bits_u)
+                src_name = customer_copy.fact(source.get('product_name') or '') or 'هالموديل'
+                parts = [dict(type='text', text=f'{src_name} حالياً مخلص، بس عدنا بدائل متوفرة: {summary_u} 🌷 يا واحد يعجبج أكثر؟')]
             if parts and candidates:
                 cand_ids = [p['product_id'] for p in candidates[:4]]
                 parts[-1]['shown_alternatives'] = cand_ids
                 parts[-1]['offered_match_ids'] = cand_ids
                 if len(cand_ids) == 1:
                     parts[-1]['offered_single_product'] = cand_ids[0]
-            return self.save(scope, key, reply_key, turn_id, snap['version'], [*photos, *parts])
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [*photos, *parts][:5])
         readiness = CartService(self.store,catalog).readiness(scope)
         plan = outcome.get('answer_plan', {})
         question = plan.get('question_field')
@@ -1100,10 +1130,10 @@ class Responses:
                 parts.append(alt_part)
             if not parts:
                 alt_gender = self._customer_gender(scope, current, messages)
-                no_alt_txt = ('حالياً ما متوفر عندي غير موديل يناسب هالطلب أخي 🌷'
+                no_alt_txt = ('حالياً ما متوفر عندي غير موديل يناسب هالطلب أخي 🌷 تحب أشوفلك خيار قريب؟'
                               if alt_gender == 'male'
-                              else 'حالياً ما متوفر عندي غير موديل يناسب هالطلب عيوني 🌷')
-                parts = [dict(type='text', text=no_alt_txt)]
+                              else 'حالياً ما متوفر عندي غير موديل يناسب هالطلب عيوني 🌷 تحبين أشوفلج خيار قريب؟')
+                parts = [dict(type='text', text=no_alt_txt, question_field='product')]
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts[:5])
         addon = None
         if market['opportunity'] in {'clearance_addon', 'basket_addon'} and market['matches']:
@@ -1119,13 +1149,35 @@ class Responses:
         if photo_choice and photo_choice['product_id'] != focus:
             photo_choice = None
         product_unresolved = not focus and not lines
-        # Instant visual selling on Turn-1 no-ad age inquiry (e.g. "شلون السعر عمر خمس سنوات",
-        # "متوفره قمصله عمر ٥", "أريد اثنين تراكات عمر ثلاث سنوات لون وردي"):
-        # send up to 3 matching in-stock photos + prices directly instead of asking "دز صورة"!
-        if (product_unresolved and scope.store == 'baraah-kids' and self.product_photos
-                and not photo_prefix and not state.get('order_id')
-                and product_variants.child_age(current) is not None):
-            age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
+        # Task 4.3: General age/gender browsing query ("شنو عندكم لعمر X" / Turn-1 no-ad age inquiry):
+        # return top 3-4 genuinely in-stock products ranked by 14d sales with photos and prices!
+        age_q_rng = child_size_index.parse_age_range(current)
+        age_q_y = product_variants.child_age(current)
+        age_q_months = round(float(age_q_y) * 12) if age_q_y is not None else (age_q_rng[0] if age_q_rng else None)
+        general_age_browse = bool(
+            age_q_months is not None
+            and not photo_prefix and not state.get('order_id')
+            and (
+                product_unresolved
+                or re.search(r'(?:شنو|شعدكم|شنو\s+عدكم|شنو\s+عندكم|اكو|عندكم|عدكم|ممكن\s+اشوف|دزيلي).{0,22}(?:لعمر|عمر|بناتي|ولادي|موديلات)', clean)
+            )
+            and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
+        )
+        if general_age_browse and self.product_photos:
+            aud_q = catalog_profile.query_audience(current) or ''
+            asked_cats_q = catalog_profile.query_types(current)
+            req_cat_q = asked_cats_q[0] if len(asked_cats_q) == 1 else ''
+            ranked_age = child_size_index.rank_alternatives(
+                self.store.db, scope.store, catalog.products,
+                age_months=age_q_months, audience=aud_q, requested_category=req_cat_q, limit=4,
+            )
+            age_hits = []
+            seen_u_b = set()
+            for p_r in ranked_age:
+                phs = self.product_photos(p_r, [])[:1]
+                if phs and phs[0].get('url') and phs[0]['url'] not in seen_u_b:
+                    seen_u_b.add(phs[0]['url'])
+                    age_hits.append((p_r, phs[0]))
             if age_hits:
                 g_vis = self._customer_gender(scope, current, messages)
                 summary_bits = []
@@ -1136,15 +1188,24 @@ class Responses:
                         summary_bits.append(f'{nm} ({customer_copy.chat_amount(pr)})')
                     except Exception:
                         summary_bits.append(nm)
-                lead = 'تدلل أخي، هاي الموديلات المتوفرة لهالعمر:' if g_vis == 'male' else 'تدللين حياتي، هاي الموديلات المتوفرة لهالعمر:'
-                tail = 'يا موديل عجبك منهم حتى نثبته إلك؟' if g_vis == 'male' else 'يا موديل عجبج منهم حتى نثبته إلج؟'
+                lead = 'تدلل أخي، هاي أفضل الموديلات المتوفرة لهالعمر:' if g_vis == 'male' else 'تدللين حياتي، هاي أفضل الموديلات المتوفرة لهالعمر:'
+                tail = 'يا موديل عجبك منهم؟' if g_vis == 'male' else 'يا موديل عجبج منهم؟'
                 caption = f'{lead} ' + '، '.join(summary_bits) + f' 🌷 {tail}'
-                parts_vis = [ph for _, ph in age_hits] + [dict(
+                parts_vis = [ph for _, ph in age_hits[:4]] + [dict(
                     type='text', text=caption, question_field='product', question_key='product',
                     question_stage='visual-age-browse',
-                    offered_match_ids=[p['product_id'] for p, _ in age_hits],
+                    offered_match_ids=[p['product_id'] for p, _ in age_hits[:4]],
                 )]
                 return self.save(scope, key, reply_key, turn_id, snap['version'], parts_vis[:5])
+            elif product_unresolved:
+                g_vis = self._customer_gender(scope, current, messages)
+                nearest = child_size_index.closest_available_age_hint(catalog.products, age_q_months, audience=aud_q)
+                near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
+                q_no = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_vis == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} {q_no}',
+                    question_field='product',
+                )])
         asking_other_colors = bool(
             re.search(r'(?:غير|ثان[يى]|اخر|أخر|بعد)\s*(?:ال)?لون|(?:اكو|عندكم|عدكم)\s+غير\s+(?:ال)?لون', checkout.normalized(current))
             and not re.search(r'صور[هة]?|دز[يى]|ارسل[يى]|اشوف|ورين[يى]|شوفين[يى]', checkout.normalized(current))
@@ -1600,7 +1661,47 @@ class Responses:
                 elif product_variants.order_choice_error(product, 'size', asked_age_lbl):
                     age_out = True
                 if age_out:
+                    mandatory_alt = store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
                     age_fb = dict(product_id=focus, field='age_months', requested=asked_age_m)
+                    ranked_alt = (
+                        child_size_index.rank_alternatives(
+                            self.store.db, scope.store, catalog.products,
+                            source_product=product, age_months=asked_age_m, limit=3,
+                        )
+                        if mandatory_alt else []
+                    )
+                    if ranked_alt and self.product_photos:
+                        alt_photos = []
+                        alt_bits = []
+                        alt_ids = []
+                        for cand in ranked_alt:
+                            phs = self.product_photos(cand, [])[:1]
+                            if phs and phs[0].get('url'):
+                                alt_photos.append(dict(phs[0]))
+                            alt_ids.append(cand['product_id'])
+                            nm_a = customer_copy.fact(cand.get('product_name') or '') or cand['product_id']
+                            try:
+                                _, pr_a, _ = pricing.terms(cand)
+                                alt_bits.append(f'{nm_a} ({customer_copy.chat_amount(pr_a)})')
+                            except Exception:
+                                alt_bits.append(nm_a)
+                        src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
+                        g_ao = self._customer_gender(scope, current, messages)
+                        q_ao = 'يا موديل يعجبك منهم؟' if g_ao == 'male' else 'يا موديل يعجبج منهم؟'
+                        txt_ao = f'{src_nm} مو متوفر لعمر {asked_age_lbl}، بس عدنا بدائل متوفرة لهالعمر: {"، ".join(alt_bits)} 🌷 {q_ao}'
+                        alt_text_part = dict(
+                            type='text', text=txt_ao, question_field='product', question_key='product',
+                            question_stage='alternatives', shown_alternatives=alt_ids, offered_match_ids=alt_ids,
+                        )
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [*alt_photos[:3], alt_text_part][:5])
+                    if mandatory_alt and not ranked_alt:
+                        g_ao = self._customer_gender(scope, current, messages)
+                        nearest = child_size_index.closest_available_age_hint(catalog.products, asked_age_m)
+                        near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
+                        src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
+                        q_ao = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_ao == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
+                        txt_ao = f'{src_nm} مو ضمن قياساته عمر {asked_age_lbl}، وحالياً ما متوفر بديل بالضبط لهالعمر.{near_bit} {q_ao}'
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=txt_ao, question_field='product')])
                     alt_recs = choice_alternatives(catalog, age_fb)
                     can_send_alt = bool(self.product_photos and any(
                         self.product_photos(catalog.get(match['product_id']), [])
@@ -1615,6 +1716,66 @@ class Responses:
                         recommendations = alt_recs
                         question = 'alternatives.photos'
                         stage = 'fit-alternatives'
+        # Task 4.2: Requested color out of stock on focused product -> offer available colors of same model
+        # AND/OR 2-3 genuinely in-stock alternative products with photos!
+        if (product and not state.get('order_id') and not photo_prefix and not quote_turn
+                and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)):
+            asked_cols = product_variants.requested(current)['colors']
+            if asked_cols:
+                if product.get('variant_stock'):
+                    stocked_cols = list(dict.fromkeys(
+                        r['color'] for r in product['variant_stock']
+                        if isinstance(r, dict) and int(r.get('quantity') or 0) > 0 and r.get('color')
+                    ))
+                else:
+                    stocked_cols = product_variants.colors(product.get('colors') or '') if product_albums.stock_state(product) == 'available' else []
+                stocked_keys = {variant_inventory.color_key(c) for c in stocked_cols}
+                missing_cols = [
+                    c for c in asked_cols
+                    if variant_inventory.color_key(c) not in stocked_keys
+                    and product_variants.order_choice_error(product, 'color', c)
+                ]
+                if missing_cols and len(missing_cols) == len(asked_cols):
+                    req_age_y = product_variants.child_age(current)
+                    req_age_m = round(float(req_age_y) * 12) if req_age_y is not None else None
+                    alt_cands = child_size_index.rank_alternatives(
+                        self.store.db, scope.store, catalog.products,
+                        source_product=product, age_months=req_age_m,
+                        requested_color=missing_cols[0], limit=3,
+                    )
+                    alt_photos = []
+                    alt_bits = []
+                    alt_ids = []
+                    for cand in alt_cands:
+                        phs = self.product_photos(cand, [missing_cols[0]])[:1] if self.product_photos else []
+                        if not phs and self.product_photos:
+                            phs = self.product_photos(cand, [])[:1]
+                        if phs and phs[0].get('url'):
+                            alt_photos.append(dict(phs[0]))
+                        alt_ids.append(cand['product_id'])
+                        nm_c = customer_copy.fact(cand.get('product_name') or '') or cand['product_id']
+                        try:
+                            _, pr_c, _ = pricing.terms(cand)
+                            alt_bits.append(f'{nm_c} ({customer_copy.chat_amount(pr_c)})')
+                        except Exception:
+                            alt_bits.append(nm_c)
+                    g_co = self._customer_gender(scope, current, messages)
+                    src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
+                    same_col_bit = f' بس متوفر من نفس الموديل لون {" و".join(stocked_cols[:3])}' if stocked_cols else ''
+                    alt_bit = f' وعندنا بدائل متوفرة: {"، ".join(alt_bits)}' if alt_bits else ''
+                    if same_col_bit or alt_bit:
+                        q_co = 'ياهو يعجبك أكثر؟' if g_co == 'male' else 'ياهو يعجبج أكثر؟'
+                        txt_co = f'لون {missing_cols[0]} غير متوفر حالياً في {src_nm}،{same_col_bit}{alt_bit} 🌷 {q_co}'
+                        part_co = dict(
+                            type='text', text=txt_co,
+                            question_field=f'product.{focus}.color' if stocked_cols else 'product',
+                            shown_alternatives=alt_ids, offered_match_ids=alt_ids,
+                        )
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [*alt_photos[:3], part_co][:5])
+                    else:
+                        q_co = 'تحب أشوفلك شي ثاني؟' if g_co == 'male' else 'تحبين أشوفلج شي ثاني؟'
+                        txt_co = f'لون {missing_cols[0]} غير متوفر حالياً في {src_nm}. {q_co}'
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=txt_co, question_field='product')])
         if (product and product.get('selection_mode') == 'weight' and question
                 and (question == f'product.{focus}.size'
                      or any(question == f"cart.{line['line_id']}.size" for line in lines if line['product_id'] == focus))):
@@ -3674,6 +3835,8 @@ class Responses:
                 raise ValueError('reply.color: clarify unavailable color before checkout')
         if copy_guard_enabled:
             validate_copy(parts, question, context['action_results'])
+            if strict and store_flag_enabled(self.store.db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
+                validate_no_bare_oos(parts, context['action_results'])
         advice = (context.get('consultant_guidance') or {}).get('guidance', '')
         if advice and len(advice.strip()) >= 24:
             text = ' '.join(part['text'] for part in parts if part['type'] == 'text')
@@ -3868,6 +4031,8 @@ class Responses:
                     part['text'] = re.sub(r'[،,]\s*$', '.', part['text'])
         if copy_guard_enabled:
             validate_copy(parts, question, context['action_results'])
+            if strict and store_flag_enabled(self.store.db, (context.get('action_results') or {}).get('store_id') or 'default', 'sales_mandatory_alternatives_enabled', default=True):
+                validate_no_bare_oos(parts, context['action_results'])
         else:
             validate_fulfillment(parts, context['action_results'])
         if strict:

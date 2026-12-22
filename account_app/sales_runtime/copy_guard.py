@@ -235,3 +235,32 @@ def validate_copy(parts,question,action_results=None):
         )
         if not official_door_inspection:
             raise ValueError('reply.exchange_return: never promise exchange or return; route to human review')
+
+
+_BARE_OOS_RE = re.compile(
+    r'(?<!\w)(?:مخلص[هة]?|خلص(?:ت|ن)?|نفذ(?:ت)?|نفد(?:ت)?|غير\s+متوفر[هة]?|مو\s+متوفر[هة]?|'
+    r'ما\s*متوفر[هة]?|ماكو\s+(?:منه|منها|حاليا|هاللون|هالقياس|هالعمر|بديل)|'
+    r'ما\s*(?:عدنا|عندنا)\s+(?:منه|منها|حاليا|بديل|هاللون|هالقياس|هالعمر)|'
+    r'مو\s+ضمن\s+قياسات\w*|خارج\s+قياسات\w*)(?!\w)'
+)
+_OOS_ALTERNATIVE_OR_FOLLOWUP_RE = re.compile(
+    r'[؟?]|بديل|بدائل|اقرب\s+عمر|الالوان\s+المتوفر|لون\s+ثان|موديل(?:ات)?\s+(?:ثان|متوفر|قريب)|'
+    r'(?:عدنا|عندنا|متوفر(?:ه|ة)?)\s+(?:الوان|لون|موديل|بديل|ب|لعمر|من\s+\d)'
+)
+
+
+def validate_no_bare_oos(parts, proof=None):
+    """Reject bare out-of-stock replies that omit both an in-stock alternative and a follow-up question."""
+    if not isinstance(parts, list):
+        return
+    if any(isinstance(p, dict) and p.get('type') == 'image' for p in parts):
+        return
+    if (proof or {}).get('photos_attached') or (proof or {}).get('attached_alternative_photos'):
+        return
+    text = normalized('\n'.join(p.get('text', '') for p in parts if isinstance(p, dict) and p.get('type') == 'text'))
+    if not text or not _BARE_OOS_RE.search(text):
+        return
+    if not _OOS_ALTERNATIVE_OR_FOLLOWUP_RE.search(text):
+        raise ValueError(
+            'reply.alternative: never send a bare out-of-stock reply; offer an in-stock alternative or ask a follow-up question'
+        )
