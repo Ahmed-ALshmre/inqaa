@@ -2266,6 +2266,72 @@ def save_customer_followup_template(db, sender_id, message_template, update_pend
     return {"ok": True, "sender_id": sender_id, "updated_pending": updated_pending}
 
 
+def _build_smart_followup_message(db, store_id, sender_id, product, metadata):
+    """Build a short personalized follow-up from known_facts & live stock; pivot to alternative if OOS."""
+    from account_app import child_size_index, customer_copy, pricing
+    kf = metadata.get('known_facts') if isinstance(metadata.get('known_facts'), dict) else {}
+    children = kf.get('children') if isinstance(kf.get('children'), list) else []
+    age_months = children[0].get('age_months') if (children and isinstance(children[0], dict)) else None
+    colors = kf.get('colors') if isinstance(kf.get('colors'), list) else []
+    color = str(colors[-1]).strip() if colors else ''
+    open_point = str(metadata.get('last_open_point') or 'confirm')
+    age_label = ''
+    if isinstance(age_months, (int, float)) and age_months > 0:
+        if age_months < 12:
+            age_label = f'لعمر {int(age_months)} شهر'
+        else:
+            yrs = age_months / 12
+            age_label = f'لعمر {int(yrs)} سنوات' if float(yrs).is_integer() else f'لعمر {yrs:.1f} سنة'
+
+    active_products = variant_inventory.with_stock(db, store_id, load_active_products(db))
+    live_product = None
+    if product and product.get('product_id'):
+        live_product = next((p for p in active_products if p.get('product_id') == product['product_id']), None)
+    in_stock = bool(live_product and not _is_out_of_stock(live_product))
+    if in_stock and age_months is not None and live_product.get('selection_mode') == 'age':
+        if not child_size_index.available_for_age(live_product, int(age_months)):
+            in_stock = False
+    if in_stock and color and live_product.get('variant_stock'):
+        if not any(int(r.get('quantity') or 0) > 0 and variant_inventory.color_key(r.get('color') or '') == variant_inventory.color_key(color)
+                   for r in live_product['variant_stock'] if isinstance(r, dict)):
+            in_stock = False
+
+    if not in_stock and product:
+        alts = child_size_index.rank_alternatives(
+            db, store_id, active_products,
+            source_product=product,
+            age_months=int(age_months) if age_months is not None else None,
+            requested_color=color,
+            limit=2,
+        )
+        if not alts:
+            return None
+        alt = alts[0]
+        alt_name = customer_copy.fact(alt.get('product_name') or '') or 'بديل متوفر'
+        try:
+            _, pr, _ = pricing.terms(alt)
+            pr_bit = f' بسعر {customer_copy.chat_amount(pr)}'
+        except Exception:
+            pr_bit = ''
+        src_name = customer_copy.fact(product.get('product_name') or '') or 'الموديل السابق'
+        return f'حبيبتي {src_name} خلص، بس عدنا بديل {alt_name}{pr_bit} متوفر{" " + age_label if age_label else ""}، تحبين تشوفينه؟'
+
+    name = customer_copy.fact((live_product or product or {}).get('product_name') or '') or 'القطعة'
+    desc_bits = [name]
+    if color:
+        desc_bits.append(color)
+    if age_label:
+        desc_bits.append(age_label)
+    item_phrase = ' '.join(desc_bits)
+    if open_point == 'contact.phone':
+        return f'حبيبتي {item_phrase} بعدها متوفرة، دزّيلي رقم الموبايل حتى أثبتلج الحجز؟'
+    if open_point == 'contact.address':
+        return f'حبيبتي {item_phrase} بعدها متوفرة، دزّيلي العنوان الكامل حتى أثبتلج الحجز؟'
+    if open_point == 'contact.details':
+        return f'حبيبتي {item_phrase} بعدها متوفرة، دزّيلي رقم الموبايل والعنوان حتى أثبتلج الحجز؟'
+    return f'حبيبتي {item_phrase} بعدها متوفرة، أثبتلج؟'
+
+
 def send_due_followups(db=None, limit=25):
     db = db or get_db()
     settings = get_followup_settings(db)
@@ -2287,8 +2353,41 @@ def send_due_followups(db=None, limit=25):
             latest = _latest_incoming_message(db, sender_id)
             rolling_start = (sales_engagement.timestamp(now)-timedelta(hours=24)).isoformat()
             sent_count = db.execute("SELECT COUNT(*) FROM followups WHERE sender_id=? AND status='sent' AND sent_at>=?", (sender_id,rolling_start)).fetchone()[0]
-            if sent_count >= settings['max_per_day']:
+            max_day = 1 if metadata.get('smart_followup') else settings['max_per_day']
+            if sent_count >= max_day:
                 reason = 'daily_limit'
+            if not reason and metadata.get('smart_followup'):
+                total_sent = db.execute("SELECT COUNT(*) FROM followups WHERE sender_id=? AND status='sent'", (sender_id,)).fetchone()[0]
+                if total_sent >= 2:
+                    reason = 'max_total_followups_reached'
+            # Strict 24h Meta/Zernio messaging window check: never send outside 24 hours of last customer message.
+            if not reason:
+                latest_ts_win = sales_engagement.timestamp(latest['created_at']) if latest else None
+                now_ts_win = sales_engagement.timestamp(now)
+                if not latest_ts_win or (now_ts_win and (now_ts_win - latest_ts_win) >= timedelta(hours=24)):
+                    reason = 'outside_24h_window'
+            # Cancel if customer explicitly declined/refused in latest message.
+            if not reason and latest and latest['text']:
+                from account_app.sales_runtime.intent import purchase_declined
+                if purchase_declined(latest['text']):
+                    reason = 'customer_refused'
+            # Cancel if staff replied after the last bot/customer message.
+            if not reason:
+                last_bot_row = db.execute(
+                    """SELECT COALESCE(MAX(id), 0) FROM messages
+                       WHERE sender_id=? AND direction='outgoing'
+                         AND COALESCE(json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$.sender_type'), 'ai')<>'staff'""",
+                    (sender_id,),
+                ).fetchone()
+                last_staff_row = db.execute(
+                    f"""SELECT MAX(id) FROM messages
+                        WHERE sender_id=? AND direction='outgoing'
+                          AND json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{{}}' END, '$.sender_type')='staff'
+                          AND {delivery_state.ANSWERED_SQL}""",
+                    (sender_id,),
+                ).fetchone()
+                if last_staff_row and last_staff_row[0] and int(last_staff_row[0]) > int((last_bot_row[0] if last_bot_row else 0) or 0):
+                    reason = 'staff_replied'
             if latest and ((metadata.get('incoming_id') and latest['id'] != metadata['incoming_id']) or
                            (not metadata.get('incoming_id') and str(latest['created_at'] or '') > str(row['created_at'] or ''))):
                 reason = 'conversation_changed'
@@ -2354,7 +2453,9 @@ def send_due_followups(db=None, limit=25):
                             None,
                         )
                     product = product or (products[0] if len(products) == 1 else None)
-                    if metadata.get('product_id') and (not product or product.get('product_id') != metadata['product_id'] or _is_out_of_stock(product)):
+                    if metadata.get('smart_followup'):
+                        message = _build_smart_followup_message(db, current_store_id(), sender_id, product, metadata)
+                    elif metadata.get('product_id') and (not product or product.get('product_id') != metadata['product_id'] or _is_out_of_stock(product)):
                         message = None
                     else:
                         message = build_followup_message(db, sender_id, row['stage'], product)
@@ -2403,7 +2504,8 @@ def send_due_followups(db=None, limit=25):
                 db.commit()
                 # A store or follow-up toggle may be paused after generation but before delivery.
                 followup_still_on = get_followup_settings(db)['enabled']
-                if not followup_still_on or not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id):
+                ai_allowed_now = is_ai_enabled(db) or staff_backup_minutes(db, current_store_id()) > 0
+                if not followup_still_on or not ai_allowed_now or not is_customer_ai_enabled(db, sender_id):
                     cancel_reason = 'followup_disabled' if not followup_still_on else 'ai_disabled_before_send'
                     db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=?",
                         (json.dumps(dict(metadata,cancel_reason=cancel_reason),ensure_ascii=False),row['id']))

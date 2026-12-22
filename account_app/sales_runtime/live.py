@@ -833,6 +833,14 @@ def schedule_live_followup(module, db, scope, entry, action):
         if state.get('order_id') and state.get('order_status') != 'cancelled':
             return None
         focus_id = state.get('focus_product_id')
+        cart = state.get('cart') or []
+        contact = state.get('contact') or {}
+        has_buying_progress = bool(
+            cart or focus_id or state.get('checkout_prompt') or state.get('purchase_event')
+            or contact.get('phone') or contact.get('province') or contact.get('address')
+        )
+        if not has_buying_progress:
+            return None
         product = None
         if focus_id:
             try:
@@ -840,9 +848,9 @@ def schedule_live_followup(module, db, scope, entry, action):
                 product = catalog.products.get(focus_id)
             except Exception:
                 product = None
-        if state.get('purchase_event') or (state.get('cart') and state.get('checkout_prompt')):
+        if state.get('purchase_event') or (cart and state.get('checkout_prompt')) or contact.get('phone') or contact.get('address'):
             stage = 'checkout'
-        elif state.get('cart') or focus_id:
+        elif cart or focus_id:
             stage = 'selection'
         else:
             stage = 'conversation'
@@ -856,10 +864,34 @@ def schedule_live_followup(module, db, scope, entry, action):
                     )
                 except Exception:
                     pass
-        delay_by_stage = {'checkout': 20, 'selection': 60, 'conversation': 120}
+        smart_on = module.get_app_setting('sales_smart_followup_enabled', '1', db, scope.store) != '0'
+        if smart_on:
+            try:
+                hours = int(str(module.get_app_setting('sales_smart_followup_hours', '4', db, scope.store) or '4').strip())
+            except (TypeError, ValueError):
+                hours = 4
+            hours = max(3, min(6, hours))
+            delay_minutes = hours * 60
+        else:
+            delay_minutes = {'checkout': 20, 'selection': 60, 'conversation': 120}.get(stage)
+        # Determine last open point for personalized follow-up wording.
+        if contact.get('phone') and not contact.get('address'):
+            open_point = 'contact.address'
+        elif contact.get('address') and not contact.get('phone'):
+            open_point = 'contact.phone'
+        elif stage == 'checkout':
+            open_point = 'contact.details'
+        else:
+            open_point = 'confirm'
+        meta = {
+            'source': 'sales_runtime_v2',
+            'store_id': scope.store,
+            'smart_followup': smart_on,
+            'known_facts': dict(state.get('known_facts') or {}),
+            'last_open_point': open_point,
+        }
         return scheduler(db, scope.sender, stage=stage, product=product,
-                         delay_minutes=delay_by_stage.get(stage),
-                         meta={'source': 'sales_runtime_v2', 'store_id': scope.store})
+                         delay_minutes=delay_minutes, meta=meta)
     except Exception:
         return None
     finally:
