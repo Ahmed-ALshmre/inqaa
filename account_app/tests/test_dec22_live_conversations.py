@@ -79,6 +79,20 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual('active', self.mode())
                 self.assertEqual(0, self.pending())
 
+    def test_return_if_unlike_the_video_does_not_stop_the_sale(self):
+        for text in ('بس اذا طلع مو نفس الفيديو ارجعه', '9\nبس اذا طلع مو نفس الفيديو ارجعه',
+                     'اذا طلعت غير شكل ارجعها'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('continue', result['action'], result)
+                self.assertIn('قبل الدفع', self.text(parts))
+                self.assertEqual(('active', 0), (self.mode(), self.pending()))
+        for text in ('طلع مو نفس الفيديو ارجعه', 'وصلني مو نفس الفيديو اذا ممكن ارجعه', 'اذا مو نفس اللون ابدله'):
+            self.assertFalse(prepurchase_return_question(text), text)
+
     def test_exchange_and_received_piece_still_go_to_staff(self):
         for text in ('اكو استبدال اذا ما عجبني؟', 'اريد ارجع القطعة', 'وصلني غلط اكو ترجيع', 'اذا رهم اخذه'):
             self.assertFalse(prepurchase_return_question(text), text)

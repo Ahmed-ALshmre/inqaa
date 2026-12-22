@@ -174,7 +174,11 @@ def prepurchase_return_question(text):
     unsuitable = re.search(
         r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|م|مو\s+)'
         r'(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
-    return bool(policy or unsuitable)
+    # «اذا طلع مو نفس الفيديو ارجعه»: a condition for buying, not a piece already received.
+    different = re.search(
+        r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:مو\s+(?:نفس|مثل)|غير\s+شكل|(?:ي|م)ختلف)(?!\w)'
+        r'.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
+    return bool(policy or unsuitable or different)
 
 
 def constraint(text):
