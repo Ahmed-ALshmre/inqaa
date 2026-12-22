@@ -16940,7 +16940,11 @@ def run_ai_job(job, payload):
                 row = sales_runtime_live.route(db, job['sender_id'])
                 if not row or row['store_id'] != job['store_id']:
                     return {'ok': False, 'error': 'تعيين محرك البيع لهذه المحادثة غير متاح.'}
-                return sales_runtime_live.process(sys.modules[__name__], db, row, payload['incoming_id'])
+                return sales_runtime_live.process(
+                    sys.modules[__name__], db, row, payload['incoming_id'],
+                    retry_attempt=int(payload.get('retry_attempt') or 0),
+                    use_backup_model=bool(payload.get('use_backup_model')),
+                )
             if job['kind'] == 'resume':
                 return resume_pending_ai_reply(db, job['sender_id'], payload)
             endpoint = 'ask_ai' if job['kind'] == 'preview' else 'link_product'

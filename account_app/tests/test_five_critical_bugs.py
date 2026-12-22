@@ -434,7 +434,9 @@ class FiveCriticalBugsTests(unittest.TestCase):
             text='أريده باجر الصبح ضروري',
             ad={'ad_id': 'AD_A1'},
         )
-        self.assertEqual(('human', 'delivery_deadline'), (res_hard['action'], res_hard.get('reason')))
+        self.assertEqual('delivery_deadline', res_hard.get('reason'))
+        self.assertTrue(res_hard.get('review_id'))
+        self.assertEqual(0, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
 
     # ------------------------------------------------------------------
     # BUG E: Transient fallback on production ai_transport.post + outage survival

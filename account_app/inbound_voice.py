@@ -112,11 +112,20 @@ def _transcribe_clips_focused(module, db, clips):
 def handoff(module, db, event, reason):
     review = module.create_human_review(
         db, event, 'رسالة صوتية تحتاج تدخل بشري: ' + reason)
-    module.set_customer_ai_enabled(db, event['sender_id'], False, reason='voice_unresolved')
-    module.cancel_followups_for_sender(db, event['sender_id'], 'voice_unresolved')
+    store_id = (event or {}).get('store_id') or (module.current_store_id() if hasattr(module, 'current_store_id') else 'default')
+    clarify_enabled = (
+        module.get_app_setting('sales_voice_clarify_enabled', '1', db, store_id) != '0'
+        if hasattr(module, 'get_app_setting') else True
+    )
+    if clarify_enabled:
+        reply_text = 'حبيبتي ما وصلني الصوت واضح، تگدرين تكتبيلي؟'
+    else:
+        reply_text = ''
+        module.set_customer_ai_enabled(db, event['sender_id'], False, reason='voice_unresolved')
+        module.cancel_followups_for_sender(db, event['sender_id'], 'voice_unresolved')
     return dict(sender_id=event['sender_id'], page_id=event.get('page_id'), platform=event.get('platform'),
-                reply='', send_image=False, meta=dict(media_review=True, voice_review=True,
-                human_review_id=review, waiting_for_human_action=True, reason='voice_unresolved'))
+                reply=reply_text, send_image=False, meta=dict(media_review=True, voice_review=True,
+                human_review_id=review, waiting_for_human_action=not clarify_enabled, reason='voice_unresolved'))
 
 
 def prepare(module, db, event, incoming_id, customer, conversation_history, *, after_id=0):

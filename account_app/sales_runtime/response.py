@@ -707,6 +707,8 @@ class Responses:
                                          multiple=bool(outcome.get('multiple_images')),
                                          unreadable=bool(outcome.get('unreadable_photo')),
                                          matched_product_ids=outcome.get('matched_product_ids') or [])
+            if not parts:
+                return dict(action='skipped')
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('browsing_photos') and self.product_photos:
             parts = self.browsing_photos(catalog, outcome['browsing_photos'])
@@ -2641,17 +2643,27 @@ class Responses:
                 if age_hits:
                     g_res = self._customer_gender(scope, current, messages)
                     sent_img_now = bool(messages and messages[-1].get('media_kind') == 'image')
+                    bits = []
+                    for p_h, _ in age_hits:
+                        nm = customer_copy.fact(p_h.get('product_name') or '')
+                        try:
+                            _, pr_h, _ = pricing.terms(p_h)
+                            bits.append(f'{nm} ({customer_copy.chat_amount(pr_h)})')
+                        except Exception:
+                            if nm:
+                                bits.append(nm)
+                    summary = f': {"، ".join(bits)}' if bits else ''
                     if sent_img_now:
                         caption = (
-                            'وصلت صورتك أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصده أو يعجبك؟'
+                            f'وصلت صورتك أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر{summary}، ياهو منهم اللي تقصده أو يعجبك؟'
                             if g_res == 'male'
-                            else 'وصلت صورتج عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم اللي تقصدينه أو يعجبج؟'
+                            else f'وصلت صورتج عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر{summary}، ياهو منهم اللي تقصدينه أو يعجبج؟'
                         )
                     else:
                         caption = (
-                            'تدلل أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم يعجبك أكثر؟'
+                            f'تدلل أخي 🌷 هاي الموديلات المتوفرة عدنا لهالعمر{summary}، ياهو منهم يعجبك أكثر؟'
                             if g_res == 'male'
-                            else 'تدللين عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر، ياهو منهم يعجبج أكثر؟'
+                            else f'تدللين عيوني 🌷 هاي الموديلات المتوفرة عدنا لهالعمر{summary}، ياهو منهم يعجبج أكثر؟'
                         )
                     return [ph for _, ph in age_hits] + [dict(
                         type='text', text=caption, question_field='product', question_key='product',
@@ -2997,55 +3009,77 @@ class Responses:
         slots = [p for p in raw_positions if not p.get('sticker') and not p.get('contact_image')]
         unknown = [str(i) for i, pos in enumerate(slots, 1) if not pos.get('product_id')]
         partial = bool(multiple and unknown and matched_product_ids)
-        # Rescue unresolved single-photo leads (82 lost buyers!) when customer gave a child age
-        # or garment category (and is NOT asking a multi-product quantity quote):
-        # immediately attach 2-3 matching available catalog photos with prices!
+        # Task 3.3: Unresolved image -> reply once with "هاي الصورة من يا موديل؟ أو گليلي شنو تحبين"
+        # and attach 2-3 closest available catalog items with photos (never repeat for the same image).
         if (stage == 'product-detail' and not matched_product_ids and not unreadable
-                and self.product_photos and current.strip()
                 and not ('price' in requested_fields(current) and sales_playbook.requested_quantity(current))):
-            rescue_hits = []
-            if scope.store == 'baraah-kids' and product_variants.child_age(current) is not None:
-                rescue_hits = self._age_matched_photos(catalog, current, messages, limit=3)
-            else:
-                asked_fams = catalog_profile.query_types(current)
-                if asked_fams:
-                    seen_u = set()
-                    for p_cat in catalog.products.values():
-                        if p_cat.get('status', 'active') != 'active' or product_albums.stock_state(p_cat) != 'available':
-                            continue
-                        pf = catalog_profile.effective_family(p_cat)
-                        nf = catalog_profile.query_type(p_cat.get('product_name', ''))
-                        if not any(cat in {pf, nf} for cat in asked_fams):
-                            continue
-                        for ph in self.product_photos(p_cat, [])[:1]:
-                            if ph.get('url') and ph['url'] not in seen_u:
-                                seen_u.add(ph['url'])
-                                rescue_hits.append((p_cat, ph))
-                                break
-                        if len(rescue_hits) >= 3:
+            from .settings import store_flag_enabled
+            if store_flag_enabled(self.store.db, scope.store, 'sales_image_unresolved_continue', default=True):
+                already_asked_same_ref = False
+                if unique_urls and accepted:
+                    for prev in accepted[-6:]:
+                        if prev.get('asked_photo_refs') == unique_urls:
+                            already_asked_same_ref = True
                             break
-            if rescue_hits:
-                g_res = self._customer_gender(scope, current, messages)
-                bits = []
-                for p_h, _ in rescue_hits:
-                    nm = customer_copy.fact(p_h.get('product_name') or '')
-                    try:
-                        _, pr_h, _ = pricing.terms(p_h)
-                        bits.append(f'{nm} ({customer_copy.chat_amount(pr_h)})')
-                    except Exception:
-                        if nm:
-                            bits.append(nm)
-                summary = '، '.join(bits)
-                cap = (
-                    f'أخي، شوّف هالموديلات القريبة والمتوفرة {summary} 🌷 ياهو يعجبك أكثر؟'
-                    if g_res == 'male'
-                    else f'عيوني، شوفي هالموديلات القريبة والمتوفرة {summary} 🌷 ياهو يعجبج أكثر؟'
-                )
-                return [dict(ph, reference_clarification=True) for _, ph in rescue_hits] + [dict(
-                    type='text', text=cap, reference_clarification=True,
-                    question_field='product', question_key='product', question_stage=stage,
-                    offered_match_ids=[p['product_id'] for p, _ in rescue_hits],
-                )]
+                if already_asked_same_ref:
+                    return []
+                rescue_hits = []
+                if self.product_photos:
+                    if current.strip() and product_variants.child_age(current) is not None:
+                        rescue_hits = self._age_matched_photos(catalog, current, messages, limit=3)
+                    if not rescue_hits and current.strip():
+                        asked_fams = catalog_profile.query_types(current)
+                        if asked_fams:
+                            seen_u = set()
+                            for p_cat in catalog.products.values():
+                                if p_cat.get('status', 'active') != 'active' or product_albums.stock_state(p_cat) != 'available':
+                                    continue
+                                pf = catalog_profile.effective_family(p_cat)
+                                nf = catalog_profile.query_type(p_cat.get('product_name', ''))
+                                if not any(cat in {pf, nf} for cat in asked_fams):
+                                    continue
+                                for ph in self.product_photos(p_cat, [])[:1]:
+                                    if ph.get('url') and ph['url'] not in seen_u:
+                                        seen_u.add(ph['url'])
+                                        rescue_hits.append((p_cat, ph))
+                                        break
+                                if len(rescue_hits) >= 3:
+                                    break
+                    if not rescue_hits:
+                        seen_u = set()
+                        for p_cat in catalog.products.values():
+                            if p_cat.get('status', 'active') != 'active' or product_albums.stock_state(p_cat) != 'available':
+                                continue
+                            for ph in self.product_photos(p_cat, [])[:1]:
+                                if ph.get('url') and ph['url'] not in seen_u:
+                                    seen_u.add(ph['url'])
+                                    rescue_hits.append((p_cat, ph))
+                                    break
+                            if len(rescue_hits) >= 3:
+                                break
+                if rescue_hits:
+                    g_res = self._customer_gender(scope, current, messages)
+                    bits = []
+                    for p_h, _ in rescue_hits:
+                        nm = customer_copy.fact(p_h.get('product_name') or '')
+                        try:
+                            _, pr_h, _ = pricing.terms(p_h)
+                            bits.append(f'{nm} ({customer_copy.chat_amount(pr_h)})')
+                        except Exception:
+                            if nm:
+                                bits.append(nm)
+                    summary = '، '.join(bits)
+                    cap = (
+                        f'هاي الصورة من يا موديل؟ أو گلّي شنو تحب 🌷 وهذني أقرب موديلات متوفرة عدنا: {summary}'
+                        if g_res == 'male'
+                        else f'هاي الصورة من يا موديل؟ أو گليلي شنو تحبين 🌷 وهذني أقرب موديلات متوفرة عدنا: {summary}'
+                    )
+                    return [dict(ph, reference_clarification=True) for _, ph in rescue_hits] + [dict(
+                        type='text', text=cap, reference_clarification=True,
+                        question_field='product', question_key='product', question_stage=stage,
+                        asked_photo_refs=unique_urls,
+                        offered_match_ids=[p['product_id'] for p, _ in rescue_hits],
+                    )]
         matched_products = []
         for idx, pid in enumerate((matched_product_ids or [])[:8], start=1):
             prod = catalog.products.get(pid)

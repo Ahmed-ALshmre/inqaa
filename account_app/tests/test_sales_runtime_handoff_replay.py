@@ -115,7 +115,9 @@ class HandoffReplayTests(unittest.TestCase):
         self.booked()
         result, parts = self.send('من الاحد وصيت وماكو يوصلني اليوم لو لا')
         self.assertEqual('order_tracking', result['reason'])
-        self.assertEqual([], parts)
+        self.assertNotIn('24 ساعة', self.text(parts))
+        self.assertNotIn('يومين', self.text(parts))
+        self.assertEqual(1, self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0])
 
     def test_khuyoot_unknown_photo_answers_freight_without_using_the_old_product_price(self):
         self.replay()
@@ -248,7 +250,7 @@ class HandoffReplayTests(unittest.TestCase):
         self.assertIn('ثخين ملمسه ناعم', self.text(out))
         self.active()
         result, _ = self.send('شكد عرضه بالسنتيم؟', ad=False)
-        self.assertEqual('human', result['action'])
+        self.assertEqual('continue', result['action'])
         self.assertEqual('width', self.db.execute('SELECT topic FROM product_questions').fetchone()[0])
 
     def test_photo_pair_asks_only_for_missing_size_and_resumes_after_contact(self):
@@ -284,7 +286,7 @@ class HandoffReplayTests(unittest.TestCase):
     def test_k02_season_without_a_catalog_fact_goes_to_missing_data(self):
         self.replay(facts=dict(fabric='باربي', description=''))
         result, _ = self.send('هذا بهاري', kind='image', refs=['catalog-image'])
-        self.assertEqual('human', result['action'])
+        self.assertEqual('continue', result['action'])
         self.assertEqual('season', self.db.execute('SELECT topic FROM product_questions').fetchone()[0])
 
     def test_photo_season_question_uses_the_saved_winter_checkbox(self):
@@ -300,7 +302,8 @@ class HandoffReplayTests(unittest.TestCase):
         self.booked()
         result, out = self.send('حبي اليوم يوصل الطلب 😢')
         self.assertEqual('order_tracking', result['reason'])
-        self.assertEqual([], out)
+        self.assertNotIn('24 ساعة', self.text(out))
+        self.assertNotIn('يومين', self.text(out))
 
     def test_k04_photo_picks_up_the_previous_questions_about_weight_and_stretch(self):
         self.replay(facts=dict(sizes='من 55 إلى 100 كيلو', stretch='إي، بي ليكرا وينطي باللبس'))
@@ -351,7 +354,7 @@ class HandoffReplayTests(unittest.TestCase):
         self.booked()
         result, out = self.send('خوم اضل انتظر')
         self.assertEqual('order_tracking', result['reason'])
-        self.assertEqual([], out)
+        self.assertIn('شركة التوصيل', self.text(out))
 
     def test_l01_unresolved_image_and_sold_out_acknowledgment_leave_ai_active(self):
         self.replay('default', facts=dict(stock='غير متوفر'))
@@ -458,7 +461,7 @@ class HandoffReplayTests(unittest.TestCase):
     def test_l15_missing_wash_behavior_creates_a_product_question(self):
         self.replay('default', facts=dict(care='', faq='', description=''))
         result, _ = self.send('شنو نوع القماش\nيشيل بالغسل ؟', kind='image', refs=['catalog-image'])
-        self.assertEqual('human', result['action'])
+        self.assertEqual('continue', result['action'])
         self.assertEqual('care', self.db.execute('SELECT topic FROM product_questions').fetchone()[0])
 
     def test_l16_replying_to_a_request_for_a_photo_with_an_empty_share_keeps_context(self):

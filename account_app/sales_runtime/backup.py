@@ -138,10 +138,12 @@ def consult(store, scope, event_id, version, stage, backup, context, reason, pre
         result = backup.advise(payload)
         status, error = ('returned', None) if result is not None else ('failed', 'no_backup_proposal')
         billing_outage = None
+        unavailable_cause = None
     except (DecisionRejected, DecisionUnavailable, ValueError) as exc:
         status, error, result = 'failed', failure_code(exc), None
         billing_outage = (exc if isinstance(exc, DecisionUnavailable)
                           and re.search(r'402|billing|credit', str(exc), re.I) else None)
+        unavailable_cause = exc if isinstance(exc, DecisionUnavailable) else None
     with store.transaction():
         store.db.execute("UPDATE sales_v2_model_attempts SET status=?,error_code=? WHERE id=?",
                          (status, error, attempt))
@@ -151,6 +153,8 @@ def consult(store, scope, event_id, version, stage, backup, context, reason, pre
     if billing_outage is not None:
         raise billing_outage
     if result is None:
+        if unavailable_cause is not None:
+            raise BackupFailed('backup_model_failed') from unavailable_cause
         raise BackupFailed('backup_model_failed')
     return result
 

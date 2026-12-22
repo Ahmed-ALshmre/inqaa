@@ -11,10 +11,12 @@ from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request
+from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
+from .settings import store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
 from .. import checkout, variant_inventory
@@ -71,7 +73,9 @@ class Entrypoint:
         import time
         from datetime import datetime
         from zoneinfo import ZoneInfo
-        rejected=isinstance(error,DecisionRejected)
+        rejected = isinstance(error, DecisionRejected) and not (
+            isinstance(error, BackupFailed) and isinstance(error.__cause__, DecisionUnavailable)
+        )
         category='invalid_decision' if rejected else 'provider_unavailable'
         incident_code = failure_code(error)
         if isinstance(error, BackupFailed) and error.__cause__:
@@ -439,6 +443,11 @@ class Entrypoint:
                 multiple_imgs = isinstance(media_ref, list) and len(media_ref) > 1
                 matched_ids = list(dict.fromkeys(observed.get('product_ids') or []))
                 asked_stage = json.loads(asked[0]).get('question_stage') if asked else None
+                asked_refs = json.loads(asked[0]).get('asked_photo_refs') if asked else None
+                cur_refs = list(dict.fromkeys(media_ref or ())) if isinstance(media_ref, list) else []
+                if (asked_refs and cur_refs and asked_refs == cur_refs
+                        and store_flag_enabled(self.store.db, store_id, 'sales_image_unresolved_continue', default=True)):
+                    return dict(action='skipped', event_id=event['id'])
                 if asked and not matched_ids:
                     if asked_stage == 'product-detail':
                         return self.clarify_image(scope, event['id'], stage='photo-link', unreadable=True)
@@ -451,7 +460,111 @@ class Entrypoint:
                     scope, event['id'], multiple=multiple_imgs or len(matched_ids) >= 2,
                     matched_product_ids=matched_ids or None,
                 )
+        light_kind = (
+            classify_light_turn(text, media_kind)
+            if (self.responses and store_flag_enabled(self.store.db, store_id, 'sales_light_turns_enabled', default=True))
+            else None
+        )
+        if light_kind == 'emoji_or_sticker':
+            has_ctx = bool(state.get('cart') or state.get('focus_product_id') or (ad and (ad.get('ad_id') or ad.get('ref'))))
+            if not has_ctx:
+                return dict(action='skipped', event_id=event['id'], light_turn='emoji_or_sticker')
+        if light_kind in {'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker'}:
+            return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)
         return self.finish_turn(scope, event['id'])
+
+    def _finish_light_turn(self, scope, event_id, light_kind, *, ad=None):
+        """Run a light turn without ever triggering needs_review, backup consultation, or silent failure."""
+        saved_backup = self.runtime.backup
+        saved_resp_backup = self.responses.backup if self.responses else None
+        # Light turns must NEVER hit the backup consultation model.
+        self.runtime.backup = None
+        if self.responses:
+            self.responses.backup = None
+        try:
+            snap = self.store.snapshot(scope)
+            state = snap['data']
+            last_row = self.store.db.execute(
+                "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                (scope.key,),
+            ).fetchone()
+            last_reply = None
+            if last_row:
+                try:
+                    last_reply = json.loads(last_row[0])
+                except (TypeError, ValueError):
+                    last_reply = None
+            last_qf = (last_reply or {}).get('question_field')
+            last_text = str((last_reply or {}).get('text') or '')
+            # Handle opening greeting directly so ad-linked product + age question are always included even offline.
+            if light_kind == 'greeting' and not state.get('cart') and not state.get('focus_product_id') and not last_reply:
+                return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
+            # Handle 'ack' after price/checkout prompt directly when contact details are still missing
+            # (if phone+address are already present, let finish_turn execute booking!).
+            contact_now = state.get('contact') or {}
+            contact_complete = bool(contact_now.get('phone') and contact_now.get('address'))
+            if light_kind == 'ack' and not contact_complete and last_qf not in {'alternatives.photos', 'catalog.show_option'}:
+                from .light_turns import _PRICE_MENTION_RE
+                price_shown = bool(
+                    last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
+                    or _PRICE_MENTION_RE.search(last_text)
+                    or state.get('checkout_prompt')
+                    or state.get('purchase_event')
+                )
+                if price_shown and (state.get('cart') or state.get('focus_product_id')):
+                    return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
+            try:
+                outcome = self.finish_turn(scope, event_id)
+                if outcome.get('action') not in {'human', 'needs_review', 'service_failure', 'skipped'}:
+                    reply_info = outcome.get('reply') or {}
+                    if reply_info.get('action') == 'queued' or outcome.get('action') == 'booked':
+                        return outcome
+            except (DecisionUnavailable, DecisionRejected):
+                pass
+            return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
+        finally:
+            self.runtime.backup = saved_backup
+            if self.responses:
+                self.responses.backup = saved_resp_backup
+
+    def _enqueue_light_fallback(self, scope, event_id, light_kind, *, ad=None):
+        catalog = self.load_catalog(scope.store)
+        snap = self.store.snapshot(scope)
+        state = snap['data']
+        last_reply = None
+        row = self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+            (scope.key,),
+        ).fetchone()
+        if row:
+            try:
+                last_reply = json.loads(row[0])
+            except (TypeError, ValueError):
+                last_reply = None
+        ad_product = None
+        if ad and (ad.get('ad_id') or ad.get('ref')):
+            for prod in catalog.products.values():
+                if ad.get('ad_id') and str(ad['ad_id']) in [str(a) for a in (prod.get('ad_ids') or [])]:
+                    ad_product = prod
+                    break
+        gender = self.responses._customer_gender(scope, '', []) if self.responses else 'female'
+        parts = build_light_reply(light_kind, state, catalog, last_reply=last_reply, ad_product=ad_product, gender=gender)
+        if not parts:
+            return dict(action='skipped', event_id=event_id, light_turn=light_kind)
+
+        def persist(st):
+            if ad_product and not st.get('focus_product_id'):
+                st['focus_product_id'] = ad_product['product_id']
+                st['focus_source'] = 'ad'
+            if any(p.get('checkout_prompt') for p in parts):
+                st['checkout_prompt'] = True
+                if not st.get('purchase_event'):
+                    st['purchase_event'] = event_id
+            return dict(light_turn=light_kind, parts=len(parts))
+
+        rec = self.store.apply(scope, f'light-turn:{event_id}', snap['version'], dict(light_turn=light_kind), persist)['result']
+        self.store.enqueue_reply(scope, f'light-reply:{event_id}', rec['state_version'], parts)
+        return dict(action='continue', event_id=event_id, light_turn=light_kind, reply=dict(action='queued', parts=len(parts)))
 
     def finish_turn(self, scope, event_id):
         outcome = self.runtime.turn(scope, event_id)
@@ -483,14 +596,71 @@ class Entrypoint:
             if reply['action']=='missing_fact':
                 return self.handoff_fact(scope,event_id,outcome['state_version'],reply)
             if reply['action'] == 'photo_review':
+                if store_flag_enabled(self.store.db, scope.store, 'sales_image_unresolved_continue', default=True):
+                    return self._continue_after_unresolved_photo(scope, event_id)
                 return self.handoff_service(scope, event_id, 'product_image_unresolved')
             if reply['action'] == 'skipped' and outcome.get('photo_pending'):
                 from .contact import contact_only
                 text = self.store.evidence(scope, event_id)['payload'].get('text', '')
                 if text.strip() and not checkout.is_confirmation(text) and not contact_only(text):
+                    if store_flag_enabled(self.store.db, scope.store, 'sales_image_unresolved_continue', default=True):
+                        return self._continue_after_unresolved_photo(scope, event_id)
                     return self.handoff_service(scope, event_id, 'product_image_unresolved')
             return dict(outcome,reply=reply)
         return outcome
+
+    def _continue_after_unresolved_photo(self, scope, event_id):
+        """Keep text turns alive after an unresolved photo by showing available candidates with prices."""
+        from .. import customer_copy, pricing, product_albums, product_variants
+        catalog = self.load_catalog(scope.store)
+        snap = self.store.snapshot(scope)
+        ev_text = self.store.evidence(scope, event_id)['payload'].get('text', '')
+        age = product_variants.child_age(ev_text)
+        candidates = []
+        if self.responses and age is not None:
+            candidates = self.responses._age_matched_photos(catalog, ev_text, [dict(actor='customer', text=ev_text)], limit=3)
+        if not candidates:
+            for prod in catalog.products.values():
+                if prod.get('status', 'active') != 'active' or product_albums.stock_state(prod) != 'available':
+                    continue
+                if age is not None and prod.get('selection_mode') == 'age':
+                    age_label = f'{int(age) if float(age).is_integer() else age} سنوات'
+                    if product_variants.order_choice_error(prod, 'size', age_label):
+                        continue
+                photos = self.responses.product_photos(prod, [])[:1] if (self.responses and self.responses.product_photos) else []
+                candidates.append((prod, photos[0] if photos else None))
+                if len(candidates) >= 3:
+                    break
+        parts = []
+        bits = []
+        for prod, ph in candidates:
+            if ph and ph.get('url'):
+                parts.append(dict(ph))
+            name = customer_copy.fact(prod.get('product_name') or '') or 'موديل متوفر'
+            try:
+                _, amount, _ = pricing.terms(prod)
+                bits.append(f'{name} بـ {customer_copy.chat_amount(amount)}')
+            except Exception:
+                bits.append(name)
+        summary = '، '.join(bits)
+        if summary:
+            text = f'عيوني هاي الموديلات المتوفرة عدنا حالياً: {summary} 🌷 ياهو يعجبج أكثر؟'
+        else:
+            text = 'عيوني گليلي شنو الموديل أو العمر اللي تدورين عليه حتى أشوفلج المتوفر وسعره 🌷؟'
+        parts.append(dict(type='text', text=text, question_field='product',
+                          offered_match_ids=[p['product_id'] for p, _ in candidates]))
+
+        def persist(st):
+            pending_id, _ = Runtime.pending_photo(st)
+            if pending_id:
+                st['resolved_photo_event'] = max(int(st.get('resolved_photo_event') or 0), pending_id)
+            if candidates and len(candidates) == 1 and not st.get('focus_product_id'):
+                st['focus_product_id'] = candidates[0][0]['product_id']
+            return dict(continued_after_photo=True, candidates=len(candidates))
+
+        rec = self.store.apply(scope, f'photo-text-continue:{event_id}', snap['version'], dict(event_id=event_id), persist)['result']
+        self.store.enqueue_reply(scope, f'photo-text-reply:{event_id}', rec['state_version'], parts[:5])
+        return dict(action='continue', event_id=event_id, reply=dict(action='queued', parts=min(5, len(parts))))
 
     def clarify_image(self, scope, event_id, *, multiple=False, stage='product-detail', unreadable=False, matched_product_ids=None):
         """Keep an unresolved picture out of the checkout tools."""
@@ -508,6 +678,10 @@ class Entrypoint:
         from datetime import datetime
         from zoneinfo import ZoneInfo
         from ..product_questions import question_key
+        from .light_turns import _missing_booking_prompt
+        continue_selling = bool(
+            self.responses and store_flag_enabled(self.store.db, scope.store, 'sales_missing_fact_continue', default=True)
+        )
         def handle(state):
             if self.runtime.orders.allow_write and not self.runtime.orders.allow_write(scope):
                 raise Conflict('turn_superseded')
@@ -525,14 +699,40 @@ class Entrypoint:
                 DO UPDATE SET status='pending',updated_at=excluded.updated_at,review_id=excluded.review_id''',
                 (scope.store,product['product_id'],product.get('product_name',''),missing['field'],question,
                  question_key(question),scope.sender,review,now,now))
-            state['control_mode']='human'
             state['pending_questions'].append(dict(event_id=event_id,review_id=review,**missing))
+            if continue_selling:
+                state['control_mode'] = 'active'
+                return dict(action='continue', review_id=review, missing_fact=True, field=missing['field'], reply='')
+            state['control_mode']='human'
             return dict(action='human',review_id=review,reply='')
-        return self.store.apply(scope,f'handoff:{event_id}',version,dict(missing=missing),handle)['result']
+        res = self.store.apply(scope,f'handoff:{event_id}',version,dict(missing=missing),handle)['result']
+        if continue_selling and res.get('action') == 'continue':
+            catalog = self.load_catalog(scope.store)
+            snap = self.store.snapshot(scope)
+            gender = self.responses._customer_gender(scope, '', []) if self.responses else 'female'
+            male = gender == 'male'
+            honest = 'هاي المعلومة أتأكدلك منها وأرجعلك 🌷' if male else 'هاي المعلومة أتأكدلج منها وأرجعلج 🌷'
+            follow_q, qf = _missing_booking_prompt(snap['data'], catalog, gender=gender)
+            prod_id = missing.get('product_id')
+            prod = catalog.products.get(prod_id) if prod_id and prod_id != '@store' else None
+            if not snap['data'].get('cart') and prod:
+                if prod.get('selection_mode') == 'age' or prod.get('size_system') == 'age':
+                    follow_q, qf = 'وبنفس الوقت گليلي لأي عمر تحتاجينه حتى أتأكدلج من المتوفر؟', 'cart.new.age_months'
+                else:
+                    follow_q, qf = ('شنو القياس واللون اللي ببالك؟' if male else 'شنو القياس واللون اللي ببالج؟'), 'cart.new.size'
+            parts = [dict(type='text', text=f'{honest} {follow_q}', question_field=qf, missing_fact=missing['field'])]
+            self.store.enqueue_reply(scope, f'missing-fact-reply:{event_id}', res['state_version'], parts)
+            res = dict(res, reply=dict(action='queued', parts=1))
+        return res
 
     def handoff_service(self,scope,event_id,kind):
         from datetime import datetime
         from zoneinfo import ZoneInfo
+        reassure_continue = bool(
+            kind in {'order_tracking', 'delivery_deadline'}
+            and self.responses
+            and store_flag_enabled(self.store.db, scope.store, 'sales_service_reassure_continue', default=True)
+        )
         def handle(state):
             if self.runtime.orders.allow_write and not self.runtime.orders.allow_write(scope):
                 raise Conflict('turn_superseded')
@@ -542,9 +742,25 @@ class Entrypoint:
             review=self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
                 VALUES(?,?,?,?,'pending',?)''',(scope.sender,scope.store,self.store.evidence(scope,event_id)['payload'].get('text',''),
                 'خدمة مطلوبة: '+kind,datetime.now(ZoneInfo('Asia/Baghdad')).isoformat())).lastrowid
+            if reassure_continue:
+                state['control_mode'] = 'active'
+                return dict(action='continue', review_id=review, reason=kind, service_reassured=True, reply='')
             state.update(control_mode='human',handoff_reason=kind)
             return dict(action='human',review_id=review,reason=kind,reply='')
-        return self.store.apply(scope,f'service:{event_id}',self.store.snapshot(scope)['version'],dict(kind=kind),handle)['result']
+        res = self.store.apply(scope,f'service:{event_id}',self.store.snapshot(scope)['version'],dict(kind=kind),handle)['result']
+        if reassure_continue and res.get('action') == 'continue':
+            gender = self.responses._customer_gender(scope, '', []) if self.responses else 'female'
+            male = gender == 'male'
+            if kind == 'delivery_deadline':
+                msg = ('حقك علينا، ما نكدر نضمن موعد ساعة محددة، هسه نتابعها ويا شركة التوصيل ونرجعلك 🌷'
+                       if male else 'حقج علينا، ما نكدر نضمن موعد ساعة محددة، هسه نتابعها ويا شركة التوصيل ونرجعلج 🌷')
+            else:
+                msg = ('حقك علينا، هسه نتابع طلبك ويا شركة التوصيل ونرجعلك 🌷'
+                       if male else 'حقج علينا، هسه نتابع طلبج ويا شركة التوصيل ونرجعلج 🌷')
+            parts = [dict(type='text', text=msg, service_reassurance=kind)]
+            self.store.enqueue_reply(scope, f'service-reassure:{event_id}', res['state_version'], parts)
+            res = dict(res, reply=dict(action='queued', parts=1))
+        return res
 
     def prepare_fulfillment(self, scope, task_id):
         """Transfer a committed task to the existing Menger queue using LOCAL SQL.

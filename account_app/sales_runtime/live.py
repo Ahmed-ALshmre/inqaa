@@ -487,8 +487,8 @@ def notify_orders(module, db, scope):
                        ('accepted' if sent else 'unknown', task['id']))
 
 
-def make_entry(module, db, scope, allow_write):
-    model = module.get_ai_model(db, 'main_model', module.MAIN_MODEL)
+def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
+    model = BACKUP_MODEL if use_backup_model else module.get_ai_model(db, 'main_model', module.MAIN_MODEL)
     # Allow 2 fast attempts + automatic multi-model fallback chain on transient 429/502/503 blips.
     post = partial(module.ai_transport.post, max_attempts=2, budget_seconds=55)
     from .. import image_contact
@@ -654,7 +654,7 @@ def make_entry(module, db, scope, allow_write):
         DecisionGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         module.get_order_confirmation_text(db),
         media=media, writer=WriterGateway(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
-        backup=BackupGateway(module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
+        backup=None if use_backup_model else BackupGateway(module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         policy_loader=load_store_policy,
         allow_write=allow_write, on_booking=partial(finish_order, module, db), text_reference=text_reference,
         product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history)
@@ -907,7 +907,7 @@ def _record_ai_disabled_review(module, db, scope, latest, *, global_off):
         return None
 
 
-def process(module, db, row, incoming_id, *, staff_retry=False):
+def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0, use_backup_model=False):
     """Called with the existing per-conversation worker lock held."""
     scope = scope_for(row)
     latest = module.latest_incoming_message(db, scope.sender)
@@ -1107,11 +1107,19 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
             after_id=max(row['first_incoming_id'] - 1, row['handled_id'], staff_reply_id))
         if voice_review:
             meta = voice_review.get('meta') or {}
+            voice_reply = str(voice_review.get('reply') or '').strip()
+            if voice_reply:
+                send_fn, record_fn = delivery_callbacks(module, db, scope, incoming_id, allowed)
+                part = dict(type='text', text=voice_reply)
+                res_send = send_fn(part, f'voice-clarify:{incoming_id}')
+                if res_send.get('accepted'):
+                    with db:
+                        record_fn(part, res_send.get('provider_id'))
             if meta.get('human_review_id'):
                 with db:
                     mark_handled()
             return dict(ok=True, reason=meta.get('reason'), needs_human=bool(meta.get('human_review_id')),
-                        human_review_id=meta.get('human_review_id'))
+                        human_review_id=meta.get('human_review_id'), reply=voice_reply)
         if not allowed(scope):
             return dict(ok=True, reason='conversation_changed')
         event, _ = pending_input(module, db, row, incoming_id, staff_reply_id)
@@ -1129,7 +1137,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
             module.auto_link_ad_from_image(scope.store, ad_info)
         except Exception as exc:
             print(f"[AutoAdLink] skipped for {scope.store}/{ad_info.get('ad_id')}: {exc}", flush=True)
-    entry = make_entry(module, db, scope, allowed)
+    entry = make_entry(module, db, scope, allowed, use_backup_model=use_backup_model)
     try:
         if not prior:
             start_new_purchase(db, scope, incoming_id, event['text'], allowed)
@@ -1138,8 +1146,38 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
         if result['action'] == 'superseded':
             return dict(ok=True, reason='conversation_changed')
         if result['action'] == 'service_failure' and result.get('retryable'):
-            # Transient model/provider outage must NEVER permanently freeze the customer's AI!
-            # Leave customer_ai_enabled=True so the next customer message resumes sales automatically.
+            retry_enabled = module.get_app_setting('sales_service_failure_retry_enabled', '1', db, scope.store) != '0'
+            if retry_enabled and retry_attempt < 1:
+                module.ai_jobs.enqueue(
+                    db, scope.store, scope.sender, JOB_KIND,
+                    {'incoming_id': incoming_id, 'retry_attempt': 1, 'use_backup_model': True},
+                    f'{incoming_id}:retry1',
+                    delay=45,
+                )
+                return dict(ok=True, retry_scheduled=True, retryable=True,
+                            reason='transient_service_failure_retry_scheduled')
+            # Second failure (or retries disabled): send ONE local wait message per incoming_id, then review.
+            wait_sent = False
+            wait_key = f'wait-msg:{incoming_id}'
+            already_waited = db.execute(
+                'SELECT 1 FROM sales_v2_outbox WHERE scope=? AND reply_key=? LIMIT 1',
+                (scope.key, wait_key),
+            ).fetchone()
+            if retry_enabled and not already_waited:
+                wait_part = dict(type='text', text='ثواني حبيبتي وأرجعلج 🌷')
+                send_fn, record_fn = delivery_callbacks(module, db, scope, incoming_id, allowed)
+                send_res = send_fn(wait_part, wait_key)
+                if send_res.get('accepted'):
+                    wait_sent = True
+                    with Store(db).transaction():
+                        snap_w = Store(db).snapshot(scope)
+                        db.execute(
+                            '''INSERT OR IGNORE INTO sales_v2_outbox
+                               (scope,reply_key,part_index,state_version,payload,status,provider_id)
+                               VALUES(?,?,0,?,?,'accepted',?)''',
+                            (scope.key, wait_key, snap_w['version'], encode(wait_part), send_res.get('provider_id')),
+                        )
+                        record_fn(wait_part, send_res.get('provider_id'))
             with Store(db).transaction():
                 if not allowed(scope):
                     return dict(ok=True, reason='conversation_changed')
@@ -1149,7 +1187,8 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
                     notify_telegram=False, commit=False,
                 )
                 mark_handled()
-            response = dict(ok=True, needs_human=True, retryable=True, human_review_id=review_id, reason='transient_service_failure')
+            response = dict(ok=True, needs_human=True, retryable=True, wait_message_sent=wait_sent,
+                            human_review_id=review_id, reason='transient_service_failure')
         elif result['action'] in {'human', 'needs_review', 'service_failure'}:
             response = review('محرك البيع يحتاج مراجعة الموظف', result)
         else:
