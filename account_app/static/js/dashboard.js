@@ -288,7 +288,7 @@ async function loadConversations(showSpinner = true, isLoadMore = false, resetLi
     renderConversations({resetScroll: resetList || queryChanged});
     const selected = allConversations.find(c => c.sender_id === currentSenderId);
     if (selected && currentCustomer) {
-      for (const key of ['pending_reviews_count', 'problem_count', 'human_attention_count', 'human_review_reason', 'problem_reason']) currentCustomer[key] = selected[key];
+      for (const key of ['pending_reviews_count', 'problem_count', 'human_attention_count', 'human_review_reason', 'human_review_priority', 'human_review_priority_rank', 'problem_reason']) currentCustomer[key] = selected[key];
       if (!conversationAIWritePending.has(currentSenderId)) {
         currentCustomer.ai_enabled = selected.ai_enabled;
         currentConversationAIEnabled = selected.ai_enabled !== 0 && selected.ai_enabled !== false;
@@ -330,7 +330,22 @@ async function loadConversations(showSpinner = true, isLoadMore = false, resetLi
   }
 }
 
+function reviewPriorityRank(row) {
+  if (!row) return 0;
+  if (Number(row.human_review_priority_rank || 0) > 0) return Number(row.human_review_priority_rank);
+  const p = String(row.human_review_priority || '').toLowerCase();
+  if (p === 'hot_checkout') return 4;
+  if (p === 'buying_question') return 3;
+  if (p === 'service') return 2;
+  if (String(row.human_review_reason || '').includes('🔥 حجز جاهز')) return 4;
+  return Number(row.pending_reviews_count || 0) > 0 ? 1 : 0;
+}
+
 function compareInboxRows(a, b, sort = 'latest') {
+  if (typeof currentFilter !== 'undefined' && currentFilter === 'problems' && (!sort || sort === 'latest')) {
+    const prio = reviewPriorityRank(b) - reviewPriorityRank(a);
+    if (prio) return prio;
+  }
   const score = sort === 'score' ? Number(b.lead_score || 0) - Number(a.lead_score || 0) : 0;
   if (score) return score;
   const aTime = String(a.last_time || ''), bTime = String(b.last_time || '');
@@ -884,7 +899,7 @@ function cancelReplyToMessage() {
 }
 
 function messageMarkup(m) {
-  renderedMessagesById.set(Number(m.id), m);
+  if (typeof renderedMessagesById !== 'undefined') renderedMessagesById.set(Number(m.id), m);
   const media = Array.isArray(m.media) ? m.media : (messageImageUrl(m) ? [{type:'image',url:messageImageUrl(m)}] : []);
   let content = m.quoted_message ? quoteMarkup(m.quoted_message) : '';
   for (const item of media) {

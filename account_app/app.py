@@ -1324,6 +1324,10 @@ def init_db():
             _add_column_if_missing(table_name, "store_id", "TEXT DEFAULT 'default'")
         except Exception as exc:
             print(f"[DB] Could not add {table_name}.store_id: {exc}", flush=True)
+    try:
+        _add_column_if_missing("human_reviews", "priority", "TEXT DEFAULT 'normal'")
+    except Exception as exc:
+        print(f"[DB] Could not add human_reviews.priority: {exc}", flush=True)
 
     db.execute("CREATE INDEX IF NOT EXISTS idx_messages_stats ON messages(store_id,direction,created_at,sender_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_orders_stats ON orders(store_id,created_at,sender_id)")
@@ -4144,9 +4148,12 @@ def send_telegram_photo(photo_url, caption="", chat_id=None, label="notification
         return False
 
 
-def create_human_review(db, ev, reason, candidates=None, notify_telegram=True, *, commit=True):
+def create_human_review(db, ev, reason, candidates=None, notify_telegram=True, *, commit=True, priority=None):
     now = now_baghdad_iso()
     candidates = candidates or []
+    prio = priority or inbox_queries.classify_review_priority((ev or {}).get("text", ""), reason)
+    if prio == 'hot_checkout' and inbox_queries.HOT_CHECKOUT_REASON not in str(reason or ''):
+        reason = inbox_queries.HOT_CHECKOUT_REASON
     existing = db.execute("SELECT id FROM human_reviews WHERE sender_id=? AND status='pending' AND reason=?",
                           (ev.get('sender_id'), reason)).fetchone()
     if existing:
@@ -4161,20 +4168,38 @@ def create_human_review(db, ev, reason, candidates=None, notify_telegram=True, *
         db.execute('''INSERT INTO ai_service_incidents(store_id,code,updated_at) VALUES(?,?,?)
                       ON CONFLICT(store_id,code) DO UPDATE SET occurrences=occurrences+1,updated_at=excluded.updated_at''',
                    (store, code, time.time()))
-    cursor = db.execute(
-        """INSERT INTO human_reviews
-           (sender_id, message_text, image_url, candidates_json, reason, status, created_at, store_id)
-           VALUES (?,?,?,?,?,'pending',?,?)""",
-        (
-            ev.get("sender_id"),
-            ev.get("text", ""),
-            ev.get("image_url", ""),
-            json.dumps(candidates, ensure_ascii=False),
-            reason,
-            now,
-            ev.get("store_id") or current_store_id(),
-        ),
-    )
+    has_prio = inbox_queries.has_priority_column(db)
+    if has_prio:
+        cursor = db.execute(
+            """INSERT INTO human_reviews
+               (sender_id, message_text, image_url, candidates_json, reason, status, created_at, store_id, priority)
+               VALUES (?,?,?,?,?,'pending',?,?,?)""",
+            (
+                ev.get("sender_id"),
+                ev.get("text", ""),
+                ev.get("image_url", ""),
+                json.dumps(candidates, ensure_ascii=False),
+                reason,
+                now,
+                ev.get("store_id") or current_store_id(),
+                prio,
+            ),
+        )
+    else:
+        cursor = db.execute(
+            """INSERT INTO human_reviews
+               (sender_id, message_text, image_url, candidates_json, reason, status, created_at, store_id)
+               VALUES (?,?,?,?,?,'pending',?,?)""",
+            (
+                ev.get("sender_id"),
+                ev.get("text", ""),
+                ev.get("image_url", ""),
+                json.dumps(candidates, ensure_ascii=False),
+                reason,
+                now,
+                ev.get("store_id") or current_store_id(),
+            ),
+        )
     if commit:
         db.commit()
     review_id = cursor.lastrowid
@@ -13037,23 +13062,21 @@ def process_webhook(db, body, use_debounce: bool = True, send_direct_facebook_im
                     return {'sender_id': ev['sender_id'], 'reply': '', 'send_image': False,
                             'meta': {'catalog_match': True, 'image_pause_recovered': True, 'auto_reply': auto_reply}}
 
-        # صمام أمان: لو لا توجد مراجعة بشرية معلقة، أنشئ واحدة لكي لا تختفي المحادثة عن لوحة التدخل
+        # صمام أمان: حدّث المراجعة المعلقة إن وُجدت أو أنشئ واحدة بالأولوية المناسبة
+        review_id = None
         try:
-            existing_review = has_pending_human_review(db, ev["sender_id"])
+            review_id = inbox_queries.upsert_ai_disabled_review(
+                db,
+                dict(ev, message_type=message_type, store_id=ev.get("store_id") or current_store_id()),
+                global_off=not is_ai_enabled(db),
+                reason_fallback=f"AI متوقف ({reason}); رسالة جديدة من الزبون تحتاج تدخل بشري",
+                now=now_baghdad_iso(),
+                candidates=build_product_vision_candidates(load_active_products(db), limit=10),
+                commit=True,
+            )
+            log(5, "AI DISABLED", f"Upserted human review #{review_id} so the conversation surfaces for human action")
         except Exception as exc:
-            existing_review = None
-            print(f"[AI DISABLED] Could not check pending review: {exc}", flush=True)
-        review_id = existing_review
-        if not existing_review:
-            try:
-                review_id = create_human_review(
-                    db, ev,
-                    f"AI متوقف ({reason}); رسالة جديدة من الزبون تحتاج تدخل بشري",
-                    build_product_vision_candidates(load_active_products(db), limit=10),
-                )
-                log(5, "AI DISABLED", f"Created human review #{review_id} so the conversation surfaces for human action")
-            except Exception as exc:
-                print(f"[AI DISABLED] Could not create fallback review: {exc}", flush=True)
+            print(f"[AI DISABLED] Could not upsert fallback review: {exc}", flush=True)
         pause = db.execute('SELECT reason FROM conversation_pause_state WHERE sender_id=?', (ev['sender_id'],)).fetchone()
         if (is_ai_enabled(db) and pause and pause['reason'] in {'image_unresolved', 'pending_image_review'}):
             policy_result = pending_image_policy_reply(db, ev,
@@ -14861,7 +14884,11 @@ def get_messages(sender_id):
 @require_api_key
 def list_human_reviews():
     db = get_db()
-    rows = db.execute("SELECT * FROM human_reviews ORDER BY id DESC LIMIT 50").fetchall()
+    has_prio = inbox_queries.has_priority_column(db)
+    prio_sql = inbox_queries.review_priority_case_sql('human_reviews', has_col=has_prio)
+    rows = db.execute(
+        f"SELECT * FROM human_reviews ORDER BY {prio_sql} DESC, created_at DESC, id DESC LIMIT 50"
+    ).fetchall()
     return jsonify([dict(r) for r in rows]), 200
 
 
@@ -15928,9 +15955,20 @@ def api_conversations():
         params.extend([cursor_time, cursor_time, cursor_sender])
         offset = 0
     where = " AND ".join(conditions) or "1=1"
-    sort = {"oldest": "last_time ASC, sender_id ASC", "score": "lead_score DESC, last_time DESC, sender_id ASC"}.get(request.args.get("sort"), "last_time DESC, sender_id ASC")
+    sort_arg = request.args.get("sort")
+    if status == "problems" and sort_arg in (None, "", "latest"):
+        sort = "human_review_priority_rank DESC, last_time DESC, sender_id ASC"
+    else:
+        sort = {"oldest": "last_time ASC, sender_id ASC", "score": "lead_score DESC, last_time DESC, sender_id ASC"}.get(sort_arg, "last_time DESC, sender_id ASC")
     db = get_db()
-    base_query = """
+    has_prio_col = inbox_queries.has_priority_column(db)
+    prio_rank_expr = inbox_queries.review_priority_case_sql('hr', has_col=has_prio_col)
+    prio_name_expr = (
+        f"(SELECT COALESCE(NULLIF(hr.priority,''), 'normal') FROM human_reviews hr WHERE hr.sender_id = c.sender_id AND hr.status = 'pending' ORDER BY {prio_rank_expr} DESC, hr.id DESC LIMIT 1)"
+        if has_prio_col else
+        f"(SELECT CASE WHEN COALESCE(hr.reason,'') LIKE '%🔥 حجز جاهز%' THEN 'hot_checkout' ELSE 'normal' END FROM human_reviews hr WHERE hr.sender_id = c.sender_id AND hr.status = 'pending' ORDER BY {prio_rank_expr} DESC, hr.id DESC LIMIT 1)"
+    )
+    base_query = f"""
         SELECT
             c.sender_id,
             c.name,
@@ -15978,9 +16016,12 @@ def api_conversations():
             (SELECT reason FROM problem_reports pr
              WHERE pr.sender_id = c.sender_id AND COALESCE(pr.status, 'open') IN ('open', 'needs_attention')
              ORDER BY id DESC LIMIT 1) AS problem_reason,
-            (SELECT reason FROM human_reviews hr
+            (SELECT hr.reason FROM human_reviews hr
              WHERE hr.sender_id = c.sender_id AND hr.status = 'pending'
-             ORDER BY id DESC LIMIT 1) AS human_review_reason,
+             ORDER BY {prio_rank_expr} DESC, hr.id DESC LIMIT 1) AS human_review_reason,
+            COALESCE({prio_name_expr}, 'normal') AS human_review_priority,
+            COALESCE((SELECT MAX({prio_rank_expr}) FROM human_reviews hr
+             WHERE hr.sender_id = c.sender_id AND hr.status = 'pending'), 0) AS human_review_priority_rank,
             (SELECT COALESCE(MAX(id), 0) FROM messages
              WHERE sender_id = c.sender_id
                AND direction = 'incoming'

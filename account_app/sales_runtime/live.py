@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from urllib.parse import urlsplit
 
-from .. import ad_attribution, checkout, delivery_state, product_albums, sales_playbook, variant_inventory
+from .. import ad_attribution, checkout, delivery_state, inbox_queries, product_albums, sales_playbook, variant_inventory
 from .backup import consultation_markers
 from .contracts import DecisionRejected, DecisionUnavailable
 from .delivery import deliver_confirmation, deliver_replies
@@ -885,14 +885,41 @@ def drain(module, db, entry, scope, incoming_id, enabled):
     return results or ([blocked[0]] if blocked else [])
 
 
+def _record_ai_disabled_review(module, db, scope, latest, *, global_off):
+    if module.get_app_setting('sales_ai_disabled_review_enabled', '1', db, scope.store) == '0':
+        return None
+    try:
+        ev = dict(
+            latest or {},
+            sender_id=scope.sender,
+            store_id=scope.store,
+        )
+        reason_code = 'ai_globally_disabled' if global_off else 'ai_disabled_for_conversation'
+        return inbox_queries.upsert_ai_disabled_review(
+            db,
+            ev,
+            global_off=global_off,
+            reason_fallback=f'AI متوقف ({reason_code}); رسالة جديدة من الزبون تحتاج تدخل بشري',
+            now=module.now_baghdad_iso(),
+            commit=True,
+        )
+    except Exception:
+        return None
+
+
 def process(module, db, row, incoming_id, *, staff_retry=False):
     """Called with the existing per-conversation worker lock held."""
     scope = scope_for(row)
     latest = module.latest_incoming_message(db, scope.sender)
     if latest.get('id') != incoming_id:
         return dict(ok=True, reason='conversation_changed')
-    if not configured(module, scope.store, scope.channel) or not module.is_ai_enabled(db):
+    if not configured(module, scope.store, scope.channel):
         return dict(ok=True, reason='ai_disabled')
+    if not module.is_ai_enabled(db):
+        review_id = None
+        if incoming_id > row['handled_id']:
+            review_id = _record_ai_disabled_review(module, db, scope, latest, global_off=True)
+        return dict(ok=True, reason='ai_disabled', human_review_id=review_id)
     if not module.is_customer_ai_enabled(db, scope.sender):
         snap_data = Store(db).snapshot(scope)['data']
         resume_signal = can_auto_resume(
@@ -900,12 +927,18 @@ def process(module, db, row, incoming_id, *, staff_retry=False):
             latest.get('text') or '', require_pause_row=True,
         )
         if not resume_signal:
-            return dict(ok=True, reason='ai_disabled')
+            review_id = None
+            if incoming_id > row['handled_id']:
+                review_id = _record_ai_disabled_review(module, db, scope, latest, global_off=False)
+            return dict(ok=True, reason='ai_disabled', human_review_id=review_id)
         resumed = module.set_customer_ai_enabled(
             db, scope.sender, True, reason='purchase_signal_resume', commit=True,
         )
         if not resumed or not module.is_customer_ai_enabled(db, scope.sender):
-            return dict(ok=True, reason='ai_disabled')
+            review_id = None
+            if incoming_id > row['handled_id']:
+                review_id = _record_ai_disabled_review(module, db, scope, latest, global_off=False)
+            return dict(ok=True, reason='ai_disabled', human_review_id=review_id)
         row = route(db, scope.sender)
         if not row:
             return dict(ok=True, reason='conversation_changed')
