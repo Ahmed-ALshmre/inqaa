@@ -63,6 +63,17 @@ class TikTokTests(unittest.TestCase):
             customer = m.get_db().execute('SELECT platform,store_id FROM customers WHERE sender_id=?',(sender,)).fetchone()
             self.assertEqual(('tiktok','baraah-kids'), tuple(customer))
 
+    def test_zernio_docs_tiktok_payload_with_inbound_direction_and_omitted_message_platform(self):
+        # Zernio's official TikTok message.received payload uses direction='inbound'
+        # and sets platform='tiktok' on account/conversation without message.platform.
+        self.payload['message']['direction'] = 'inbound'
+        self.payload['message'].pop('platform', None)
+        self.payload['conversation']['platform'] = 'tiktok'
+        with patch.object(m, '_process_manychat_webhook_async') as enqueue:
+            sender = self.receive()
+        event = m.extract_facebook_event(enqueue.call_args.args[0])
+        self.assertEqual(('tiktok', 'baraah-kids', sender), (event['platform'], event['store_id'], event['sender_id']))
+
     def test_real_intake_persists_a_durable_job_without_sending(self):
         sender = self.receive()
         with m.app.app_context():

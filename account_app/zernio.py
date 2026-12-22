@@ -26,6 +26,35 @@ STORE_FLAGS = {'al-fatena': 'ZERNIO_AL_FATENA_ENABLED',
                'baraah-kids': 'ZERNIO_BARAAH_KIDS_ENABLED'}
 API_URL = 'https://zernio.com/api/v1'
 PLATFORMS = ('facebook', 'instagram', 'tiktok')
+INCOMING_DIRECTIONS = ('incoming', 'inbound')
+_RECENT_WEBHOOK_ISSUES = []
+
+
+def _record_webhook_issue(store_key, status_code, reason, data=None):
+    data = data if isinstance(data, dict) else {}
+    acct = data.get('account') if isinstance(data.get('account'), dict) else {}
+    msg = data.get('message') if isinstance(data.get('message'), dict) else {}
+    conv = data.get('conversation') if isinstance(data.get('conversation'), dict) else {}
+    entry = {
+        'at': datetime.now(timezone.utc).isoformat(),
+        'store_key': str(store_key or ''),
+        'status': int(status_code),
+        'reason': str(reason or '')[:160],
+        'event': str(data.get('event') or '')[:80],
+        'account_id': str(acct.get('accountId') or acct.get('id') or '')[:64],
+        'account_platform': str(acct.get('platform') or '')[:32],
+        'conversation_platform': str(conv.get('platform') or '')[:32],
+        'message_platform': str(msg.get('platform') or '')[:32],
+        'direction': str(msg.get('direction') or '')[:32],
+    }
+    _RECENT_WEBHOOK_ISSUES.append(entry)
+    del _RECENT_WEBHOOK_ISSUES[:-15]
+    print(
+        f"[ZernioWebhookIssue] store={entry['store_key']} status={entry['status']} "
+        f"reason={entry['reason']} event={entry['event']} acct={entry['account_id']} "
+        f"ap={entry['account_platform']} mp={entry['message_platform']} dir={entry['direction']}",
+        flush=True,
+    )
 # Zernio officially supports send-side `replyTo` on Facebook Messenger and WhatsApp.
 # Instagram ignores `replyTo` on send (returns warning ignored_field).
 REPLY_TO_PLATFORMS = ('facebook', 'whatsapp')
@@ -531,7 +560,12 @@ def _binding(module, data, store_key='', *, create_customer=True):
         raise ValueError('Account does not belong to webhook store')
     if account.get('platform') != config['platform']:
         raise ValueError('Unexpected account platform')
-    conv_id = str(conversation.get('id') or '').strip()
+    conv_id = str(
+        conversation.get('id')
+        or (data.get('message') or {}).get('conversationId')
+        or conversation.get('platformConversationId')
+        or ''
+    ).strip()
     message_conversation = (data.get('message') or {}).get('conversationId')
     if message_conversation and message_conversation != conv_id:
         raise ValueError('Conflicting conversation identifiers')
@@ -971,11 +1005,15 @@ def install(module):
                 or message.get('direction') in ('outgoing', 'outbound')
             )
             if data['event'] in ('message.received', 'message.sent', 'message.echo'):
-                if not is_outgoing_echo and message.get('direction') != 'incoming':
+                direction = str(message.get('direction') or '').strip().lower()
+                if not is_outgoing_echo and direction not in INCOMING_DIRECTIONS:
+                    _record_webhook_issue(store_key, 200, f'ignored_direction:{direction}', data)
                     return jsonify(ok=True, ignored=True)
-                if message.get('platform') not in PLATFORMS:
+                acct_platform = (data.get('account') or {}).get('platform')
+                msg_platform = message.get('platform') or acct_platform or (data.get('conversation') or {}).get('platform')
+                if msg_platform not in PLATFORMS:
                     raise ValueError('Unsupported message platform')
-                if message.get('platform') != (data.get('account') or {}).get('platform'):
+                if msg_platform != acct_platform:
                     raise ValueError('Message platform does not match account')
                 if not (message.get('platformMessageId') or message.get('id')):
                     raise ValueError('Missing message identifier')
@@ -983,7 +1021,8 @@ def install(module):
                     raise ValueError('Invalid message content')
                 event_time(message.get('sentAt') or data['timestamp'])
             sender_id, account_id, platform = _binding(module, data, store_key, create_customer=not is_outgoing_echo)
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            _record_webhook_issue(store_key, 422, str(exc), data)
             return jsonify(error='Invalid or unmapped Zernio event'), 422
         if is_outgoing_echo:
             saved = (
@@ -1078,8 +1117,49 @@ def install(module):
         activity = module.get_db().execute('''SELECT COUNT(*) received_messages,MAX(i.sent_at) last_incoming_at
             FROM zernio_tiktok_inbound i JOIN zernio_conversations c ON c.sender_id=i.sender_id
             WHERE c.platform='tiktok' AND c.store_id='baraah-kids' ''').fetchone()
-        return jsonify(dict(configuration(), stores={store: configuration(store) for store in STORE_FLAGS},
-                            tiktok_activity=dict(activity)))
+        payload = dict(
+            configuration(),
+            stores={store: configuration(store) for store in STORE_FLAGS},
+            tiktok_activity=dict(activity),
+            recent_webhook_issues=list(_RECENT_WEBHOOK_ISSUES[-10:]),
+        )
+        if request.args.get('probe_tiktok') in ('1', 'true', 'yes'):
+            token = os.environ.get('ZERNIO_API_KEY', '').strip()
+            tt_id = next(
+                (aid for aid, cfg in account_bindings().items()
+                 if cfg.get('store_id') == 'baraah-kids' and cfg.get('platform') == 'tiktok'),
+                '',
+            )
+            if token and tt_id:
+                try:
+                    resp = requests.get(
+                        API_URL + '/inbox/conversations',
+                        params={'accountId': tt_id, 'limit': 5},
+                        headers={'Authorization': 'Bearer ' + token},
+                        timeout=(4, 8),
+                        allow_redirects=False,
+                    )
+                    probe = {'status_code': resp.status_code, 'account_id': tt_id}
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = None
+                    if isinstance(body, dict):
+                        items = body.get('conversations') or body.get('data')
+                        if isinstance(items, list):
+                            probe['conversations_count'] = len(items)
+                        if body.get('error'):
+                            probe['error'] = str(body.get('error'))[:200]
+                        if body.get('code'):
+                            probe['code'] = str(body.get('code'))[:80]
+                        if body.get('message') and not probe.get('error'):
+                            probe['message'] = str(body.get('message'))[:200]
+                    payload['tiktok_inbox_probe'] = probe
+                except requests.RequestException as exc:
+                    payload['tiktok_inbox_probe'] = {'status_code': 0, 'error': type(exc).__name__}
+            else:
+                payload['tiktok_inbox_probe'] = {'status_code': 0, 'error': 'missing_key_or_tiktok_account'}
+        return jsonify(payload)
 
     @module.app.post('/api/zernio/kids-bindings')
     @module._dash_require
