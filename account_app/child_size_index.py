@@ -5,8 +5,12 @@ import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import catalog_profile, checkout, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
-from .sales_runtime.settings import get_store_json
+try:
+    from . import catalog_profile, checkout, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
+    from .sales_runtime.settings import get_store_json
+except ImportError:
+    import catalog_profile, checkout, customer_copy, pricing, product_albums, product_links, product_variants, variant_inventory
+    from account_app.sales_runtime.settings import get_store_json
 
 # Owner should review/override per-store via app_settings key `child_cm_age_map` (JSON).
 DEFAULT_CHILD_CM_AGE_MAP = {

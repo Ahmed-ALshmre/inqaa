@@ -173,6 +173,13 @@ def legacy_context(module, db, store_id, sender_id, incoming_id):
             for row in reversed(rows) if row['text']]
 
 
+def _platform_ai_enabled(module, db, store_id, sender_id):
+    checker = getattr(module, 'is_platform_ai_enabled', None)
+    if callable(checker):
+        return bool(checker(db, store_id, sender_id=sender_id))
+    return bool(module.is_ai_enabled(db))
+
+
 def enroll(module, db, store_id, sender_id, channel, account_id, incoming_id):
     """Pin a trusted provider and adopt settled threads on their next real message."""
     if not sender_id.startswith(f'{store_id}::'):
@@ -189,7 +196,7 @@ def enroll(module, db, store_id, sender_id, channel, account_id, incoming_id):
         db.execute('UPDATE sales_v2_scopes SET version=version+1 WHERE scope=?', (scope_for(existing).key,))
         return True
     bucket = int(hashlib.sha256(sender_id.encode()).hexdigest()[:8], 16) % 100
-    if not configured(module, store_id, channel) or bucket >= percent(store_id) or not module.is_ai_enabled(db):
+    if not configured(module, store_id, channel) or bucket >= percent(store_id) or not _platform_ai_enabled(module, db, store_id, sender_id):
         return False
     if not module.is_customer_ai_enabled(db, sender_id):
         return False
@@ -247,6 +254,37 @@ def pause_store(db, store_id):
     db.execute('UPDATE sales_v2_live_routes SET control_revision=control_revision+1 WHERE store_id=?', (store_id,))
     db.execute('''UPDATE sales_v2_scopes SET version=version+1 WHERE store=? AND sender IN
                   (SELECT sender_id FROM sales_v2_live_routes WHERE store_id=?)''', (store_id, store_id))
+
+
+def pause_store_platform(db, store_id, platform):
+    plat = str(platform or '').strip().lower()
+    if not plat:
+        return pause_store(db, store_id)
+    try:
+        has_zernio = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='zernio_conversations'"
+        ).fetchone() is not None
+    except Exception:
+        has_zernio = False
+    if has_zernio:
+        subq = '''SELECT sender_id FROM customers
+                  WHERE COALESCE(NULLIF(store_id,''),'default')=? AND LOWER(COALESCE(platform,''))=?
+                  UNION
+                  SELECT sender_id FROM zernio_conversations
+                  WHERE store_id=? AND LOWER(COALESCE(platform,''))=?'''
+        params = (store_id, plat, store_id, plat)
+    else:
+        subq = '''SELECT sender_id FROM customers
+                  WHERE COALESCE(NULLIF(store_id,''),'default')=? AND LOWER(COALESCE(platform,''))=?'''
+        params = (store_id, plat)
+    db.execute(
+        f'UPDATE sales_v2_live_routes SET control_revision=control_revision+1 WHERE store_id=? AND sender_id IN ({subq})',
+        (store_id, *params),
+    )
+    db.execute(
+        f'UPDATE sales_v2_scopes SET version=version+1 WHERE store=? AND sender IN ({subq})',
+        (store_id, *params),
+    )
 
 
 def staff_product(db, sender_id, product_id, resolved_urls=()):
@@ -949,7 +987,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         return dict(ok=True, reason='conversation_changed')
     if not configured(module, scope.store, scope.channel):
         return dict(ok=True, reason='ai_disabled')
-    if not module.is_ai_enabled(db):
+    if not _platform_ai_enabled(module, db, scope.store, scope.sender):
         review_id = None
         if incoming_id > row['handled_id']:
             review_id = _record_ai_disabled_review(module, db, scope, latest, global_off=True)
@@ -1003,7 +1041,8 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         latest_id = db.execute("SELECT MAX(id) FROM messages WHERE sender_id=? AND direction='incoming'",
                                (scope.sender,)).fetchone()[0]
         return (current and current['control_revision'] == row['control_revision'] and latest_id == incoming_id
-                and module.is_ai_enabled(db) and module.is_customer_ai_enabled(db, scope.sender))
+                and _platform_ai_enabled(module, db, scope.store, scope.sender)
+                and module.is_customer_ai_enabled(db, scope.sender))
 
     def mark_handled():
         db.execute('UPDATE sales_v2_live_routes SET handled_id=MAX(handled_id,?) WHERE sender_id=?',

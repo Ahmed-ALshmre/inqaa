@@ -9,6 +9,18 @@
 .store-ai-description{margin:10px 0 14px;color:var(--text-muted);font-size:11px;line-height:1.8}
 .store-ai-list{display:grid;gap:8px}
 .store-ai-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 10px;border:1px solid var(--border);border-radius:13px;background:var(--sidebar-bg)}
+.store-ai-row.has-platforms{flex-direction:column;align-items:stretch;gap:10px}
+.store-ai-row-head{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%}
+.store-ai-platforms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding-top:8px;border-top:1px dashed var(--border)}
+.store-ai-platform-btn{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:var(--card-bg,var(--sidebar-bg));color:var(--text-main,var(--text-color));font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.store-ai-platform-btn[aria-pressed=true]{background:rgba(22,129,105,.12);border-color:#168169;color:#168169}
+.store-ai-platform-btn[aria-pressed=false]{background:transparent;border-color:var(--border);color:var(--text-muted)}
+.store-ai-platform-btn:hover:not(:disabled){border-color:#168169}
+.store-ai-platform-btn:disabled{opacity:.6;cursor:wait}
+.store-ai-platform-btn:focus-visible{outline:3px solid #7ec1a9;outline-offset:2px}
+.store-ai-platform-label{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.store-ai-platform-pill{font-size:9px;font-weight:700;padding:2px 6px;border-radius:999px;background:rgba(141,147,161,.18);color:var(--text-muted);flex:none}
+.store-ai-platform-btn[aria-pressed=true] .store-ai-platform-pill{background:#168169;color:#fff}
 .store-ai-info{display:grid;gap:4px;min-width:0}
 .store-ai-name{font-size:12px;overflow-wrap:anywhere;color:var(--text-main,var(--text-color))}
 .store-ai-state{font-size:10px;line-height:1.6;color:var(--text-muted)}

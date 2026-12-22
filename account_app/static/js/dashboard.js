@@ -47,10 +47,19 @@ let allProducts       = [];
 let productRequestVersion = 0;
 let globalAIEnabled   = true;
 const storeAIStates = new Map();
+const storePlatformAIStates = new Map();
 let storeAICatalog = [];
 let storeAIRevision = 0;
 const storeAIWriteVersions = new Map();
 const storeAIPending = new Set();
+const storePlatformAIPending = new Set();
+const BARAAH_STORE_ID = 'baraah-kids';
+const BARAAH_PLATFORM_CONTROLS = [
+  { key: 'all', label: 'كل الحسابات', icon: 'bi-layers' },
+  { key: 'facebook', label: 'فيسبوك', icon: 'bi-facebook' },
+  { key: 'instagram', label: 'إنستغرام', icon: 'bi-instagram' },
+  { key: 'tiktok', label: 'تيك توك', icon: 'bi-tiktok' },
+];
 let currentConversationAIEnabled = true;
 const conversationAIWritePending = new Set();
 const conversationAIWriteVersions = new Map();
@@ -1980,7 +1989,15 @@ function renderAIToggle() {
 
 function syncActiveStoreAI() {
   const storeId = currentCustomer?.store_id;
-  globalAIEnabled = Boolean(storeId && storeAIStates.get(storeId) !== false);
+  let enabled = Boolean(storeId && storeAIStates.get(storeId) !== false);
+  if (enabled && storeId === BARAAH_STORE_ID) {
+    const platStates = storePlatformAIStates.get(BARAAH_STORE_ID);
+    const plat = String(currentCustomer?.platform || '').trim().toLowerCase();
+    if (platStates && Object.prototype.hasOwnProperty.call(platStates, plat)) {
+      enabled = Boolean(platStates[plat]);
+    }
+  }
+  globalAIEnabled = enabled;
   renderAIToggle();
   renderConversationAIToggle();
 }
@@ -2002,8 +2019,17 @@ function setStoreAIStatus(message) {
 function applyStoreAIStates(stores, revision) {
   storeAICatalog = stores.filter(store => store.active !== false && store.active !== 0);
   for (const store of storeAICatalog) {
-    if (!storeAIPending.has(store.store_id) && (storeAIWriteVersions.get(store.store_id) || 0) <= revision)
+    if (!storeAIPending.has(store.store_id) && (storeAIWriteVersions.get(store.store_id) || 0) <= revision) {
       storeAIStates.set(store.store_id, store.ai_enabled !== false && store.ai_enabled !== 0);
+      if (store.store_id === BARAAH_STORE_ID && store.platform_ai && typeof store.platform_ai === 'object') {
+        storePlatformAIStates.set(BARAAH_STORE_ID, {
+          all: Boolean(store.platform_ai.all),
+          facebook: Boolean(store.platform_ai.facebook),
+          instagram: Boolean(store.platform_ai.instagram),
+          tiktok: Boolean(store.platform_ai.tiktok),
+        });
+      }
+    }
   }
   renderStoreAIControls();
   setStoreAIStatus(storeAICatalog.length ? (canControlStoreAI() ? 'كل مفتاح يتحكم بمتجره فقط.' : 'عرض الحالات فقط؛ التحكم غير متاح لحسابك.') : 'لا توجد متاجر فعّالة.');
@@ -2015,9 +2041,12 @@ function renderStoreAIControls() {
   const ids = new Set(storeAICatalog.map(store => store.store_id));
   for (const row of [...list.children]) if (!ids.has(row.dataset.storeId)) row.remove();
   for (const store of storeAICatalog) {
+    const isBaraah = store.store_id === BARAAH_STORE_ID;
     let row = [...list.children].find(node => node.dataset.storeId === store.store_id);
     if (!row) {
-      row = document.createElement('div'); row.className = 'store-ai-row'; row.dataset.storeId = store.store_id;
+      row = document.createElement('div'); row.className = 'store-ai-row' + (isBaraah ? ' has-platforms' : ''); row.dataset.storeId = store.store_id;
+      const head = isBaraah ? document.createElement('div') : row;
+      if (isBaraah) head.className = 'store-ai-row-head';
       const info = document.createElement('div'); info.className = 'store-ai-info';
       const name = document.createElement('strong'); name.className = 'store-ai-name';
       const status = document.createElement('span'); status.className = 'store-ai-state';
@@ -2025,18 +2054,77 @@ function renderStoreAIControls() {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'store-ai-switch'; button.setAttribute('role', 'switch');
       button.addEventListener('click', () => toggleStoreAI(store.store_id));
       const thumb = document.createElement('span'); thumb.setAttribute('aria-hidden', 'true'); button.append(thumb);
-      row.append(info, button); list.append(row);
+      head.append(info, button);
+      if (isBaraah) {
+        row.append(head);
+        const grid = document.createElement('div');
+        grid.className = 'store-ai-platforms';
+        grid.setAttribute('role', 'group');
+        grid.setAttribute('aria-label', 'منصات عالم البراءة');
+        for (const item of BARAAH_PLATFORM_CONTROLS) {
+          const pBtn = document.createElement('button');
+          pBtn.type = 'button';
+          pBtn.className = 'store-ai-platform-btn';
+          pBtn.dataset.platform = item.key;
+          pBtn.addEventListener('click', () => toggleStorePlatformAI(store.store_id, item.key));
+          const lbl = document.createElement('span');
+          lbl.className = 'store-ai-platform-label';
+          const ico = document.createElement('i');
+          ico.className = `bi ${item.icon}`;
+          ico.setAttribute('aria-hidden', 'true');
+          const txt = document.createElement('span');
+          txt.textContent = item.label;
+          lbl.append(ico, txt);
+          const pill = document.createElement('span');
+          pill.className = 'store-ai-platform-pill';
+          pBtn.append(lbl, pill);
+          grid.append(pBtn);
+        }
+        row.append(grid);
+      }
+      list.append(row);
     }
     const enabled = storeAIStates.get(store.store_id) === true;
     const busy = storeAIPending.has(store.store_id);
     row.dataset.state = enabled ? 'on' : 'off';
     row.querySelector('.store-ai-name').textContent = store.name;
-    row.querySelector('.store-ai-state').textContent = busy ? 'جارٍ الحفظ…' : enabled ? 'يعمل · الرد التلقائي مفعّل' : 'متوقف · الردود الآلية متوقفة';
-    const button = row.querySelector('button');
+    let stateLabel = busy ? 'جارٍ الحفظ…' : enabled ? 'يعمل · الرد التلقائي مفعّل' : 'متوقف · الردود الآلية متوقفة';
+    if (isBaraah && !busy) {
+      const pStates = storePlatformAIStates.get(BARAAH_STORE_ID);
+      if (pStates) {
+        const activeNames = BARAAH_PLATFORM_CONTROLS
+          .filter(c => c.key !== 'all' && pStates[c.key])
+          .map(c => c.label);
+        if (activeNames.length === 3) stateLabel = 'يعمل · كل الحسابات مفعّلة (3/3)';
+        else if (activeNames.length === 0) stateLabel = 'متوقف · كل الحسابات متوقفة';
+        else stateLabel = `يعمل جزئياً · ${activeNames.join('، ')}`;
+      }
+    }
+    row.querySelector('.store-ai-state').textContent = stateLabel;
+    const button = row.querySelector('.store-ai-switch');
     button.disabled = busy || !canControlStoreAI() || !storeAIStates.has(store.store_id);
     button.setAttribute('aria-checked', String(enabled)); button.setAttribute('aria-busy', String(busy));
     button.setAttribute('aria-label', 'الذكاء الاصطناعي لمتجر ' + store.name);
     button.title = canControlStoreAI() ? (enabled ? 'إيقاف' : 'تشغيل') + ' الذكاء الاصطناعي في ' + store.name : 'التحكم غير متاح لحسابك';
+    if (isBaraah) {
+      const pStates = storePlatformAIStates.get(BARAAH_STORE_ID) || {
+        all: enabled, facebook: enabled, instagram: enabled, tiktok: enabled,
+      };
+      for (const item of BARAAH_PLATFORM_CONTROLS) {
+        const pBtn = row.querySelector(`.store-ai-platform-btn[data-platform="${item.key}"]`);
+        if (!pBtn) continue;
+        const pOn = Boolean(pStates[item.key]);
+        const pBusy = busy || storePlatformAIPending.has(`${store.store_id}:${item.key}`);
+        pBtn.disabled = pBusy || !canControlStoreAI() || !storeAIStates.has(store.store_id);
+        pBtn.setAttribute('aria-pressed', String(pOn));
+        pBtn.setAttribute('aria-busy', String(pBusy));
+        pBtn.title = canControlStoreAI()
+          ? (pOn ? 'إيقاف البوت في ' : 'تشغيل البوت في ') + item.label
+          : 'التحكم غير متاح لحسابك';
+        const pill = pBtn.querySelector('.store-ai-platform-pill');
+        if (pill) pill.textContent = pBusy ? '…' : pOn ? 'يعمل' : 'متوقف';
+      }
+    }
   }
   list.setAttribute('aria-busy', 'false');
   const count = document.getElementById('storeAIQuickCount');
@@ -2077,12 +2165,66 @@ async function toggleStoreAI(storeId) {
     const data = await response.json();
     if (!response.ok || !data.ok || typeof data.ai_enabled !== 'boolean') throw new Error(data.error || 'تعذّر حفظ الحالة');
     storeAIStates.set(storeId, data.ai_enabled);
+    if (storeId === BARAAH_STORE_ID && data.platform_ai && typeof data.platform_ai === 'object') {
+      storePlatformAIStates.set(BARAAH_STORE_ID, {
+        all: Boolean(data.platform_ai.all),
+        facebook: Boolean(data.platform_ai.facebook),
+        instagram: Boolean(data.platform_ai.instagram),
+        tiktok: Boolean(data.platform_ai.tiktok),
+      });
+    }
     const name = storeAICatalog.find(store => store.store_id === storeId)?.name || 'المتجر';
     showToast((data.ai_enabled ? 'تم تشغيل الذكاء الاصطناعي في ' : 'تم إيقاف الذكاء الاصطناعي في ') + name, data.ai_enabled ? 'success' : 'warning');
   } catch (error) {
     showToast(error.message || 'تعذّر حفظ الحالة، أعد المحاولة', 'danger');
   } finally {
     storeAIPending.delete(storeId); storeAIWriteVersions.set(storeId, ++storeAIRevision);
+    syncActiveStoreAI();
+    refreshStoreAIStates(false);
+  }
+}
+
+async function toggleStorePlatformAI(storeId, platformKey) {
+  if (storeId !== BARAAH_STORE_ID) return;
+  const pendingKey = `${storeId}:${platformKey}`;
+  if (!canControlStoreAI() || storeAIPending.has(storeId) || storePlatformAIPending.has(pendingKey)) return;
+  const currentStates = storePlatformAIStates.get(BARAAH_STORE_ID) || {
+    all: storeAIStates.get(BARAAH_STORE_ID) !== false,
+    facebook: storeAIStates.get(BARAAH_STORE_ID) !== false,
+    instagram: storeAIStates.get(BARAAH_STORE_ID) !== false,
+    tiktok: storeAIStates.get(BARAAH_STORE_ID) !== false,
+  };
+  const next = !Boolean(currentStates[platformKey]);
+  storeAIPending.add(storeId);
+  storePlatformAIPending.add(pendingKey);
+  storeAIWriteVersions.set(storeId, ++storeAIRevision);
+  renderStoreAIControls();
+  try {
+    const response = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}/ai`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({platform: platformKey, enabled: next}),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok || !data.platform_ai) throw new Error(data.error || 'تعذّر حفظ الحالة');
+    storeAIStates.set(storeId, Boolean(data.ai_enabled));
+    storePlatformAIStates.set(BARAAH_STORE_ID, {
+      all: Boolean(data.platform_ai.all),
+      facebook: Boolean(data.platform_ai.facebook),
+      instagram: Boolean(data.platform_ai.instagram),
+      tiktok: Boolean(data.platform_ai.tiktok),
+    });
+    const label = BARAAH_PLATFORM_CONTROLS.find(c => c.key === platformKey)?.label || platformKey;
+    showToast(
+      (next ? 'تم تشغيل البوت في ' : 'تم إيقاف البوت في ') + `${label} (عالم البراءة)`,
+      next ? 'success' : 'warning',
+    );
+  } catch (error) {
+    showToast(error.message || 'تعذّر حفظ الحالة، أعد المحاولة', 'danger');
+  } finally {
+    storeAIPending.delete(storeId);
+    storePlatformAIPending.delete(pendingKey);
+    storeAIWriteVersions.set(storeId, ++storeAIRevision);
     syncActiveStoreAI();
     refreshStoreAIStates(false);
   }

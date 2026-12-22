@@ -67,7 +67,10 @@ def review_priority_case_sql(alias='hr', *, has_col=True):
 
 
 def classify_review_priority(text='', reason=''):
-    from .sales_runtime.purchase_signal import purchase_signal
+    try:
+        from .sales_runtime.purchase_signal import purchase_signal
+    except ImportError:
+        from account_app.sales_runtime.purchase_signal import purchase_signal
     raw_reason = str(reason or '')
     if HOT_CHECKOUT_REASON in raw_reason or '🔥 حجز جاهز' in raw_reason:
         return 'hot_checkout'

@@ -2410,7 +2410,7 @@ def send_due_followups(db=None, limit=25):
                 ).fetchone()
                 if not reason and last_out_row and int(latest['id'] or 0) > int(last_out_row[0] or 0):
                     reason = 'unanswered_customer_question'
-            if not reason and not is_ai_enabled(db):
+            if not reason and not is_platform_ai_enabled(db, current_store_id(), sender_id=sender_id):
                 if staff_backup_minutes(db, current_store_id()) <= 0:
                     reason = 'ai_globally_disabled'
                 else:
@@ -2507,7 +2507,7 @@ def send_due_followups(db=None, limit=25):
                 db.commit()
                 # A store or follow-up toggle may be paused after generation but before delivery.
                 followup_still_on = get_followup_settings(db)['enabled']
-                ai_allowed_now = is_ai_enabled(db) or staff_backup_minutes(db, current_store_id()) > 0
+                ai_allowed_now = is_platform_ai_enabled(db, current_store_id(), sender_id=sender_id) or staff_backup_minutes(db, current_store_id()) > 0
                 if not followup_still_on or not ai_allowed_now or not is_customer_ai_enabled(db, sender_id):
                     cancel_reason = 'followup_disabled' if not followup_still_on else 'ai_disabled_before_send'
                     db.execute("UPDATE followups SET status='cancelled',meta_json=? WHERE id=?",
@@ -2547,6 +2547,48 @@ def send_due_followups(db=None, limit=25):
 
 _staff_backup_sender = ContextVar("_staff_backup_sender", default=None)
 
+BARAAH_AI_PLATFORMS = ("facebook", "instagram", "tiktok")
+
+
+def _normalize_ai_platform(platform):
+    raw = str(platform or "").strip().lower()
+    if raw in {"facebook", "fb", "messenger", "page"}:
+        return "facebook"
+    if raw in {"instagram", "ig", "insta"}:
+        return "instagram"
+    if raw in {"tiktok", "tt"}:
+        return "tiktok"
+    return raw
+
+
+def _resolve_sender_platform(db, sender_id, fallback=None):
+    norm_fb = _normalize_ai_platform(fallback)
+    if norm_fb in BARAAH_AI_PLATFORMS:
+        return norm_fb
+    if not sender_id or db is None:
+        return norm_fb
+    try:
+        zrow = db.execute(
+            "SELECT platform FROM zernio_conversations WHERE sender_id=? LIMIT 1",
+            (sender_id,),
+        ).fetchone()
+        if zrow and zrow["platform"]:
+            zp = _normalize_ai_platform(zrow["platform"])
+            if zp in BARAAH_AI_PLATFORMS:
+                return zp
+    except sqlite3.Error:
+        pass
+    try:
+        crow = db.execute(
+            "SELECT platform FROM customers WHERE sender_id=? LIMIT 1",
+            (sender_id,),
+        ).fetchone()
+        if crow and crow["platform"]:
+            return _normalize_ai_platform(crow["platform"])
+    except sqlite3.Error:
+        pass
+    return norm_fb
+
 
 def is_ai_enabled(db, store_id=None):
     active_backup = _staff_backup_sender.get()
@@ -2555,6 +2597,41 @@ def is_ai_enabled(db, store_id=None):
         if active_backup[0] == sid:
             return True
     return get_app_setting("ai_enabled", "1", db, store_id) != "0"
+
+
+def is_platform_ai_enabled(db, store_id=None, *, platform=None, sender_id=None):
+    """Per-platform AI check: applies facebook/instagram/tiktok switches ONLY on baraah-kids."""
+    sid = _safe_store_id(store_id or current_store_id())
+    active_backup = _staff_backup_sender.get()
+    if active_backup is not None and active_backup[0] == sid:
+        if not sender_id or active_backup[1] == sender_id:
+            return True
+    if not is_ai_enabled(db, sid):
+        return False
+    if sid != baraah.STORE_ID:
+        return True
+    plat = _resolve_sender_platform(db, sender_id, fallback=platform)
+    if plat in BARAAH_AI_PLATFORMS:
+        return get_app_setting(f"ai_enabled_{plat}", "1", db, sid) != "0"
+    return True
+
+
+def get_store_platform_ai_states(db, store_id):
+    """Return per-platform AI states ONLY for baraah-kids; None for all other stores."""
+    sid = _safe_store_id(store_id)
+    if sid != baraah.STORE_ID:
+        return None
+    master_on = get_app_setting("ai_enabled", "1", db, sid) != "0"
+    states = {
+        plat: bool(master_on and get_app_setting(f"ai_enabled_{plat}", "1", db, sid) != "0")
+        for plat in BARAAH_AI_PLATFORMS
+    }
+    return {
+        "all": all(states.values()),
+        "facebook": states["facebook"],
+        "instagram": states["instagram"],
+        "tiktok": states["tiktok"],
+    }
 
 
 def staff_backup_minutes(db, store_id=None):
@@ -2569,6 +2646,9 @@ def set_store_ai_enabled(db, store_id, enabled):
     """Pause one store's automatic replies and discard its queued followups unless staff backup is active."""
     sid = _safe_store_id(store_id)
     set_store_setting(db, "ai_enabled", "1" if enabled else "0", sid, commit=False)
+    if sid == baraah.STORE_ID:
+        for plat in BARAAH_AI_PLATFORMS:
+            set_store_setting(db, f"ai_enabled_{plat}", "1" if enabled else "0", sid, commit=False)
     cancelled = 0
     if not enabled:
         if staff_backup_minutes(db, sid) <= 0:
@@ -2577,6 +2657,58 @@ def set_store_ai_enabled(db, store_id, enabled):
                   (SELECT sender_id FROM customers WHERE COALESCE(NULLIF(store_id,''),'default')=?)""",
                 (sid,)).rowcount
         sales_runtime_live.pause_store(db, sid)
+    db.commit()
+    return cancelled
+
+
+def set_store_platform_ai_enabled(db, store_id, platform, enabled):
+    """Enable/disable AI for a single platform (facebook/instagram/tiktok) or all accounts on baraah-kids ONLY."""
+    sid = _safe_store_id(store_id)
+    plat = str(platform or "all").strip().lower()
+    if plat == "all":
+        return set_store_ai_enabled(db, sid, enabled)
+    if sid != baraah.STORE_ID:
+        raise ValueError("أزرار المنصات متاحة لمتجر عالم البراءة فقط")
+    plat = _normalize_ai_platform(plat)
+    if plat not in BARAAH_AI_PLATFORMS:
+        raise ValueError("منصة غير مدعومة")
+    master_was_on = get_app_setting("ai_enabled", "1", db, sid) != "0"
+    if enabled and not master_was_on:
+        # Preserve the other platforms as OFF when re-enabling only one platform after a full store pause.
+        for other in BARAAH_AI_PLATFORMS:
+            if other != plat:
+                set_store_setting(db, f"ai_enabled_{other}", "0", sid, commit=False)
+    set_store_setting(db, f"ai_enabled_{plat}", "1" if enabled else "0", sid, commit=False)
+    any_on = any(get_app_setting(f"ai_enabled_{p}", "1", db, sid) != "0" for p in BARAAH_AI_PLATFORMS)
+    set_store_setting(db, "ai_enabled", "1" if any_on else "0", sid, commit=False)
+    cancelled = 0
+    if not enabled:
+        if staff_backup_minutes(db, sid) <= 0:
+            try:
+                has_z = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='zernio_conversations'"
+                ).fetchone() is not None
+            except sqlite3.Error:
+                has_z = False
+            if has_z:
+                cancelled = db.execute(
+                    """UPDATE followups SET status='cancelled'
+                       WHERE status='pending' AND sender_id IN (
+                           SELECT sender_id FROM customers WHERE COALESCE(NULLIF(store_id,''),'default')=? AND LOWER(COALESCE(platform,''))=?
+                           UNION
+                           SELECT sender_id FROM zernio_conversations WHERE store_id=? AND LOWER(COALESCE(platform,''))=?
+                       )""",
+                    (sid, plat, sid, plat),
+                ).rowcount
+            else:
+                cancelled = db.execute(
+                    """UPDATE followups SET status='cancelled'
+                       WHERE status='pending' AND sender_id IN (
+                           SELECT sender_id FROM customers WHERE COALESCE(NULLIF(store_id,''),'default')=? AND LOWER(COALESCE(platform,''))=?
+                       )""",
+                    (sid, plat),
+                ).rowcount
+        sales_runtime_live.pause_store_platform(db, sid, plat)
     db.commit()
     return cancelled
 
@@ -4643,7 +4775,7 @@ def attach_product_image_payload(final, product, reply, image_urls=None):
 
 
 def send_product_image_if_available(db, sender_id, page_id, platform, product, binding=None):
-    if not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id):
+    if not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(db, sender_id):
         return False
     settings = get_auto_product_settings(db)
     if not settings.get("send_image") or not product:
@@ -4657,7 +4789,7 @@ def send_product_image_if_available(db, sender_id, page_id, platform, product, b
 
     sent_any = False
     for image_url in image_urls:
-        if not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id):
+        if not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(db, sender_id):
             break
         sent = send_image_to_facebook(sender_id, image_url, page_id, platform)
         sent_any = sent_any or sent
@@ -7876,7 +8008,7 @@ def send_webhook_result_to_facebook(result, fallback_sender_id: str = "") -> boo
     if not sender_id:
         print("[WebhookSend] Missing sender_id; cannot send reply to Facebook.", flush=True)
         return False
-    if has_app_context() and (not is_ai_enabled(get_db()) or not is_customer_ai_enabled(get_db(), sender_id)):
+    if has_app_context() and (not is_platform_ai_enabled(get_db(), current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(get_db(), sender_id)):
         return False
     planned = result.get('_planned_sales_layout')
     planned_parts = (planned.get('parts') or []) if isinstance(planned, dict) else []
@@ -7941,7 +8073,7 @@ def send_webhook_result_to_facebook(result, fallback_sender_id: str = "") -> boo
         # acceptance state, not evidence of rejection; never duplicate it.
         for attempt in range(2 if image else 1):
             if superseded() or (db is not None and
-                    (not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id))):
+                    (not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(db, sender_id))):
                 return False
             _last_transport_result.set(None)
             try:
@@ -7980,7 +8112,7 @@ def send_webhook_result_to_facebook(result, fallback_sender_id: str = "") -> boo
         for part in before_images:
             if superseded():
                 return False
-            if has_app_context() and (not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id)):
+            if has_app_context() and (not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(db, sender_id)):
                 return False
             if not deliver(part):
                 return False
@@ -7988,7 +8120,7 @@ def send_webhook_result_to_facebook(result, fallback_sender_id: str = "") -> boo
         for image_url in images:
             if superseded():
                 return False
-            if has_app_context() and (not is_ai_enabled(db) or not is_customer_ai_enabled(db, sender_id)):
+            if has_app_context() and (not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=sender_id) or not is_customer_ai_enabled(db, sender_id)):
                 return False
             if not deliver(image_url, image=True):
                 return False
@@ -13185,9 +13317,10 @@ def process_webhook(db, body, use_debounce: bool = True, send_direct_facebook_im
             if recover_mapped_ad_review(db, repair_event, repair_products):
                 ev = repair_event
 
-    # إيقاف AI العام/للمحادثة يجب أن يمنع أي رد تلقائي، بما فيه ترحيب الصور.
-    if not is_ai_enabled(db) or not is_customer_ai_enabled(db, ev["sender_id"]):
-        reason = "ai_globally_disabled" if not is_ai_enabled(db) else "ai_disabled_for_conversation"
+    # إيقاف AI العام/المنصة/للمحادثة يجب أن يمنع أي رد تلقائي، بما فيه ترحيب الصور.
+    platform_ai_on = is_platform_ai_enabled(db, current_store_id(), platform=ev.get("platform"), sender_id=ev["sender_id"])
+    if not platform_ai_on or not is_customer_ai_enabled(db, ev["sender_id"]):
+        reason = "ai_globally_disabled" if not platform_ai_on else "ai_disabled_for_conversation"
         log(5, "AI DISABLED", f"AI disabled ({reason}). Incoming message saved; no automatic reply.")
         action = conversation_quality.operational_request(ev.get('text'))
         paused_order = get_latest_customer_order(db, ev['sender_id']) if action and action['kind'] in {'cancel','size'} else None
@@ -14658,7 +14791,7 @@ def _process_manychat_webhook_async(fake_body, subscriber_id, platform, outbound
                     'SELECT reason FROM conversation_pause_state WHERE sender_id=?', (subscriber_id,)
                 ).fetchone()
                 is_manual_pause = bool(pause_row and pause_row['reason'] == 'manual') or not is_customer_ai_enabled(db, subscriber_id)
-                use_staff_backup = bool(not is_ai_enabled(db) and backup_mins > 0 and not is_manual_pause)
+                use_staff_backup = bool(not is_platform_ai_enabled(db, current_store_id(), platform=platform, sender_id=subscriber_id) and backup_mins > 0 and not is_manual_pause)
                 delay = (backup_mins * 60 if use_staff_backup else
                          0 if sales_playbook.human_requested(ev.get('text'))
                          else sales_progress.debounce_seconds(ev.get('text'), detect_message_type(ev), DEBOUNCE_DELAY))
@@ -17062,8 +17195,8 @@ def _run_staff_backup_job(db, job, payload, incoming_id, *, signed_channel=None,
     """Execute a delayed staff-backup job only if store AI is still off and staff has not replied."""
     store_id = job['store_id']
     sender_id = job['sender_id']
-    # 1. Store AI is now enabled -> normal flow owns new turns; skip backup.
-    if get_app_setting('ai_enabled', '1', db, store_id) != '0':
+    # 1. Store/platform AI is now enabled -> normal flow owns new turns; skip backup.
+    if is_platform_ai_enabled(db, store_id, sender_id=sender_id):
         return {'ok': True, 'reason': 'store_ai_enabled'}
     # 2. Manual conversation pause -> never override.
     pause_row = db.execute('SELECT reason FROM conversation_pause_state WHERE sender_id=?', (sender_id,)).fetchone()
@@ -17530,8 +17663,17 @@ def api_stores():
     stores = list_stores(db)
     for store in stores:
         store["ai_enabled"] = get_app_setting("ai_enabled", "1", db, store["store_id"]) != "0"
+        platform_ai = get_store_platform_ai_states(db, store["store_id"])
+        if platform_ai is not None:
+            store["platform_ai"] = platform_ai
     if session.get('staff_id') and 'settings' not in (current_dashboard_person() or {}).get('permissions', []):
-        return jsonify(stores=[{key: store.get(key) for key in ('store_id', 'name', 'active', 'ai_enabled')} for store in stores])
+        out_stores = []
+        for store in stores:
+            item = {key: store.get(key) for key in ('store_id', 'name', 'active', 'ai_enabled')}
+            if 'platform_ai' in store:
+                item['platform_ai'] = store['platform_ai']
+            out_stores.append(item)
+        return jsonify(stores=out_stores)
     base_url = PUBLIC_URL or request.url_root.rstrip("/")
     for store in stores:
         store["menger"] = menger.settings(db, store["store_id"], public=True)
@@ -17643,9 +17785,28 @@ def api_set_store_ai(store_id):
     if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
         return jsonify({"ok": False, "error": "حدد حالة تشغيل صحيحة"}), 400
     enabled = data['enabled']
-    cancelled = set_store_ai_enabled(db, store['store_id'], enabled)
-    return jsonify({"ok": True, "store_id": store['store_id'], "ai_enabled": enabled,
-                    "cancelled_followups": cancelled})
+    platform = data.get('platform')
+    if platform is not None:
+        if not isinstance(platform, str) or not platform.strip():
+            return jsonify({"ok": False, "error": "حدد منصة صحيحة"}), 400
+        try:
+            cancelled = set_store_platform_ai_enabled(db, store['store_id'], platform, enabled)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    else:
+        cancelled = set_store_ai_enabled(db, store['store_id'], enabled)
+    resp = {
+        "ok": True,
+        "store_id": store['store_id'],
+        "ai_enabled": is_ai_enabled(db, store['store_id']),
+        "cancelled_followups": cancelled,
+    }
+    platform_ai = get_store_platform_ai_states(db, store['store_id'])
+    if platform_ai is not None:
+        resp["platform_ai"] = platform_ai
+        if platform is not None:
+            resp["platform"] = _normalize_ai_platform(platform) if platform.strip().lower() != "all" else "all"
+    return jsonify(resp)
 
 
 @app.post("/api/stores/<store_id>/test-telegram")
@@ -21193,7 +21354,7 @@ def api_set_conversation_ai(sender_id):
         db.execute("UPDATE followups SET status='cancelled' WHERE sender_id=? AND status='pending'", (sender_id,))
         db.commit()
     auto_reply = None
-    if enabled and (not was_enabled or had_pending_review) and is_ai_enabled(db):
+    if enabled and (not was_enabled or had_pending_review) and is_platform_ai_enabled(db, current_store_id(), sender_id=sender_id):
         latest=latest_incoming_message(db,sender_id)
         if latest and not delivery_state.has_answer_after(db, sender_id, latest['id']):
             route = sales_runtime_live.route(db, sender_id)
