@@ -100,7 +100,8 @@ class Entrypoint:
                 review_id=self.store.db.execute('''INSERT INTO human_reviews
                     (sender_id,store_id,message_text,reason,status,created_at) VALUES(?,?,?,?,'pending',?)''',
                     (scope.sender,scope.store,self.store.evidence(scope,event_id)['payload'].get('text',''),
-                     'مراجعة تقنية بعد استنفاد تصحيح القرار: '+str(error),
+                     'مراجعة تقنية بعد استنفاد تصحيح القرار: '+str(error)
+                     + (':'+failure_code(error.__cause__) if isinstance(error, BackupFailed) and error.__cause__ else ''),
                      datetime.now(ZoneInfo('Asia/Baghdad')).isoformat())).lastrowid
                 if not store_flag_enabled(self.store.db, scope.store, 'sales_failed_turn_stays_active', default=True):
                     state['control_mode']='human'

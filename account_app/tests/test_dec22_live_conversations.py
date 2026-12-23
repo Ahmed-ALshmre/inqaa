@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from account_app import app as m, checkout, child_availability, product_variants
 from account_app.sales_runtime import consistency, live
+from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
 from account_app.sales_runtime.known_facts import detect_post_sale_intent
@@ -141,6 +142,23 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
         for text in ('دزلي الطلب اليوم', 'دزيلي رقمج', 'اي', 'اريد اشوف القماش'):
             self.assertIsNone(SHOW_ME.fullmatch(text), text)
+
+    def test_ages_and_units_sent_as_separate_messages(self):
+        self.assertEqual([3, 7], product_variants.child_ages('٣\n٧\nسنه\nسنه'))
+        self.assertEqual([3, 7], product_variants.child_ages('٣\n٧\nسنه\nسنه\nنفس الشي'))
+        self.assertEqual([3, 7], product_variants.child_ages('٣ سنه\n٧ سنه'))
+        self.assertEqual([7], product_variants.child_ages('7\nسنه'))
+
+    def test_technical_review_names_the_rejection(self):
+        self.start()
+        self.send('هلو', ad=False)
+        event = self.db.execute('SELECT MAX(id) FROM sales_v2_events').fetchone()[0]
+        try:
+            raise BackupFailed('primary_reply_failed_after_consultation') from ValueError('unverified_size_claim')
+        except BackupFailed as error:
+            self.entry.record_failure(self.scope, event, error)
+        reason = self.db.execute('SELECT reason FROM human_reviews ORDER BY id DESC').fetchone()[0]
+        self.assertTrue(reason.endswith('primary_reply_failed_after_consultation:unverified_size_claim'), reason)
 
     def test_age_written_before_the_word_is_known(self):
         for text in ('١٣ عمرة', '13 عمره', 'نفس اللون\n١٤\nطويل ضعيف\n١٣ عمرة'):

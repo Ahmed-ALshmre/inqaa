@@ -107,6 +107,14 @@ def normalize_age_words(value):
     """Written numbers need an age unit; prices and unrelated counts stay intact."""
     # "٧ـ٨" uses the Arabic stretch mark as a dash; dropping it would read 78.
     text = normalized(re.sub(r'(?<=\d)\s*ـ+\s*(?=\d)', '-', str(value or ''))).replace('ە', 'ه')
+    # «٣» «٧» «سنه» «سنه» sent as four messages: each number owns one unit.
+    def pair_units(hit):
+        numbers, units = hit[1].split(), hit[2].split()
+        if len(numbers) != len(units):
+            return hit[0]
+        return '\n'.join(f'{number} {unit}' for number, unit in zip(numbers, units)) + '\n'
+    text = re.sub(r'(?m)((?:^[ \t]*\d{1,2}[ \t]*\n){2,4})((?:^[ \t]*(?:سن[هة]|سنوات|سنين)[ \t]*(?:\n|\Z)){2,4})',
+                  pair_units, text)
     text = shared_age_unit(text)
     # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال", "4 سنە")
     # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
