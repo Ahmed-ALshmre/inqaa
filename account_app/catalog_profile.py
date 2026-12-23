@@ -54,12 +54,22 @@ _NEGATE_PREFIX_RE = re.compile(
 )
 
 
+def _negated(text, hit):
+    before = text[max(0, hit.start() - 24):hit.start()]
+    if not _NEGATE_PREFIX_RE.search(before):
+        return False
+    # «لا، قماصل بناتي اريد»: the «لا» answers our question; the garment is wanted.
+    line = text[text.rfind('\n', 0, hit.start()) + 1:hit.start()]
+    after = text[hit.end():].split('\n', 1)[0]
+    return not (re.fullmatch(r'\s*لا[\s،,]+(?:ال)?', line) and re.search(r'(?<!ما )(?<!لا )(?<!\w)اريد(?!\w)', after))
+
+
 def query_types(text):
     text = str(text or '').translate(str.maketrans('أإآةؤ', 'اااهو')).lower()
     hits = []
     for kind, pattern in _QUERY_TYPE_PATTERNS.items():
         for hit in re.finditer(pattern, text):
-            if not _NEGATE_PREFIX_RE.search(text[max(0, hit.start() - 24):hit.start()]):
+            if not _negated(text, hit):
                 hits.append((hit.start(), kind))
     hits.sort(key=lambda item: item[0])
     return list(dict.fromkeys(kind for _, kind in hits))
@@ -71,7 +81,7 @@ def excluded_types(text):
     excluded = []
     for kind, pattern in _QUERY_TYPE_PATTERNS.items():
         for hit in re.finditer(pattern, text):
-            if _NEGATE_PREFIX_RE.search(text[max(0, hit.start() - 24):hit.start()]):
+            if _negated(text, hit):
                 if kind not in excluded:
                     excluded.append(kind)
                 break

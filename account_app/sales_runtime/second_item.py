@@ -2,7 +2,7 @@
 import json
 import re
 
-from .. import checkout, child_size_index, customer_copy, pricing, product_variants
+from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_variants
 from .intent import is_scope_closed
 from .wording import quote_amounts
 
@@ -227,3 +227,26 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         quoted_product_total=q['product_total'],
         question_field='cart.new.color',
     )]
+
+
+def asks_other_garment(text, product):
+    """The customer names a garment that is not the add-on we offered."""
+    clean = checkout.normalized(text)
+    asked = set(catalog_profile.query_types(clean))
+    offered = {catalog_profile.effective_family(product), catalog_profile.query_type(product.get('product_name') or '')}
+    if offered & {'sets', 'tracksuits'}:
+        offered |= {'sets', 'tracksuits'}
+    return bool(asked and not asked & offered)
+
+
+def leaves_upsell(text, product, last_reply):
+    """True when this message is not an answer to the add-on offered after booking."""
+    clean = checkout.normalized(text)
+    if asks_other_garment(text, product):
+        # «القمصلة رايدتها هدية» and «لا اريد بس القمصلة» still refuse the add-on.
+        return bool(re.search(r'(?<!\w)(?<!لا )(?<!ما )(?:اريد|ريد|اكو|عدكم|عندكم|ثبت\w*)(?!\w)', clean))
+    # We already asked for the add-on's colour; without a colour, age or size, do not ask it again.
+    wants = product_variants.requested(text)
+    return bool(re.search(r'يا لون تختار(?:ين)?\s+ل', checkout.normalized(last_reply))
+                and not wants['colors'] and not wants['sizes'] and product_variants.child_age(text) is None
+                and not re.match(r'(?:لا(?!\w)|ما\s*اريد|ماريد|كافي|يكفي)', clean))

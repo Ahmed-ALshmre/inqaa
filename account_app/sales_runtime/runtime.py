@@ -15,7 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
-from .second_item import SecondChildMissing, missing_second_child
+from .second_item import SecondChildMissing, leaves_upsell, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1185,7 +1185,7 @@ class Runtime:
                     "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
                     (scope.key,),
                 ).fetchall()
-                active_upsell = None
+                active_upsell, upsell_text = None, ''
                 for (raw_u,) in upsell_rows:
                     try:
                         pu = json.loads(raw_u)
@@ -1193,12 +1193,13 @@ class Runtime:
                         continue
                     u_meta = pu.get('post_booking_upsell')
                     if isinstance(u_meta, dict) and u_meta.get('order_id') == state.get('order_id') and u_meta.get('product_id'):
-                        active_upsell = u_meta
+                        active_upsell, upsell_text = u_meta, pu.get('text') or ''
                         break
                     if pu.get('post_booking_upsell_done_order_id') == state.get('order_id'):
                         active_upsell = None
                         break
-                if active_upsell and active_upsell['product_id'] in catalog.products:
+                if (active_upsell and active_upsell['product_id'] in catalog.products
+                        and not leaves_upsell(text_now, catalog.products[active_upsell['product_id']], upsell_text)):
                     clean_u = checkout.normalized(text_now)
                     declines_u = bool(re.search(
                         r'^(?:لا|لا\s*شكراً?|لا\s*حبيبتي|لا\s*عيني|ما\s*اريد|ماريد|كافي|يكفي|بس\s*هذا|بس\s*الطلب)'

@@ -8,10 +8,10 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
-from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_fulfillment
+from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
-from account_app.sales_runtime.response import SHOW_ME
-from account_app.sales_runtime.second_item import _SINGLE_RE
+from account_app.sales_runtime.response import SHOW_ME, Responses
+from account_app.sales_runtime.second_item import _SINGLE_RE, leaves_upsell
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
 
@@ -167,6 +167,63 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn('هاي الصورة من يا موديل', self.text(parts))
         self.assertIn('قمصلة خضراء', self.text(parts))
         self.assertIn('لونها أسود', self.text(parts))
+
+    def seed(self, *texts, **extra):
+        """Replies already sent to the customer."""
+        store = self.entry.store
+        self.seeded = getattr(self, 'seeded', 0) + 1
+        store.enqueue_reply(self.scope, f'seed-{self.seeded}', store.snapshot(self.scope)['version'],
+                            [dict(type='text', text=text, **extra) for text in texts])
+        self.db.execute("UPDATE sales_v2_outbox SET status='accepted' WHERE status!='accepted'")
+        self.db.commit()
+
+    def focus_on(self, pid):
+        self.entry.media = lambda *_: dict(status='matched', product_ids=[pid], latest_match=pid, product_id=pid)
+        self.send('هاي بيش', kind='image', refs=['a'], ad=False)
+
+    def test_offered_addon_does_not_swallow_other_requests(self):
+        track, last = dict(product_name='تراك تجريبي', product_type='tracksuits'), 'من عيوني حياتي، يا لون تختارين لـتراك (رصاصي لو أسود)؟'
+        for text in ('اكو نفس البلوز المعروض ويا القمصله', 'اني اريد بلوز', 'اي ثبتي قمصله', 'لا قماصل بناتي اريد',
+                     'اريد نفس لون صوره'):
+            self.assertTrue(leaves_upsell(text, track, last), text)
+        for text in ('رصاصي', 'اي ضيفه عمر 6', 'اريد التراك الاسود', 'لا شكرا', 'لا اريد بس القمصلة',
+                     'ما عندي اطفال القمصلة رايدتها هدية'):
+            self.assertFalse(leaves_upsell(text, track, last), text)
+        self.assertFalse(leaves_upsell('اريد نفس لون صوره', track, 'تحبين أضيفه ويا شحنتج ويا لون تفضلين؟'))
+
+    def test_booked_customer_is_not_asked_the_addon_colour_again(self):
+        self.start()
+        self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
+        self.focus_on('J1')
+        self.send('عمر 6 سنوات', ad=False)
+        result, _ = self.send('ثبتها بغداد العامرية شارع المنظمة 07700000001', ad=False)
+        self.assertEqual('booked', result['action'], result)
+        self.seed('يا لون تختارين لـتراك تجريبي (رصاصي لو اسود)؟',
+                  post_booking_upsell=dict(order_id=result['order_id'], product_id='T1', price_iqd=9000))
+        for text in ('اني اريد بلوز', 'اي ثبتي قمصله'):
+            _, parts = self.send(text, ad=False)
+            self.assertNotIn('يا لون تختار', self.text(parts), text)
+
+    def test_picture_of_the_model_we_just_named_is_sent(self):
+        for reply, request, pid in (
+                ('حبيبتي القمصلة ترهم. وعندنا همين قمصلة وردة تجنن للبنات', 'ممكن دزيه\nصوره', 'J2'),
+                ('المتوفر: تراك تجريبي (9 آلاف)، قمصلة وردة (18 ألف) يا موديل يعجبج؟', 'ممكن صورة التراك', 'T1')):
+            with self.subTest(request):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.focus_on('J1')
+                self.seed(reply)
+                _, parts = self.send(request, ad=False)
+                self.assertEqual([pid], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
+        with self.assertRaises(ValueError):
+            validate_copy([dict(type='text', text='تدللين هسة أدزلج صورتها.')], None)
+
+    def test_garment_word_is_not_a_mention_of_the_model_with_that_name(self):
+        catalog = type('C', (), dict(products={p['product_id']: p for p in CATALOG + [
+            model('J0', 'قمصلة', 'outerwear', 'children', 'من 6 الى 7 سنة', 12000)]}))
+        self.assertTrue(Responses._generic_name(catalog, 'J0'))
+        self.assertFalse(Responses._generic_name(catalog, 'J2'))
 
     def test_tiktok_message_photo_host_is_readable(self):
         self.assertTrue(inbound_media.trusted_source('https://media.zernio.com/tiktok-dm-media/a.jpg'))

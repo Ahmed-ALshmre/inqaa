@@ -77,6 +77,11 @@ SHOW_ME = re.compile(r'(?:(?:اي|نعم|انت|انتي|زين|طيب|بس|هم
                      + r'(?:\s+(?:(?:خل|خلي|اريد)\s+)?(?:هم|هن|' + _SHOW + r'))*')
 
 
+# «ممكن دزيه صوره» / «ممكن صورة التراك»: a picture request and nothing else.
+NAMED_PHOTO = re.compile(r'(?=.*صور)(?:(?:ممكن|اريد|بس|اي|نعم|زين|عيني|حبيبتي|دزي?(?:ه|ها|لي|يلي)?|ارسلي?(?:ه|ها|لي)?|اشوف(?:ه|ها)?'
+                         r'|(?:ال)?صور(?:[هة]|ته|تها)?|(?:ال)?(?:تراك|قمصل[هة]|فستان|طقم|جاكيت|بدل[هة]|موديل))(?:\s+|$))+')
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -110,6 +115,38 @@ class Responses:
     def _known_ages(self, scope):
         return consistency.known_ages(self.store.snapshot(scope)['data'].get('known_facts'),
                                       consistency.customer_texts(self.store.db, scope.key, 12))
+
+    @staticmethod
+    def _generic_name(catalog, pid):
+        """A model called just «قمصلة»: that word in our reply may mean any jacket."""
+        name = checkout.normalized(catalog.products[pid].get('product_name') or '').strip()
+        return ' ' not in name and any(
+            other != pid and p.get('status', 'active') == 'active'
+            and name in checkout.normalized(p.get('product_name') or '').split()
+            for other, p in catalog.products.items())
+
+    def _just_named_model(self, catalog, focus, current, messages, accepted):
+        """The one other model our last reply named, when the customer asks for its picture."""
+        words = re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(current)).strip()
+        if not NAMED_PHOTO.fullmatch(words):
+            return None
+        turn = []
+        for message in reversed(messages):
+            if message.get('actor') == 'customer':
+                if turn:
+                    break
+                continue
+            turn.append(message.get('text') or '')
+        turn = turn or [part.get('text') or '' for part in accepted[-2:]]
+        said = checkout.normalized('\n'.join(turn))
+        asked = set(catalog_profile.query_types(words))
+        hits = [p for pid, p in catalog.products.items()
+                if pid != focus and p.get('status', 'active') == 'active' and product_albums.stock_state(p) == 'available'
+                and not self._generic_name(catalog, pid)
+                and (name := checkout.normalized(p.get('product_name') or '').strip())
+                and re.search(rf'(?<!\w){re.escape(name)}(?!\w)', said)
+                and (not asked or catalog_profile.effective_family(p) in asked)]
+        return hits[0] if len(hits) == 1 else None
 
     def _age_step(self, product, months, gender):
         """The next question once the child's age is known: book it, or say it does not fit."""
@@ -1195,7 +1232,8 @@ class Responses:
                             if pid == focus or prod_c.get('status', 'active') != 'active' or product_albums.stock_state(prod_c) != 'available':
                                 continue
                             pname = checkout.normalized(prod_c.get('product_name') or '').strip()
-                            if len(pname) >= 5 and pname in recent_bot_text and pid not in remembered_ids:
+                            if (len(pname) >= 5 and pname in recent_bot_text and pid not in remembered_ids
+                                    and not self._generic_name(catalog, pid)):
                                 remembered_ids.append(pid)
                 if remembered_ids:
                     matches = [dict(product_id=pid, colors=[]) for pid in remembered_ids[:4]]
@@ -1445,6 +1483,19 @@ class Responses:
                     type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} {q_no}',
                     question_field='product',
                 )])
+        if self.product_photos and not photo_prefix and not state.get('order_id') and not state.get('cart'):
+            named = self._just_named_model(catalog, focus, current, messages, accepted)
+            shots = self.product_photos(named, [])[:1] if named else []
+            if shots:
+                male_n = self._customer_gender(scope, current, messages) == 'male'
+                ages = self._known_ages(scope)
+                step = (self._age_step(named, ages, 'male' if male_n else 'female') if ages
+                        else 'شكد عمر الطفل أخي؟' if male_n else 'شكد عمر الطفل حياتي؟')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], shots + [dict(
+                    type='text', text=f"هذا هو {customer_copy.fact(named['product_name'])}، سعره "
+                                      f'{customer_copy.chat_amount(pricing.terms(named)[1])}. {step} 🌷',
+                    question_field='product', question_key='product', question_stage='alternatives',
+                    offered_match_ids=[named['product_id']], offered_single_product=named['product_id'])])
         # «دزلي» / «اريد اشوفهم», or «اي» to our offer of a picture, before any model was chosen:
         # show what fits, or say nothing fits. A text reply here only promises pictures.
         offered_photo = bool(accepted and re.search(r'(?:ا|أ)?دز(?:لك|لج)\s+(?:ال)?صور', accepted[-1].get('text') or ''))
