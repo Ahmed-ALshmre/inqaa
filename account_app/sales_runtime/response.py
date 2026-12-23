@@ -148,6 +148,28 @@ class Responses:
                 and (not asked or catalog_profile.effective_family(p) in asked)]
         return hits[0] if len(hits) == 1 else None
 
+    @staticmethod
+    def _priced_alternative(catalog, focus, current, messages, accepted):
+        """The single other model pictured in our last reply, when the customer only asks «شكد سعره»."""
+        if set(requested_fields(current)) != {'price'} or len(current.split()) > 4 or catalog_profile.query_types(current):
+            return None
+        run = []
+        for message in reversed(messages):
+            if message.get('actor') == 'customer':
+                if run:
+                    break
+                continue
+            run.append(message.get('text') or '')
+        pictured = set()
+        for part in reversed(accepted):
+            if part.get('type') == 'image':
+                pictured.add(part.get('product_id'))
+            elif pictured or (run and (part.get('text') or '') not in run):
+                break
+        pid = pictured.pop() if len(pictured) == 1 else None
+        product = catalog.products.get(pid) if pid and pid != focus else None
+        return product if product and product_albums.stock_state(product) == 'available' else None
+
     def _age_step(self, product, months, gender):
         """The next question once the child's age is known: book it, or say it does not fit."""
         male, label = gender == 'male', consistency.ages_label(months)
@@ -1484,6 +1506,17 @@ class Responses:
                     question_field='product',
                 )])
         if self.product_photos and not photo_prefix and not state.get('order_id') and not state.get('cart'):
+            priced = self._priced_alternative(catalog, focus, current, messages, accepted) if focus else None
+            if priced:
+                male_p = self._customer_gender(scope, current, messages) == 'male'
+                ages = self._known_ages(scope)
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f"{customer_copy.fact(priced['product_name'])} سعره "
+                                      f'{customer_copy.chat_amount(pricing.terms(priced)[1])}. '
+                                      + (self._age_step(priced, ages, 'male' if male_p else 'female') if ages
+                                         else 'يعجبك؟' if male_p else 'يعجبج؟') + ' 🌷',
+                    question_field='product', question_key='product', question_stage='alternatives',
+                    offered_match_ids=[priced['product_id']], offered_single_product=priced['product_id'])])
             named = self._just_named_model(catalog, focus, current, messages, accepted)
             shots = self.product_photos(named, [])[:1] if named else []
             if shots:
@@ -3977,6 +4010,14 @@ class Responses:
                         if f in fields), None)
             if not available:
                 return None
+            wanted = product_variants.requested(context.get('customer_message') or '')['colors']
+            keys = {variant_inventory.color_key(color) for color in wanted}
+            if keys and not any(keys & {variant_inventory.color_key(c) for c in product_variants.colors(p.get('colors'))}
+                                for p in available):
+                dear = 'أخي' if context.get('customer_gender') == 'male' else 'عيوني'
+                stocked = '، '.join(f"{p['name']} ({p['colors']})" for p in available if p.get('colors'))
+                return [dict(type='text', text=f"{' و'.join(wanted)} ما متوفر بهذني الموديلات {dear}."
+                                               + (f' المتوفر: {stocked}.' if stocked else ''))]
             summary = []
             for item in items:
                 name = item['name']

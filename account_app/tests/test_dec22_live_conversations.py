@@ -225,6 +225,38 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(Responses._generic_name(catalog, 'J0'))
         self.assertFalse(Responses._generic_name(catalog, 'J2'))
 
+    def test_price_after_one_pictured_alternative_is_its_price(self):
+        self.start()
+        self.focus_on('J1')
+        store = self.entry.store
+        store.enqueue_reply(self.scope, 'alt', store.snapshot(self.scope)['version'], [
+            dict(type='image', url='https://catalog.test/S1.jpg', product_id='S1'),
+            dict(type='text', text='القمصلة لهالعمر مخلصة، ودزيتلج صورة طقم تجريبي. يعجبج؟')])
+        self.db.execute("UPDATE sales_v2_outbox SET status='accepted' WHERE status!='accepted'")
+        self.db.commit()
+        _, parts = self.send('شكد سعره', ad=False)
+        self.assertIn('13 ألف', self.text(parts))
+        self.assertNotIn('18', self.text(parts))
+
+    def test_missing_colour_is_said_instead_of_a_stock_list(self):
+        items = [dict(name='قمصلة خضراء', stock='available', colors='أخضر'),
+                 dict(name='قمصلة وردة', stock='available', colors='بنفسجي')]
+        context = dict(album_followup=items, customer_message='يعني ما عدكم احمر', customer_gender='female')
+        text = Responses.recover_wording(None, context, None, True)[0]['text']
+        self.assertIn('ما متوفر', text)
+        self.assertNotIn('خضراء متوفر', text)
+        context['customer_message'] = 'اريد اخضر'
+        self.assertNotIn('ما متوفر', Responses.recover_wording(None, context, None, True)[0]['text'])
+
+    def test_late_plural_complaint_reaches_staff_without_a_courier_claim(self):
+        self.assertTrue(late_delivery_complaint('وين الفساتين هوايه تاخرتو'))
+        self.assertFalse(late_delivery_complaint('ليش تاخرتو بالرد'))
+        with self.assertRaises(ValueError):
+            validate_fulfillment([dict(type='text', text='هسة استعجلت المندوب وبس يوصل يمج يتصل بيج')], {})
+        self.start()
+        result, _ = self.send('وين الفساتين هوايه تاخرتو', ad=False)
+        self.assertEqual('order_tracking', result['reason'], result)
+
     def test_tiktok_message_photo_host_is_readable(self):
         self.assertTrue(inbound_media.trusted_source('https://media.zernio.com/tiktok-dm-media/a.jpg'))
         for url in ('http://media.zernio.com/a.jpg', 'https://media.zernio.com.evil.test/a.jpg',
