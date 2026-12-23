@@ -3,12 +3,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from account_app import app as m, checkout, child_availability, product_variants
+from account_app import app as m, checkout, child_availability, inbound_media, product_variants
 from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
-from account_app.sales_runtime.copy_guard import validate_fulfillment
+from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME
 from account_app.sales_runtime.second_item import _SINGLE_RE
@@ -167,6 +167,23 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn('هاي الصورة من يا موديل', self.text(parts))
         self.assertIn('قمصلة خضراء', self.text(parts))
         self.assertIn('لونها أسود', self.text(parts))
+
+    def test_tiktok_message_photo_host_is_readable(self):
+        self.assertTrue(inbound_media.trusted_source('https://media.zernio.com/tiktok-dm-media/a.jpg'))
+        for url in ('http://media.zernio.com/a.jpg', 'https://media.zernio.com.evil.test/a.jpg',
+                    'https://evilmedia.zernio.com/a.jpg', 'https://zernio.com/a.jpg'):
+            self.assertFalse(inbound_media.trusted_source(url), url)
+
+    def test_old_order_never_proves_a_new_piece_or_a_dispatch(self):
+        for text in ('صار ثبتتلك القطعة الثانية بقياس 6 سنوات على نفس عنوانك ورقمك',
+                     'الطلب طالع للموصل وبإذن الله يوصلچ اليوم أو باجر'):
+            with self.assertRaises(ValueError, msg=text):
+                validate_fulfillment([dict(type='text', text=text)], dict(order_saved=True))
+        validate_fulfillment([dict(type='text', text='طلبك مثبت ويوصلك خلال يومين')], dict(order_saved=True))
+
+    def test_removed_scarcity_leaves_a_whole_sentence(self):
+        self.assertEqual('متوفرة ونازلة بالتصفية 🌷', strip_fake_scarcity('متوفرة ونازلة بالتصفية وآخر قطع منها 🌷'))
+        self.assertEqual('متوفرة 🌷', strip_fake_scarcity('متوفرة، آخر قطعة 🌷'))
 
     def test_reply_cannot_claim_the_carrier_was_arranged(self):
         for text in ('ثبتت يم الشركة والمندوب التسليم بعد الـ 3 عصراً', 'صار قياس 13 سنة باللونين مسجل يمي'):

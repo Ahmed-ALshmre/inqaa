@@ -38,6 +38,7 @@ def validate_order_claims(text, proof):
     clean = re.sub(r'\s+', ' ', clean)
     if re.search(r'(?<!\w)و?(?:انضاف\w*|اضفنا\w*|ضفنا\w*|اضفت\w*|ضفت\w*|'
                  r'تم(?:ت)?\s+(?:ال)?(?:اضاف[هة]|ضم|دمج|تعديل|تغيير|تبديل)|'
+                 r'(?:ثبتت|ثبتنا|سجلت|سجلنا|حجزت|حجزنا)\w*\s+(?:ال)?قطع[هة]\s+(?:ال)?(?:ثاني[هة]|جديد[هة]|اضافي[هة])|'
                  r'(?:عدلت|بدلت|غيرت|دمجت|عدلنا|بدلنا|غيرنا)\w*\s+(?:ال)?(?:لون|قياس|طلب|حجز))', clean):
         raise ValueError('reply.booking: an existing order cannot prove an amendment')
     if not proof.get('order_changed') and re.search(
@@ -92,7 +93,7 @@ def validate_fulfillment(parts, proof):
             r'(?<!\w)و?(?:ثبتت|ثبتنا|رتبت|رتبنا|نسقت|نسقنا|بلغت|بلغنا|وصيت|وصينا)\w*\s+[^.؟!\n]{0,15}(?:(?:ال)?شرك[هة]|(?:ال)?مندوب)', text):
         raise ValueError('reply.action: nothing was arranged with the carrier; say the staff will follow up')
     if not proof.get('order_dispatched') and re.search(
-            r'(?:طلبج|طلبك|الطلب)\s*(?:تجهز|طلع|انشحن|بالطريق)|'
+            r'(?:طلبج|طلبك|الطلب)\s*(?:تجهز|طلع|طالع|انشحن|بالطريق)|'
             r'(?:اليوم|باجر)\s+(?:ال)?مندوب.{0,20}(?:يسلم|يوصل)', text):
         raise ValueError('reply.action: shipping status requires executed fulfillment evidence')
     if not proof.get('order_saved') and re.search(
@@ -273,7 +274,7 @@ _FAKE_SCARCITY_PATTERNS = (
     re.compile(r'[\s،,]*و?(?:ال)?كمي[هة]\s+(?:جد[ااً]?\s+)?(?:محدود[هة]|قليل[هة])(?:\s+جد[ااً]?)?'),
     re.compile(r'[\s،,]*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?'),
     re.compile(r'[\s،,]*قبل\s+(?:لا\s+)?(?:يخلص|تخلص|ينفذ|تنفذ)(?:\s+(?:القياس|اللون|الكمي[هة]|الموديل))?'),
-    re.compile(r'[\s،,]*(?:آخر|اخر)\s+(?:قطع[هة]?|كمي[هة]|حبات)'),
+    re.compile(r'[\s،,]*(?<!\w)(?:و\s*)?(?:بقت\s+)?(?:آخر|اخر)\s+(?:قطع[هة]?|كمي[هة]|حبات)(?!\w)(?:\s+من(?:ها|ه|هن)(?!\w))?'),
     re.compile(r'[\s،,]*(?:ال)?عرض\s+ينتهي(?:\s+قريب[ااً]?|\s+اليوم)?'),
 )
 _PET_NAMES_RE = re.compile(r'(?<!\w)(?<!من\s)(?<!على\s)(?:حبيبتي|حياتي|عيوني|گ?لبي|عمري|غالي[تة]ي)(?!\w)[،,\s]*')
