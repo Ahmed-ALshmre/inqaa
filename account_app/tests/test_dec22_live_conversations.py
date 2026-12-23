@@ -10,6 +10,7 @@ from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
 from account_app.sales_runtime.known_facts import detect_post_sale_intent
 from account_app.sales_runtime.response import SHOW_ME
+from account_app.sales_runtime.second_item import _SINGLE_RE
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
 
@@ -142,6 +143,35 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
         for text in ('دزلي الطلب اليوم', 'دزيلي رقمج', 'اي', 'اريد اشوف القماش'):
             self.assertIsNone(SHOW_ME.fullmatch(text), text)
+
+    def test_two_children_order_is_never_booked_as_one_piece(self):
+        def orders():
+            return self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0]
+        for reply, booked in (('بس وحدة', True), ('لا بس عمر 8', True), ('اي القطعتين', False)):
+            with self.subTest(reply):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                before = orders()
+                self.entry.media = lambda *_: dict(status='matched', product_ids=['J1'], latest_match='J1', product_id='J1')
+                self.send('هاي بيش', ad=False, kind='image', refs=['a'])
+                _, parts = self.send('قطعه عمر 10سنة\nقطعه عمر 8سنة', ad=False)
+                self.assertIn('متوفر لكل طفل', self.text(parts))
+                self.decide.return_value = dict(intent='buy', changes=[dict(values=dict(
+                    product_id='J1', size='8 سنوات', color='أسود', quantity=1))])
+                asked = ''
+                for text in ('بغداد الكرادة شارع 62 قرب الجامع', '07700000001', 'نعم'):
+                    _, parts = self.send(text, ad=False)
+                    asked += self.text(parts)
+                    if 'القطعتين:' in asked:
+                        break
+                self.assertIn('القطعتين:', asked)
+                self.assertEqual(before, orders())
+                self.send(reply, ad=False)
+                self.assertEqual(before + booked, orders())
+
+    def test_one_piece_per_child_wording_is_two_pieces(self):
+        self.assertEqual(2, len(_SINGLE_RE.findall('وحده وردي ووحده اخضر')))
 
     def test_ages_and_units_sent_as_separate_messages(self):
         self.assertEqual([3, 7], product_variants.child_ages('٣\n٧\nسنه\nسنه'))

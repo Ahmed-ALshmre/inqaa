@@ -26,7 +26,7 @@ from .known_facts import (
 )
 from .second_item import (
     build_second_item_offer_parts, build_two_children_parts,
-    declined_second_item, real_two_piece_offer, second_item_already_offered,
+    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part,
 )
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
@@ -543,6 +543,10 @@ class Responses:
         snap = self.store.snapshot(scope)
         if snap['version'] != outcome['state_version']:
             raise Conflict('response_superseded')
+        if mode == 'continue' and outcome.get('two_children_missing'):
+            said = self.store.evidence(scope, turn_id)['payload'].get('text', '')
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [two_children_check_part(
+                outcome['two_children_missing'], gender=self._customer_gender(scope, said, []))])
         if color_hold or (mode == 'order_status' and outcome.get('status') == checkout.COLOR_REVIEW_STATUS):
             products = self.catalog_loader(scope.store).products
             missing = [line for line in snap['data']['cart'] if not line.get('color')

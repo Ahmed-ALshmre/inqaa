@@ -15,6 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
+from .second_item import SecondChildMissing, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -2303,8 +2304,16 @@ class Runtime:
                 and not saved.get('separate_photo_product')
                 and not (saved.get('photo_choice') or {}).get('availability_question')
                 and not missing_fact and not staff_stock_conflict and not unavailable_cart and not state.get('order_id')):
+            two_children = missing_second_child(self.store.db, scope, state)
+            if two_children and two_children.get('staff'):
+                raise ServiceRequired('two_children_order_incomplete')
             try:
+                if two_children:
+                    raise SecondChildMissing
                 booking = self.orders.commit(scope, f'{key}:booking', version, allow_color_hold=hold_color)
+            except SecondChildMissing:
+                ready['ready'] = False
+                saved['two_children_missing'] = two_children
             except variant_inventory.StockError as error:
                 ready['ready'] = False
                 saved['variant_stock_feedback'] = error.feedback()
@@ -2320,6 +2329,7 @@ class Runtime:
                            consultant_guidance=saved.get('consultant_guidance'),
                            staff_stock_conflict=staff_stock_conflict, waiting_for_color=waiting_for_color,
                            variant_stock_feedback=saved.get('variant_stock_feedback'),
+                           two_children_missing=saved.get('two_children_missing'),
                            mismatch_soft_pivot=mismatch_soft_pivot,
                            just_browsing=saved.get('just_browsing', False),
                            state_version=version)

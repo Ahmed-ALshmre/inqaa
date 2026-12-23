@@ -1,9 +1,14 @@
 """Second-item real-offer pitch (max once per conversation) and multi-child pricing via pricing.py."""
+import json
 import re
 
 from .. import checkout, child_size_index, customer_copy, pricing, product_variants
 from .intent import is_scope_closed
 from .wording import quote_amounts
+
+class SecondChildMissing(Exception):
+    """Booking paused: one of the two requested pieces is not in the cart."""
+
 
 _DECLINED_SECOND_RE = re.compile(
     r'(?<!\w)(?:لا|بس|فقط|يكفي|كافي)\s*(?:قطع[هة]\s*وحد[هة]|وحد[هة]|واحد[هة]?|هاي\s*بس|ما\s*اريد\s*ثاني)(?!\w)'
@@ -111,6 +116,47 @@ def build_second_item_offer_parts(db, store_id: str, catalog, product: dict, sta
     return [*photos[:2], text_part]
 
 
+_ONE_PIECE_RE = re.compile(r'(?<!\w)(?:بس|فقط|كلا|لا|الغي|بلا)(?!\w)')
+_SINGLE_RE = re.compile(r'(?<!\w)و?(?:وحد[هة]|واحد[هة]?)(?!\w)')
+_BOTH_RE = re.compile(r'(?<!\w)(?:نعم|اي|اثنين(?:هم|هن)?|ثنين(?:هم|هن)?|القطعتين|قطعتين|كلهم|كلهن)(?!\w)')
+
+
+def missing_second_child(db, scope, state: dict) -> dict | None:
+    """The customer asked for a piece per child, but the cart about to be booked holds one.
+
+    First time: the quote to confirm. After the customer confirms both and the cart
+    still holds one piece: dict(staff=True), so half an order is never booked.
+    """
+    if sum(int(line.get('quantity') or 1) for line in state.get('cart') or []) >= 2:
+        return None
+    rows = [(key, json.loads(payload)) for key, payload in db.execute(
+        """SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? AND (
+           json_extract(payload,'$.two_children_quote') OR json_extract(payload,'$.two_children_check'))
+           ORDER BY id DESC LIMIT 1""", (scope.key,))]
+    if not rows:
+        return None
+    key, part = rows[0]
+    turn = re.match(r'answer:(\d+)', key)
+    if not turn or not part.get('two_children_items'):
+        return None
+    later = ' '.join(checkout.normalized(json.loads(row[0]).get('text') or '') for row in db.execute(
+        """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
+           AND id>? ORDER BY id""", (scope.key, int(turn[1]))))
+    # «وحدة وردي ووحدة أخضر» still describes two pieces.
+    if _ONE_PIECE_RE.search(later) or len(_SINGLE_RE.findall(later)) == 1:
+        return None
+    if part.get('two_children_check'):
+        return dict(staff=True) if _BOTH_RE.search(later) else None
+    return dict(items=part['two_children_items'], total=part.get('quoted_total'))
+
+
+def two_children_check_part(missing: dict, *, gender: str = 'female') -> dict:
+    total = f' والمجموع {customer_copy.chat_amount(missing["total"])}' if missing.get('total') else ''
+    want = 'تريد' if gender == 'male' else 'تريدين'
+    return dict(type='text', text=f'{want} القطعتين: {" و".join(missing["items"])}{total}، لو قطعة وحدة بس؟',
+                two_children_check=True, two_children_items=missing['items'], question_field='cart.quantity')
+
+
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
                              gender: str = 'female') -> list[dict] | None:
@@ -175,6 +221,8 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
     return [*photos[:2], dict(
         type='text', text=reply,
         two_children_quote=True,
+        two_children_items=[f'قطعة لعمر {lbl} ({customer_copy.fact(prod.get("product_name") or "") or prod["product_id"]})'
+                            for lbl, (_, prod) in zip(age_labels, chosen_products)],
         quoted_total=q_amounts.get('total') if q_amounts.get('total') is not None else q['product_total'],
         quoted_product_total=q['product_total'],
         question_field='cart.new.color',
