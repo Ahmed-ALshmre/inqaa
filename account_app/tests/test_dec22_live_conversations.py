@@ -8,6 +8,7 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
 from account_app.sales_runtime.known_facts import detect_post_sale_intent
+from account_app.sales_runtime.response import SHOW_ME
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
 
@@ -108,6 +109,45 @@ class ConversationTests(unittest.TestCase):
                 self.assertIn('عمر 12 سنة', self.text(parts))
                 self.assertNotIn('12 سنوات', self.text(parts))
                 self.assertEqual(alternative, 'بدائل' in self.text(parts), self.text(parts))
+
+    def boys_only(self, *extra):
+        self.start()
+        self.products[:] = [model('D9', 'فستان كروهات', 'dresses', 'women', 'من 2 الى 6 سنة', 12000), *extra]
+
+    def test_boy_is_never_offered_a_dress_filed_under_women(self):
+        self.boys_only()
+        _, parts = self.send('اريد ملابس\nولدي\nيلبس عمر 3 سنوات ونص', ad=False)
+        self.assertEqual([], [p for p in parts if p['type'] == 'image'])
+        self.assertNotIn('فستان', self.text(parts))
+        self.tearDown()
+        self.setUp()
+        self.boys_only()
+        _, parts = self.send('اريد ملابس بناتي عمر 3 سنوات', ad=False)
+        self.assertEqual(['D9'], [p['product_id'] for p in parts if p['type'] == 'image'])
+
+    def test_short_request_shows_pictures_instead_of_a_promise(self):
+        for ask in ('ممكن ادزلي', 'اريد اشوفهم', 'انت دزلي', 'صورهم\nخلي اشوف'):
+            with self.subTest(ask):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                boy = model('B1', 'تراك ولادي', 'tracksuits', 'boys', 'من 2 الى 6 سنة', 15000)
+                self.boys_only()
+                self.send('ولدي عمره 3 سنوات', ad=False)
+                _, parts = self.send(ask, ad=False)
+                self.assertIn('حالياً ما عندي', self.text(parts))
+                self.products.append(boy)
+                _, parts = self.send(ask, ad=False)
+                self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
+        for text in ('دزلي الطلب اليوم', 'دزيلي رقمج', 'اي', 'اريد اشوف القماش'):
+            self.assertIsNone(SHOW_ME.fullmatch(text), text)
+
+    def test_age_written_before_the_word_is_known(self):
+        for text in ('١٣ عمرة', '13 عمره', 'نفس اللون\n١٤\nطويل ضعيف\n١٣ عمرة'):
+            self.assertEqual(13, product_variants.child_age(text), text)
+            self.assertEqual([13], product_variants.child_ages(text), text)
+        for text in ('قطعتين 2 عمره 5', '2 عمره 5'):
+            self.assertEqual([5], product_variants.child_ages(text), text)
 
     def test_exchange_and_received_piece_still_go_to_staff(self):
         for text in ('اكو استبدال اذا ما عجبني؟', 'اريد ارجع القطعة', 'وصلني غلط اكو ترجيع', 'اذا رهم اخذه'):

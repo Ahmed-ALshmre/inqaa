@@ -329,7 +329,10 @@ def _effective_audience(product: dict | None) -> str:
         return explicit
     if is_kids_age:
         inferred = product_links._audience(product)
-        return inferred if inferred in {'girls', 'boys', 'children'} else 'children'
+        if inferred in {'girls', 'boys', 'children'}:
+            return inferred
+        # A child's dress filed under women is still a girl's piece.
+        return {'women': 'girls', 'men': 'boys'}.get(explicit, 'children')
     if explicit in {'women', 'men'}:
         return explicit
     return product_links._audience(product)

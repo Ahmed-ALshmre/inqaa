@@ -72,6 +72,11 @@ def photo_stock(product, lines, text):
     return dict(product, variant_stock=rows) if rows else None
 
 
+_SHOW = r'(?:ا?دز(?:لي|يلي)|ارسل(?:ي|لي|يلي)|اشوف(?:هم|هن|ها|ه)?|شوفيني|وريني|راويني|صورهم|صورهن)'
+SHOW_ME = re.compile(r'(?:(?:اي|نعم|انت|انتي|زين|طيب|بس|هم|ممكن|اريد|خل|خلي|خليني)\s+)*' + _SHOW
+                     + r'(?:\s+(?:(?:خل|خلي|اريد)\s+)?(?:هم|هن|' + _SHOW + r'))*')
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -1436,6 +1441,32 @@ class Responses:
                     type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} {q_no}',
                     question_field='product',
                 )])
+        # «دزلي» / «اريد اشوفهم», or «اي» to our offer of a picture, before any model was chosen:
+        # show what fits, or say nothing fits. A text reply here only promises pictures.
+        offered_photo = bool(accepted and re.search(r'(?:ا|أ)?دز(?:لك|لج)\s+(?:ال)?صور', accepted[-1].get('text') or ''))
+        if (product_unresolved and self.product_photos and not photo_prefix and not state.get('order_id')
+                and (SHOW_ME.fullmatch(clean) or (offered_photo and re.fullmatch(r'(?:اي|نعم|تمام|اوك|يا\s*ريت)', clean)))):
+            rows, known = self.options_for_need(scope, catalog, current, limit=4)
+            unseen = [(p, ph) for p, ph in rows if ph and ph.get('url') and ph['url'] not in sent_image_urls]
+            male_show = self._customer_gender(scope, current, messages) == 'male'
+            if known and unseen:
+                bits = []
+                for item, _ in unseen:
+                    name = customer_copy.fact(item.get('product_name') or '')
+                    try:
+                        bits.append(f'{name} ({customer_copy.chat_amount(pricing.terms(item)[1])})')
+                    except Exception:
+                        bits.append(name)
+                lead, tail = (('تدلل أخي', 'يا موديل عجبك؟') if male_show else ('تدللين حياتي', 'يا موديل عجبج؟'))
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [ph for _, ph in unseen] + [dict(
+                    type='text', text=f'{lead}، هذا المتوفر: ' + '، '.join(bits) + f' 🌷 {tail}',
+                    question_field='product', question_key='product', question_stage='alternatives',
+                    offered_match_ids=[p['product_id'] for p, _ in unseen])])
+            if known and not rows and not any(p.get('question_stage') == 'nothing-fits' for p in accepted[-6:]):
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', question_field='product', question_stage='nothing-fits',
+                    text='حالياً ما عندي موديل متوفر يناسب طلب' + ('ك أخي، تحب أشوفلك عمر أو نوع ثاني؟' if male_show
+                                                                  else 'ج عيوني، تحبين أشوفلج عمر أو نوع ثاني؟'))])
         asking_other_colors = bool(
             re.search(r'(?:غير|ثان[يى]|اخر|أخر|بعد)\s*(?:ال)?لون|(?:اكو|عندكم|عدكم)\s+غير\s+(?:ال)?لون', checkout.normalized(current))
             and not re.search(r'صور[هة]?|دز[يى]|ارسل[يى]|اشوف|ورين[يى]|شوفين[يى]', checkout.normalized(current))
