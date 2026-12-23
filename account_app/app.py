@@ -24,9 +24,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 try:
-    from . import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
+    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
 except ImportError:
-    import vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
+    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
 try:
     from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant, video_frames
     from .media import extract_media, media_type, message_media, known_sticker
@@ -21864,6 +21864,7 @@ if os.environ.get("ENABLE_BACKGROUND_JOBS", "1") == "1" and "pytest" not in sys.
     _background_jobs_started = True
     start_smart_reviewer_thread()
     menger.start_worker(DB_PATH)
+    threading.Thread(target=outage_recovery.loop, args=(sys.modules[__name__],), daemon=True).start()
     ai_jobs.start(DB_PATH, run_ai_job, ai_transport.LIMIT)
 
 
