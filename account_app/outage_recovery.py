@@ -11,27 +11,38 @@ REASON = 'تعذر مؤقت في نموذج الرد'
 WINDOW_HOURS = 12
 MAX_ATTEMPTS = 2
 BATCH = 10
+RECENT_JOBS = 5000
 QUIET_HOURS = range(1, 8)  # Baghdad: nobody is messaged first between 1 and 8 in the morning.
 
 
 def _attempts(db, sender_id, incoming_id):
-    rows = db.execute("SELECT status,payload FROM ai_jobs WHERE sender_id=? AND kind='resume'", (sender_id,)).fetchall()
-    mine = []
-    for status, payload in rows:
-        data = json.loads(payload or '{}')
-        if data.get('outage_recovery') and data.get('incoming_id') == incoming_id:
-            mine.append(status)
-    return len(mine), any(status in {'queued', 'running'} for status in mine)
+    rows = db.execute("SELECT payload FROM ai_jobs WHERE sender_id=? AND kind='resume'", (sender_id,)).fetchall()
+    payloads = [json.loads(payload or '{}') for (payload,) in rows]
+    return sum(bool(data.get('outage_recovery')) and data.get('incoming_id') == incoming_id for data in payloads)
+
+
+def _lost_retries(db, store_id, since):
+    """Customers whose failed turn was to be retried but left neither an answer nor a note."""
+    return [row[0] for row in db.execute(
+        """SELECT DISTINCT j.sender_id FROM ai_jobs j
+           WHERE j.rowid>(SELECT COALESCE(MAX(rowid),0)-? FROM ai_jobs) AND j.store_id=? AND j.created_at>=?
+             AND j.kind='sales_runtime' AND j.result LIKE '%transient_service_failure_retry_scheduled%'
+             AND NOT EXISTS (SELECT 1 FROM human_reviews r WHERE r.sender_id=j.sender_id AND r.reason LIKE ?
+                             AND r.created_at>=?)""",
+        (RECENT_JOBS, store_id, since.timestamp(), REASON + '%', since.isoformat()))]
 
 
 def candidates(module, db, store_id, now=None):
     now = now or datetime.now(module.sales_intelligence.BAGHDAD)
-    cutoff = (now - timedelta(hours=WINDOW_HOURS)).isoformat()
+    since = now - timedelta(hours=WINDOW_HOURS)
+    cutoff = since.isoformat()
     senders = [row[0] for row in db.execute(
         """SELECT sender_id FROM human_reviews WHERE store_id=? AND status='pending' AND reason LIKE ? AND created_at>=?
            GROUP BY sender_id ORDER BY MIN(id)""", (store_id, REASON + '%', cutoff))]
     found = []
-    for sender_id in senders:
+    for sender_id in dict.fromkeys(senders + _lost_retries(db, store_id, since)):
+        if db.execute("SELECT 1 FROM ai_jobs WHERE sender_id=? AND status IN ('queued','running')", (sender_id,)).fetchone():
+            continue
         latest = module.latest_incoming_message(db, sender_id)
         if not latest or str(latest.get('created_at') or '') < cutoff or latest.get('message_type') == 'sticker':
             continue
@@ -43,8 +54,8 @@ def candidates(module, db, store_id, now=None):
             continue
         if not module.is_platform_ai_enabled(db, store_id, sender_id=sender_id) or not module.is_customer_ai_enabled(db, sender_id):
             continue
-        used, running = _attempts(db, sender_id, latest['id'])
-        if used < MAX_ATTEMPTS and not running:
+        used = _attempts(db, sender_id, latest['id'])
+        if used < MAX_ATTEMPTS:
             found.append((sender_id, latest['id'], used))
     return found
 
@@ -102,7 +113,9 @@ def loop(module, interval=120):
             with module.app.app_context():
                 db = module.get_db()
                 stores = [row[0] for row in db.execute(
-                    "SELECT DISTINCT store_id FROM human_reviews WHERE status='pending' AND reason LIKE ?", (REASON + '%',))]
+                    """SELECT store_id FROM human_reviews WHERE status='pending' AND reason LIKE ?
+                       UNION SELECT store_id FROM ai_jobs WHERE rowid>(SELECT COALESCE(MAX(rowid),0)-? FROM ai_jobs)
+                         AND kind='sales_runtime'""", (REASON + '%', RECENT_JOBS))]
                 for store_id in stores:
                     token = module._current_store_id.set(store_id)
                     try:

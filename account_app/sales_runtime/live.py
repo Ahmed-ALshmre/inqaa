@@ -1244,12 +1244,19 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         if stays_active or (result['action'] == 'service_failure' and result.get('retryable')):
             retry_enabled = module.get_app_setting('sales_service_failure_retry_enabled', '1', db, scope.store) != '0'
             if retry_enabled and retry_attempt < 1 and not stays_active:
-                module.ai_jobs.enqueue(
-                    db, scope.store, scope.sender, JOB_KIND,
-                    {'incoming_id': incoming_id, 'retry_attempt': 1, 'use_backup_model': True},
-                    f'{incoming_id}:retry1',
-                    delay=45,
-                )
+                db.commit()
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    # A newer message has its own job; this retry would cancel it and then find
+                    # the conversation changed, leaving both messages without an answer.
+                    if module.latest_incoming_message(db, scope.sender)['id'] != incoming_id:
+                        return dict(ok=True, reason='conversation_changed')
+                    module.ai_jobs.enqueue(
+                        db, scope.store, scope.sender, JOB_KIND,
+                        {'incoming_id': incoming_id, 'retry_attempt': 1, 'use_backup_model': True},
+                        f'{incoming_id}:retry1',
+                        delay=45, commit=False,
+                    )
                 return dict(ok=True, retry_scheduled=True, retryable=True,
                             reason='transient_service_failure_retry_scheduled')
             # Second failure (or retries disabled): send ONE local wait message per incoming_id, then review.

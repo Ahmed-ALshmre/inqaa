@@ -99,6 +99,34 @@ class OutageRecoveryTests(unittest.TestCase):
             m.set_customer_ai_enabled(m.get_db(), self.sender, False, reason='manual')
         self.assertEqual(0, self.tick())
 
+    def test_message_arriving_during_the_failure_keeps_its_own_job(self):
+        m.ai_transport.reset_billing_cooldown()
+        denied = self.model_response(None, status=402)
+        arrived = []
+        def refuse(*args, **kwargs):
+            if not arrived:
+                arrived.append(self.incoming(101, 'طويل'))
+            return denied
+        with patch.object(m.ai_transport, 'post', side_effect=refuse):
+            self.incoming(100, 'احتارت يا واحد انسب للدوام')
+            self.assertEqual('conversation_changed', self.work()[1]['reason'])
+        with m.app.app_context():
+            jobs = m.get_db().execute("SELECT payload FROM ai_jobs WHERE status='queued'").fetchall()
+        self.assertEqual(1, len(jobs))
+        self.assertNotIn('retry_attempt', json.loads(jobs[0][0]))
+        self.answer()
+        self.assertEqual(1, len(self.sent()), self.sent())
+
+    def test_lost_retry_without_a_note_is_recovered(self):
+        self.outage()
+        with m.app.app_context():
+            db = m.get_db()
+            db.execute('DELETE FROM human_reviews')
+            db.commit()
+        # NOON may be before "now"; the window only needs to contain the job.
+        self.assertEqual(1, self.tick())
+        self.assertEqual(0, self.tick())
+
     def test_probe_reads_the_status(self):
         with m.app.app_context():
             for status, back in ((200, True), (402, False), (503, False)):
