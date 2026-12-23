@@ -1931,12 +1931,12 @@ class Responses:
                         src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
                         g_ao = self._customer_gender(scope, current, messages)
                         q_ao = 'يا موديل يعجبك منهم؟' if g_ao == 'male' else 'يا موديل يعجبج منهم؟'
-                        miss = ('مو لهالجنس' if wrong_gender else f'مو متوفر لعمر {asked_age_lbl}')
+                        miss = ('مو لهالجنس' if wrong_gender else f'مو متوفر لعمر {product_variants.age_text(asked_age_y)}')
                         txt_ao = f'{src_nm} {miss}، بس عدنا بدائل متوفرة لهالعمر: {"، ".join(alt_bits)} 🌷 {q_ao}'
                         if (not child_fit.has_cut_data(product)
                                 and child_fit.status(product, asked_age_m, child_size_index.product_age_range(product)) == 'near'):
                             body_q = child_fit.BODY_QUESTION_MALE if g_ao == 'male' else child_fit.BODY_QUESTION
-                            txt_ao = (f'لعمر {asked_age_lbl} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
+                            txt_ao = (f'لعمر {product_variants.age_text(asked_age_y)} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
                                       f'وإذا تريدين {src_nm} نفسه، {body_q}')
                             self._register_fit_question(scope, product, current)
                             written_alt = [dict(type='text', text=txt_ao, question_field='product', question_key='product',
@@ -1985,7 +1985,7 @@ class Responses:
                         near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
                         src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
                         q_ao = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_ao == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
-                        txt_ao = f'{src_nm} مو ضمن قياساته عمر {asked_age_lbl}، وحالياً ما متوفر بديل بالضبط لهالعمر.{near_bit} {q_ao}'
+                        txt_ao = f'{src_nm} مو ضمن قياساته عمر {product_variants.age_text(asked_age_y)}، وحالياً ما متوفر بديل بالضبط لهالعمر.{near_bit} {q_ao}'
                         return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=txt_ao, question_field='product')])
                     alt_recs = choice_alternatives(catalog, age_fb)
                     can_send_alt = bool(self.product_photos and any(

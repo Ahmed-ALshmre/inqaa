@@ -93,6 +93,22 @@ class ConversationTests(unittest.TestCase):
         for text in ('طلع مو نفس الفيديو ارجعه', 'وصلني مو نفس الفيديو اذا ممكن ارجعه', 'اذا مو نفس اللون ابدله'):
             self.assertFalse(prepurchase_return_question(text), text)
 
+    def test_unavailable_age_is_written_correctly(self):
+        for alternative in (False, True):
+            with self.subTest(alternative=alternative):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                if alternative:
+                    self.products.append(dict(self.products[0], product_id='J9', product_name='جاكيت صوف',
+                                              sizes='من 10 الى 14 سنة'))
+                self.entry.media = lambda *_: dict(status='matched', product_ids=['J1'])
+                self.send('', kind='image', refs=['photo'], ad=False)
+                _, parts = self.send('عمر 12 سنه', ad=False)
+                self.assertIn('عمر 12 سنة', self.text(parts))
+                self.assertNotIn('12 سنوات', self.text(parts))
+                self.assertEqual(alternative, 'بدائل' in self.text(parts), self.text(parts))
+
     def test_exchange_and_received_piece_still_go_to_staff(self):
         for text in ('اكو استبدال اذا ما عجبني؟', 'اريد ارجع القطعة', 'وصلني غلط اكو ترجيع', 'اذا رهم اخذه'):
             self.assertFalse(prepurchase_return_question(text), text)
