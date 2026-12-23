@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 from hashlib import sha256
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 
@@ -37,18 +37,32 @@ _LOCK = threading.Lock()
 _DECODE = threading.Semaphore(1)
 
 
+def _unwrapped(url):
+    """The address inside a Facebook or Instagram «leaving» link, which itself shows no picture."""
+    for _ in range(2):
+        parts = urlparse(str(url or ''))
+        if (parts.hostname or '').lower() not in {'l.facebook.com', 'lm.facebook.com', 'l.instagram.com'}:
+            break
+        target = (parse_qs(parts.query).get('u') or [''])[0]
+        if not target.lower().startswith(('http://', 'https://')):
+            break
+        url = target
+    return url
+
+
 def is_page(url):
     host = inbound_media._host(url)
     return bool(host and any(inbound_media._suffix(host, domain) for domain in PAGE_HOSTS))
 
 
 def openable(url, base=''):
+    url = _unwrapped(url)
     return is_page(url) or inbound_media.trusted_source(url, base)
 
 
 def links(text):
     """Social links written inside a message, in order."""
-    found = [hit.group(0).rstrip('.,،؛!?؟') for hit in LINK.finditer(str(text or ''))]
+    found = [_unwrapped(hit.group(0).rstrip('.,،؛!?؟')) for hit in LINK.finditer(str(text or ''))]
     return [url for url in dict.fromkeys(found) if is_page(url)]
 
 
@@ -76,7 +90,7 @@ def tiktok_media(text):
 
 def _download(url, base=''):
     """Follow allowed redirects only. Returns ('image'|'video', bytes, mime), ('page', text, url) or None."""
-    current = _tiktok_page(url)
+    current = _tiktok_page(_unwrapped(url))
     for _ in range(inbound_media.MAX_REDIRECTS + 1):
         if not (is_page(current) or inbound_media.trusted_redirect(current, base)):
             return None
@@ -86,7 +100,7 @@ def _download(url, base=''):
                 location = response.headers.get('Location')
                 if not location:
                     return None
-                current = _tiktok_page(urljoin(current, location))
+                current = _tiktok_page(_unwrapped(urljoin(current, location)))
                 continue
             if response.status_code != 200:
                 return None

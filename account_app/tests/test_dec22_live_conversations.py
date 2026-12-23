@@ -199,6 +199,49 @@ class ConversationTests(unittest.TestCase):
         self.send('هاي بيش', kind='image', refs=['new'], ad=False)
         self.assertIn('قمصلة ثلج', self.text(self.send('عمر ٥ وعمر ٩', ad=False)[1]))
 
+    def ready_to_book(self, offer='حلوة عليها. تحبين أثبتلج الحجز عليها هسة؟'):
+        self.start()
+        self.products[:] = [dict(CATALOG[0], product_id='S1', product_name='بدلة تجريبية', product_type='sets', ad_ids=[],
+                                 sizes='من 1 الى 3 سنة', colors='أسود وكريمي', price='10000', variant_stock=[],
+                                 stock='متوفر', status='active')]
+        self.focus_on('S1')
+        self.send('سنة', ad=False)
+        row = self.db.execute("SELECT id,payload FROM sales_v2_outbox ORDER BY id DESC LIMIT 1").fetchone()
+        said = dict({k: v for k, v in json.loads(row[1]).items() if not k.startswith('question')}, type='text', text=offer)
+        self.db.execute('UPDATE sales_v2_outbox SET payload=? WHERE id=?', (json.dumps(said, ensure_ascii=False), row[0]))
+        self.db.commit()
+        # The model breaks every wording rule: the sale must not depend on it.
+        self.entry.responses.writer = lambda _: [dict(type='text', text='شكد عمر الطفل؟ ودزيلي صورة الموديل')]
+
+    def test_yes_to_the_booking_offer_asks_for_the_delivery_details(self):
+        for yes in ('ي نعم', 'اي نعم', 'اي', 'نعم', 'تمام'):
+            with self.subTest(yes):
+                self.doCleanups()
+                self.setUp()
+                self.ready_to_book()
+                result, out = self.send(yes, ad=False)
+                self.assertEqual('continue', result['action'], result)
+                self.assertRegex(self.text(out), 'رقم الموبايل.*العنوان|العنوان.*رقم الموبايل')
+                self.assertEqual('active', self.entry.store.snapshot(self.scope)['data']['control_mode'])
+
+    def test_asking_what_to_send_gets_the_delivery_details(self):
+        self.ready_to_book()
+        self.send('توصيل شكد', ad=False)
+        self.send('شوكت يوصل', ad=False)
+        self.assertRegex(self.text(self.send('دز رقم عنوان\nها', ad=False)[1]), 'العنوان.*رقم الموبايل')
+        self.assertEqual('active', self.entry.store.snapshot(self.scope)['data']['control_mode'])
+
+    def test_question_not_allowed_now_is_dropped_and_the_answer_kept(self):
+        self.ready_to_book()
+        self.send('توصيل شكد', ad=False)
+        self.send('شوكت يوصل', ad=False)
+        self.entry.responses.writer = lambda _: [
+            dict(type='text', text='القماش ناعم ومرتب على البنوتة. شكد عمر الطفل؟')]
+        result, out = self.send('هاي حلوة', ad=False)
+        self.assertEqual('continue', result['action'], result)
+        self.assertIn('القماش ناعم ومرتب', self.text(out))
+        self.assertNotIn('شكد عمر', self.text(out))
+
     def test_offered_addon_does_not_swallow_other_requests(self):
         track, last = dict(product_name='تراك تجريبي', product_type='tracksuits'), 'من عيوني حياتي، يا لون تختارين لـتراك (رصاصي لو أسود)؟'
         for text in ('اكو نفس البلوز المعروض ويا القمصله', 'اني اريد بلوز', 'اي ثبتي قمصله', 'لا قماصل بناتي اريد',

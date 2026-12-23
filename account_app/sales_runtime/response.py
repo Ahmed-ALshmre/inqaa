@@ -149,6 +149,15 @@ class Responses:
         return hits[0] if len(hits) == 1 else None
 
     @staticmethod
+    def _asks_what_to_send(state, focus, lines, current):
+        """«دز رقم وعنوان» about a piece whose size is known: ready to book, not asking for the shop's address."""
+        aged = state.get('stated_child_age_months')
+        sized = [line for line in lines if line.get('size') or line.get('age_months') is not None or line.get('weight_kg')]
+        ready = len(sized) == len(lines) if lines else isinstance(aged, dict) and aged.get('product_id') == focus
+        return bool(ready and len(current.split()) <= 6 and re.search(
+            r'(?<!\w)(?:دز|ارسل)\w*\s+(?:ال)?رقم\s+و?\s*(?:ال)?عنوان(?!\w)', checkout.normalized(current)))
+
+    @staticmethod
     def _last_named_garment(messages):
         """Garment families the customer last named; a picture sent after that replaces them."""
         for message in reversed(messages[-12:]):
@@ -2450,6 +2459,13 @@ class Responses:
                 and re.search(r'(?:الغي|الغوا|الغو|لغي|الغ[يه]لي)\s+(?:الطلب|الحجز|طلبي)', clean)
                 and not re.search(r'(?:لا|ما|مو)\s+(?:الغي|تلغي|تلغين)', clean)):
             question = None
+        if (question is None and product and not product_unresolved and not feedback and not quote_turn
+                and not state.get('order_id') and not readiness['conditions']
+                and product_albums.stock_state(product) == 'available'
+                and self._asks_what_to_send(state, focus, lines, current)):
+            wanted = [f for f in ('contact.phone', 'contact.address') if not (state.get('contact') or {}).get(f[8:])]
+            question = 'contact.details' if len(wanted) == 2 else wanted[0] if wanted else None
+            stage = 'contact-cue'
         recap = bool(not feedback and (purchase_turn or selected or repeat_selection)
                      and set(requested) <= {'colors', 'sizes'})
         available_fields = set(requested) if requested or contact_turn or acknowledgment else set(FACT_FIELDS)
@@ -4283,6 +4299,22 @@ class Responses:
                     cleaned.append(dict(type='text', text=fallback_ask))
         try:
             return self.validate_parts(cleaned, context, catalog, strict)
+        except ValueError as exc:
+            if question is not None or not str(exc).startswith('reply.question'):
+                return None
+        # Nothing may be asked now: keep what the draft states and drop only its questions.
+        kept = []
+        for part in raw_parts:
+            for sentence in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', part['text']):
+                try:
+                    validate_copy([dict(type='text', text=sentence)], None, context.get('action_results'))
+                except ValueError:
+                    continue
+                kept.append(sentence.strip())
+        if max((len(sentence.split()) for sentence in kept), default=0) < 4:
+            return None  # A bare courtesy would hide an unanswered message.
+        try:
+            return self.validate_parts([dict(type='text', text=' '.join(kept))], context, catalog, strict)
         except ValueError:
             return None
 

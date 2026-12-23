@@ -561,10 +561,11 @@ class Entrypoint:
             contact_now = state.get('contact') or {}
             contact_complete = bool(contact_now.get('phone') and contact_now.get('address'))
             if light_kind == 'ack' and not contact_complete and last_qf not in {'alternatives.photos', 'catalog.show_option'}:
-                from .light_turns import _PRICE_MENTION_RE
+                from .light_turns import _PRICE_MENTION_RE, offers_booking
                 price_shown = bool(
                     last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
                     or _PRICE_MENTION_RE.search(last_text)
+                    or offers_booking(last_text)
                     or state.get('checkout_prompt')
                     or state.get('purchase_event')
                 )

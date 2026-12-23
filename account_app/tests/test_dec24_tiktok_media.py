@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import quote
 
 from account_app import app as m, video_frames
 from account_app.sales_runtime.preview import ImageObserver, media_input
@@ -71,6 +72,18 @@ class TikTokMediaTests(unittest.TestCase):
         with patch.object(video_frames.requests, 'get', side_effect=site(pages)):
             seen = observe(Scope('baraah-kids', 'zernio', 'a', 's'), kind, refs, [])
         self.assertEqual(('matched', ['P1']), (seen['status'], seen['product_ids']))
+
+    def test_link_wrapped_by_messenger_opens_the_post_not_the_leaving_page(self):
+        short = 'https://vt.tiktok.com/ZSabc/'
+        wrapped = f'https://l.facebook.com/l.php?u={quote(short, safe="")}&h=token&s=1'
+        self.assertEqual(('video', [wrapped]), media_input([dict(type='file', payload=dict(url=wrapped))]))
+        self.assertEqual([short], video_frames.links('شوفي ' + wrapped))
+        shots, asked = self.pictures(wrapped, {
+            short: Reply(status=301, location=POST), POST: post_page(**album(PHOTOS[:1])), PHOTOS[0]: Reply(JPEG, 'image/jpeg')})
+        self.assertEqual((1, [short, POST, PHOTOS[0]]), (len(shots), asked))
+        for inside in ('http://169.254.169.254/', 'https://internal.example/a.jpg', 'file:///etc/passwd'):
+            hidden = f'https://l.facebook.com/l.php?u={quote(inside, safe="")}'
+            self.assertNotIn(inside, self.pictures(hidden, {inside: Reply(JPEG, 'image/jpeg')})[1])
 
     def test_waiting_customer_needs_two_agreeing_pictures_only(self):
         looks = []

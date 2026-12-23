@@ -16,14 +16,20 @@ _THANKS_RE = re.compile(
     r'(?:\s+(?:حبيبتي|عيني|حياتي|خيتي|اختي|اخي|جزيلا|جزيلًا|هواي|كلش|كثيرا))?[\s.!؟?،🌷🌹❤❤️🌸🙏😊]*$'
 )
 _ACK_RE = re.compile(
-    r'^(?:تمام|اوك|اوكي|اوكيه|ok|okay|زين|نعم|اي|إي|ايه|ماشي|طيب|حاضر|صار|اي\s+تمام|تمام\s+عيني|'
+    r'^(?:تمام|اوك|اوكي|اوكيه|ok|okay|زين|نعم|ا?ي+(?:\s+نعم)?|إي|ايه|ماشي|طيب|حاضر|صار|اي\s+تمام|تمام\s+عيني|'
     r'تمام\s+حبيبتي|اي\s+حبيبتي|اي\s+عيني|نعم\s+حبيبتي|اوك\s+حبيبتي|اوكي\s+حبيبتي|زين\s+حبيبتي|'
     r'خوش|موافق[هة]?|عادي|اي\s+عادي)[\s.!؟?،🌷🌹❤❤️🌸🙏😊👍👌]*$'
 )
 _PING_RE = re.compile(
     r'^(?:[؟?]+|الو+|الوو+|ها+|هاا+|وينكم|وينج|موجودين|موجوده|ردو+|ردوا|اكو\s+احد|تردون|الو\s+وينكم)[\s.!؟?،🌷🌹❤❤️🌸🙏😊]*$'
 )
+_BOOKING_OFFER_RE = re.compile(r'(?<!\w)(?:ا|ن)(?:ثبت|حجز)\w*[^.؟?\n]*[؟?]\W*$')
 _PRICE_MENTION_RE = re.compile(r'\d+\s*(?:ألف|الف|آلاف|الاف|دينار)|سعر|المجموع|الحساب|توصيل')
+
+
+def offers_booking(text):
+    """«تحبين أثبتلج الحجز؟»: a yes to it means booking, never «which model?»."""
+    return bool(_BOOKING_OFFER_RE.search(checkout.normalized(text)))
 
 
 def classify_light_turn(text: str, media_kind: str = 'text') -> str | None:
@@ -190,6 +196,7 @@ def build_light_reply(kind: str, state: dict, catalog, *, last_reply: dict | Non
         price_shown = bool(
             last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
             or _PRICE_MENTION_RE.search(last_text)
+            or offers_booking(last_text)
             or (state or {}).get('checkout_prompt')
             or (state or {}).get('purchase_event')
         )
