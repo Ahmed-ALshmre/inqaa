@@ -12,11 +12,12 @@ import sys
 import tempfile
 import hashlib
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unicodedata
 import zipfile
 from collections import Counter
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 from urllib.parse import quote, urlencode, urlparse
@@ -3611,11 +3612,11 @@ def update_customer_intelligence(db, sender_id, text):
     }
 
 
-def record_response_usage(db, purpose, model, payload):
+def record_response_usage(db, purpose, model, payload, *, elapsed_ms=None):
     """Diagnostics must never make a valid customer response fail."""
     try:
         ai_efficiency.record_usage(db or get_db(), current_store_id(), purpose, model,
-                                  payload, ai_transport.metrics().get('elapsed_ms', 0))
+                                  payload, ai_transport.metrics().get('elapsed_ms', 0) if elapsed_ms is None else elapsed_ms)
     except (sqlite3.Error, TypeError, ValueError, AttributeError, RuntimeError):
         pass
 
@@ -6622,6 +6623,10 @@ def _verify_vision_match_pairwise(customer_image_url, matched_cand, *, verify_mo
     return True
 
 
+# At most three of the shared AI slots, so other customers are still answered meanwhile.
+VISION_PARALLEL_BATCHES = 3
+
+
 def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_model=None,
                         related_customer_images=(), _tiebreaker=False, _escalated=False) -> dict:
     """إرجاع product_id فقط من Vision بعد مقارنة صورة الزبون بصور المنتجات."""
@@ -6725,8 +6730,10 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
         if "gemini" in str(model_name or "").lower():
             payload["reasoning"] = {"effort": "minimal", "exclude": True}
         batches = vision_payload.request_batches(payload, prefix, groups, suffix)
-        results = []
-        for request_body in batches:
+        main_model = get_ai_model(None, "main_model", MAIN_MODEL)
+
+        def ask(request_body):
+            """One catalogue batch. May run off-thread, so it never uses the shared database connection."""
             post_kwargs = {
                 "headers": {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
                 "json": request_body,
@@ -6734,9 +6741,10 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
             }
             if _escalated:
                 post_kwargs["allow_fallback"] = False
+            used_model, answers = payload['model'], []
             resp = ai_transport.post(OPENROUTER_URL, **post_kwargs)
             if getattr(resp, 'status_code', None) == 404:
-                fallback_model = get_ai_model(None, "main_model", MAIN_MODEL)
+                fallback_model = main_model
                 if not fallback_model or fallback_model == request_body.get("model"):
                     fallback_model = "google/gemini-3.5-flash-lite"
                 if fallback_model != request_body.get("model"):
@@ -6749,20 +6757,32 @@ def confirm_with_vision(customer_image_url: str, candidates: list, *, catalog_mo
                     resp = ai_transport.post(OPENROUTER_URL,
                         headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"},
                         json=retry_body, timeout=45)
-                    payload['model'] = fallback_model
+                    used_model = fallback_model
             resp.raise_for_status()
-            response_data = resp.json()
-            logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(payload['model'], payload['model'])
-            record_response_usage(None, 'vision_match', logged_model, response_data)
-            if (response_data.get('choices') or [{}])[0].get('finish_reason') == 'length':
-                retry = dict(post_kwargs, json=dict(post_kwargs['json'], model=payload['model'], max_tokens=1800),
+            answers.append((resp.json(), ai_transport.metrics().get('elapsed_ms', 0)))
+            if (answers[-1][0].get('choices') or [{}])[0].get('finish_reason') == 'length':
+                retry = dict(post_kwargs, json=dict(post_kwargs['json'], model=used_model, max_tokens=1800),
                              max_attempts=1, allow_fallback=False)
                 resp = ai_transport.post(OPENROUTER_URL, **retry)
                 resp.raise_for_status()
-                response_data = resp.json()
-                record_response_usage(None, 'vision_match', logged_model, response_data)
-                if (response_data.get('choices') or [{}])[0].get('finish_reason') == 'length':
-                    return dict(product_found=False, service_error=True, reason='truncated_vision_response')
+                answers.append((resp.json(), ai_transport.metrics().get('elapsed_ms', 0)))
+            return used_model, answers
+
+        if len(batches) == 1:
+            replies = [ask(batches[0])]
+        else:
+            # The customer waits for all batches; one after another took about a minute.
+            with ThreadPoolExecutor(max_workers=VISION_PARALLEL_BATCHES) as pool:
+                replies = [job.result() for job in
+                           [pool.submit(copy_context().run, ask, request_body) for request_body in batches]]
+        results = []
+        for request_body, (used_model, answers) in zip(batches, replies):
+            payload['model'] = used_model
+            logged_model = ai_transport.DEPRECATED_MODEL_REMAP.get(used_model, used_model)
+            for response_data, elapsed_ms in answers:
+                record_response_usage(None, 'vision_match', logged_model, response_data, elapsed_ms=elapsed_ms)
+            if (response_data.get('choices') or [{}])[0].get('finish_reason') == 'length':
+                return dict(product_found=False, service_error=True, reason='truncated_vision_response')
             batch_candidates = [json.loads(part['text'].split('\n', 1)[1])
                 for part in request_body['messages'][-1]['content']
                 if part.get('type') == 'text' and part.get('text', '').startswith('PRODUCT_CANDIDATE:\n')]

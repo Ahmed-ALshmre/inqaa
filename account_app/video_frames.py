@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 from hashlib import sha256
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -52,9 +52,31 @@ def links(text):
     return [url for url in dict.fromkeys(found) if is_page(url)]
 
 
+def _tiktok_page(url):
+    """A shared TikTok arrives as its player address, which shows nothing without a browser; the post page does."""
+    if not inbound_media._suffix(inbound_media._host(url), 'tiktok.com'):
+        return url
+    post = re.match(r'/(?:player/v1|embed(?:/v\d)?|v|video|(?:share|@[^/]*)/(?:video|photo))/(\d{6,24})(?:[./]|$)',
+                    urlparse(url).path)
+    return f'https://www.tiktok.com/@_/video/{post[1]}' if post else url
+
+
+def tiktok_media(text):
+    """Every picture of a TikTok photo post, or the covers of a TikTok video."""
+    data = re.search(r'<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', text, re.S)
+    try:
+        post = json.loads(data[1])['__DEFAULT_SCOPE__']['webapp.video-detail']['itemInfo']['itemStruct']
+        photos = [photo['imageURL']['urlList'][0] for photo in (post.get('imagePost') or {}).get('images') or []]
+        video = post.get('video') or {}
+        found = photos or [video.get('originCover'), video.get('cover')]
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return []
+    return list(dict.fromkeys(url for url in found if isinstance(url, str) and url))[:MAX_FRAMES]
+
+
 def _download(url, base=''):
     """Follow allowed redirects only. Returns ('image'|'video', bytes, mime), ('page', text, url) or None."""
-    current = url
+    current = _tiktok_page(url)
     for _ in range(inbound_media.MAX_REDIRECTS + 1):
         if not (is_page(current) or inbound_media.trusted_redirect(current, base)):
             return None
@@ -64,7 +86,7 @@ def _download(url, base=''):
                 location = response.headers.get('Location')
                 if not location:
                     return None
-                current = urljoin(current, location)
+                current = _tiktok_page(urljoin(current, location))
                 continue
             if response.status_code != 200:
                 return None
@@ -152,15 +174,16 @@ def pictures(url, base=''):
     try:
         opened = _download(url, base)
         if opened and opened[0] == 'page':
-            targets = page_media(opened[1], opened[2])
+            album = tiktok_media(opened[1]) if inbound_media._suffix(inbound_media._host(opened[2]), 'tiktok.com') else []
+            targets = album or page_media(opened[1], opened[2])
             opened = None
             for target in targets:
                 candidate = _download(target, base) if inbound_media.trusted_redirect(target, base) or is_page(target) else None
                 if not candidate or candidate[0] == 'page':
                     continue
                 shots = frames(candidate[1]) if candidate[0] == 'video' else [candidate[1]]
-                if shots:
-                    result = [_as_url(shot, 'image/jpeg' if candidate[0] == 'video' else candidate[2]) for shot in shots]
+                result += [_as_url(shot, 'image/jpeg' if candidate[0] == 'video' else candidate[2]) for shot in shots]
+                if shots and not album:
                     break
         if opened:
             result = ([_as_url(shot) for shot in frames(opened[1])] if opened[0] == 'video'
@@ -175,13 +198,19 @@ def pictures(url, base=''):
     return result
 
 
-def identify(shots, match, products):
+def identify(shots, match, products, *, quick=False):
     """Match every screenshot. A product counts when it is the only one the video shows.
+
+    quick: a customer is waiting, so the first and last pictures are enough when they agree.
 
     Returns dict(product_ids, confidence, color, unavailable, votes).
     """
     votes, confidence, colors, unavailable, source = {}, {}, set(), False, None
-    for shot in shots:
+    if quick and len(shots) > 2:
+        shots = [shots[0], shots[-1], *shots[1:-1]]
+    for position, shot in enumerate(shots):
+        if quick and position == 2 and len(votes) == 1 and sum(votes.values()) == 2:
+            break
         seen = match(shot, products)
         if not isinstance(seen, dict) or seen.get('service_error') or seen.get('pending'):
             unavailable = True

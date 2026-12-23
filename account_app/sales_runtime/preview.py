@@ -141,7 +141,7 @@ class ImageObserver:
             shots = video_frames.pictures(url, base)
             if not shots:
                 continue
-            seen = video_frames.identify(shots, self.match, products)
+            seen = video_frames.identify(shots, self.match, products, quick=True)
             if not seen['product_ids']:
                 if seen['unavailable']:
                     return dict(status='unavailable')

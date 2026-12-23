@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from account_app import app as m, outage_recovery
 from account_app.tests import test_sales_runtime_live as live_fixtures
 
-NOON = datetime.now(m.sales_intelligence.BAGHDAD).replace(hour=12)
+NOON = datetime.now(m.sales_intelligence.BAGHDAD).replace(hour=11)
 
 
 class OutageRecoveryTests(unittest.TestCase):
@@ -123,7 +123,7 @@ class OutageRecoveryTests(unittest.TestCase):
             db = m.get_db()
             db.execute('DELETE FROM human_reviews')
             db.commit()
-        # NOON may be before "now"; the window only needs to contain the job.
+
         self.assertEqual(1, self.tick())
         self.assertEqual(0, self.tick())
 
