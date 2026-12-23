@@ -181,6 +181,24 @@ class ConversationTests(unittest.TestCase):
         self.entry.media = lambda *_: dict(status='matched', product_ids=[pid], latest_match=pid, product_id=pid)
         self.send('هاي بيش', kind='image', refs=['a'], ad=False)
 
+    def test_two_ages_keep_the_garment_the_customer_asked_for(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[])
+        self.products[:] = [
+            dict(base, product_id='J1', product_name='قمصلة ثلج', product_type='outerwear', sizes='من 4 الى 9 سنة', price='18000'),
+            dict(base, product_id='T1', product_name='تراك سحاب', product_type='tracksuits', sizes='من 2 الى 8 سنوات', price='12000'),
+            dict(base, product_id='T2', product_name='تراك ثلاث قطع', product_type='sets', sizes='من 6 الى 14 سنة', price='16000')]
+        self.focus_on('J1')
+        self.assertIn('قمصلة ثلج', self.text(self.send('عمر ٥ وعمر ٩', ad=False)[1]))
+        self.send('تراك ماكو عدكم', ad=False)
+        said = self.text(self.send('عمر ٥ وعمر ٩', ad=False)[1])
+        self.assertIn('تراك سحاب', said)
+        self.assertIn('تراك ثلاث قطع', said)
+        self.assertNotIn('قمصلة', said)
+        # A new picture outranks the garment named before it.
+        self.send('هاي بيش', kind='image', refs=['new'], ad=False)
+        self.assertIn('قمصلة ثلج', self.text(self.send('عمر ٥ وعمر ٩', ad=False)[1]))
+
     def test_offered_addon_does_not_swallow_other_requests(self):
         track, last = dict(product_name='تراك تجريبي', product_type='tracksuits'), 'من عيوني حياتي، يا لون تختارين لـتراك (رصاصي لو أسود)؟'
         for text in ('اكو نفس البلوز المعروض ويا القمصله', 'اني اريد بلوز', 'اي ثبتي قمصله', 'لا قماصل بناتي اريد',

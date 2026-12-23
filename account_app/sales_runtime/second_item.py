@@ -159,25 +159,42 @@ def two_children_check_part(missing: dict, *, gender: str = 'female') -> dict:
 
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
-                             gender: str = 'female') -> list[dict] | None:
-    """When customer states 2 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py."""
+                             gender: str = 'female', wanted=()) -> list[dict] | None:
+    """When customer states 2 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py.
+
+    wanted: garment families the customer last asked for; «تراك» is never answered with a jacket that fits.
+    """
     ages = product_variants.child_ages(text)
     if len(ages) < 2:
         return None
     ages = ages[:2]
     age_months_list = [round(float(a) * 12) for a in ages]
     cmap = child_size_index.load_cm_age_map(db, store_id)
-    chosen_products = []
-    for am in age_months_list:
-        if product and child_size_index.available_for_age(product, am, cm_map=cmap):
-            chosen_products.append((am, product))
-        else:
+
+    def pick(source, products):
+        chosen = []
+        for am in age_months_list:
+            if source and child_size_index.available_for_age(source, am, cm_map=cmap):
+                chosen.append((am, source))
+                continue
             alts = child_size_index.rank_alternatives(
-                db, store_id, catalog.products, source_product=product, age_months=am, limit=1, cm_map=cmap,
+                db, store_id, products, source_product=source, age_months=am, limit=1, cm_map=cmap,
             )
-            if alts:
-                chosen_products.append((am, alts[0]))
-    if len(chosen_products) < 2:
+            if not alts:
+                return None
+            chosen.append((am, alts[0]))
+        return chosen
+
+    def is_wanted(prod):
+        # A tracksuit may be filed under sets, so its own name counts too.
+        return bool(set(wanted) & {catalog_profile.effective_family(prod),
+                                   *catalog_profile.query_types(prod.get('product_name') or '')})
+
+    chosen_products = None
+    if wanted and not (product and is_wanted(product)):
+        chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_wanted(prod)})
+    chosen_products = chosen_products or pick(product, catalog.products)
+    if not chosen_products:
         return None
 
     # Compute total strictly via pricing.quote!

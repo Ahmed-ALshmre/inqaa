@@ -149,10 +149,24 @@ class Responses:
         return hits[0] if len(hits) == 1 else None
 
     @staticmethod
+    def _last_named_garment(messages):
+        """Garment families the customer last named; a picture sent after that replaces them."""
+        for message in reversed(messages[-12:]):
+            if message.get('actor') != 'customer':
+                continue
+            if kinds := catalog_profile.query_types(message.get('text') or ''):
+                return kinds
+            if message.get('media_kind') in {'image', 'video'}:
+                break
+        return []
+
+    @staticmethod
     def _priced_alternative(catalog, focus, current, messages, accepted):
         """The single other model pictured in our last reply, when the customer only asks «شكد سعره»."""
         if set(requested_fields(current)) != {'price'} or len(current.split()) > 4 or catalog_profile.query_types(current):
             return None
+        if messages and messages[-1].get('media_kind') in {'image', 'video'}:
+            return None  # The price asked for is the one of the picture just sent.
         run = []
         for message in reversed(messages):
             if message.get('actor') == 'customer':
@@ -1410,6 +1424,7 @@ class Responses:
                 self.store.db, scope.store, catalog, product, current,
                 product_photos=self.product_photos, delivery_fee=fee_two,
                 gender=self._customer_gender(scope, current, messages),
+                wanted=self._last_named_garment(messages),
             )
             if two_kids_parts:
                 return self.save(scope, key, reply_key, turn_id, snap['version'], two_kids_parts[:5])
