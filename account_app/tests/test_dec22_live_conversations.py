@@ -8,7 +8,8 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
-from account_app.sales_runtime.known_facts import detect_post_sale_intent
+from account_app.sales_runtime.copy_guard import validate_fulfillment
+from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME
 from account_app.sales_runtime.second_item import _SINGLE_RE
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
@@ -143,6 +144,35 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'], parts)
         for text in ('دزلي الطلب اليوم', 'دزيلي رقمج', 'اي', 'اريد اشوف القماش'):
             self.assertIsNone(SHOW_ME.fullmatch(text), text)
+
+    def test_late_delivery_without_saved_order_reaches_staff(self):
+        for text in ('التوصيل ما اجاني  ليش اتاخرت', 'صار 5ايام اني من يوم السبت حاجزه', 'المندوب ماجاني'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('order_tracking', result.get('reason'), result)
+                self.assertNotIn('آلاف', self.text(parts))
+        for text in ('التوصيل كم يوم', 'اذا الطلب ما اجاني شسوي', 'التوصيل ما جاي مجاني؟', 'صار 5 سنوات عمره'):
+            self.assertFalse(late_delivery_complaint(text), text)
+
+    def test_colour_question_after_models_shown_is_answered(self):
+        self.start()
+        self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+        _, parts = self.send('ما هي الالوان المتوفره', ad=False, kind='image', refs=['unknown'])
+        self.assertIn('هاي الصورة من يا موديل', self.text(parts))
+        self.send('ولد 5 سنوات القمصله', ad=False)
+        _, parts = self.send('شكم لون بيها', ad=False)
+        self.assertNotIn('هاي الصورة من يا موديل', self.text(parts))
+        self.assertIn('قمصلة خضراء', self.text(parts))
+        self.assertIn('لونها أسود', self.text(parts))
+
+    def test_reply_cannot_claim_the_carrier_was_arranged(self):
+        for text in ('ثبتت يم الشركة والمندوب التسليم بعد الـ 3 عصراً', 'صار قياس 13 سنة باللونين مسجل يمي'):
+            with self.assertRaises(ValueError, msg=text):
+                validate_fulfillment([dict(type='text', text=text)], {})
+        validate_fulfillment([dict(type='text', text='المندوب يتصل بيك قبل ما يوصل')], {})
 
     def test_two_children_order_is_never_booked_as_one_piece(self):
         def orders():

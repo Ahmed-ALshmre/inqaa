@@ -11,7 +11,7 @@ from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_return_question
-from .known_facts import detect_post_sale_intent, is_kurdish, kurdish_instruction, update_known_facts
+from .known_facts import detect_post_sale_intent, late_delivery_complaint, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
@@ -357,7 +357,7 @@ class Entrypoint:
                 outcome = dict(action='order_status', state_version=self.store.snapshot(scope)['version'],
                                status=row[0], held_palette=True)
                 return dict(action='order_status', reply=self.responses.prepare(scope, event['id'], outcome))
-        if prior_order or ((tracking or delay_complaint or carrier_request) and looking_for_order and not sending_checkout
+        if prior_order or late_delivery_complaint(text) or ((tracking or delay_complaint or carrier_request) and looking_for_order and not sending_checkout
                            and not explicit_cancellation(text)):
             return self.handoff_service(scope,event['id'],'order_tracking')
         if state.get('order_id') and media_kind == 'text' and conversation_quality.booking_status_question(text):

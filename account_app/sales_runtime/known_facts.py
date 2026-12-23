@@ -31,6 +31,18 @@ def kurdish_instruction(language: str = 'arabic') -> str:
     return 'الزبون يكتب بالكردية: افهم المطلوب ورد بعربي عراقي بسيط جداً وواضح.'
 
 
+_LATE_DELIVERY_RE = re.compile(
+    r'(?<!\w)(?:ال)?(?:توصيل|طلب|طلبي[هة]?|طلبيتي|طلبيه|حجز|حجزي|مندوب)\s+(?:لهسه\s+|لحد\s+هسه\s+|بعده\s+)?'
+    r'(?:ما\s*(?:ا?جاني|ا?جانا|ا?جا|ا?جه)(?!\w)|ليش\s+(?:ا?تاخر|هيج\s+تاخر))'
+    r'|(?<!\w)(?:صار(?:لي|\s+الي|\s+لي)?)\s*(?:\d+|اربع[هة]?|خمس[هة]?|ست[هة]?|سبع[هة]?)\s*(?:ايام|يوم).{0,40}(?:حاجز|موصي|طالب)')
+
+
+def late_delivery_complaint(text: str) -> bool:
+    """The customer waits for something already ordered, even when no order is on record."""
+    clean = checkout.mask_mosul(checkout.normalized(text))
+    return bool(_LATE_DELIVERY_RE.search(clean) and not re.search(r'(?<!\w)(?:اذا|لو)(?!\w)', clean))
+
+
 def detect_post_sale_intent(text: str) -> str | None:
     """Return 'exchange_or_return', 'order_cancellation', 'order_tracking', or None for a customer with a prior order."""
     clean = checkout.mask_mosul(checkout.normalized(text))

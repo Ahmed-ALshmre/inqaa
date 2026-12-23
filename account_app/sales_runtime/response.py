@@ -3496,6 +3496,37 @@ class Responses:
             parts[-1]['shown_alternatives'] = ids
         return parts
 
+    @staticmethod
+    def shown_after_photo_question(catalog, accepted):
+        """Models already offered in the last reply after we asked which model the photo shows."""
+        texts = [part for part in accepted if part.get('type') == 'text']
+        if not texts or not any(part.get('asked_photo_refs') for part in texts[-6:]):
+            return []
+        return [catalog.products[pid] for pid in (texts[-1].get('offered_match_ids') or [])[:3]
+                if pid in catalog.products and catalog.products[pid].get('status', 'active') == 'active']
+
+    def about_shown_models(self, scope, shown, current, messages, stage):
+        """Answer about the models on screen instead of asking about the photo again."""
+        male = self._customer_gender(scope, current, messages) == 'male'
+        with_colors = 'colors' in requested_fields(current) or bool(re.search(r'(?<!\w)(?:ال)?(?:لون|الوان)(?!\w)', checkout.normalized(current)))
+        bits = []
+        for product in shown:
+            name = customer_copy.fact(product.get('product_name') or '')
+            colors = '، '.join(product_variants.colors(product.get('colors') or '')) if with_colors else ''
+            try:
+                price = customer_copy.chat_amount(pricing.terms(product)[1])
+            except (ValueError, TypeError):
+                price = ''
+            detail = '، '.join(item for item in (f'لونها {colors}' if colors else '', f'سعرها {price}' if price else '') if item)
+            bits.append(f'{name} ({detail})' if detail else name)
+        ask = (('هي هاي اللي تريدها؟' if male else 'هي هاي اللي تريديها؟') if len(shown) == 1 else
+               ('ياهو منهم تريد؟' if male else 'ياهو منهم تريدين؟'))
+        part = dict(type='text', text=f'{"، ".join(bits)} 🌷 {ask}', question_field='product', question_key='product',
+                    question_stage=stage, offered_match_ids=[product['product_id'] for product in shown])
+        if len(shown) == 1:
+            part['offered_single_product'] = shown[0]['product_id']
+        return part
+
     def ask_about_photo(self, scope, turn_id, version, catalog, current, messages, accepted, greeting,
                         stage, *, multiple=False, label='', unreadable=False, amounts=None, matched_product_ids=None):
         from .preview import ImageObserver
@@ -3537,6 +3568,9 @@ class Responses:
                             break
                 if already_asked_same_ref:
                     return []
+                shown = self.shown_after_photo_question(catalog, accepted) if not unique_urls else []
+                if shown:
+                    return [self.about_shown_models(scope, shown, current, messages, stage)]
                 rescue_hits = []
                 if self.product_photos:
                     need_rows, need_known = self.options_for_need(scope, catalog, current)
