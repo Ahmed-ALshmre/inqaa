@@ -14880,10 +14880,12 @@ def _finish_customer_webhook_async(fake_body, subscriber_id, platform, outbound_
                 return
             if delivery_state.answered_turn(db, current_store_id(), subscriber_id, saved_id):
                 return {'ok': True, 'reason': 'already_answered'}
-            if outage_recovery.credit_out(sys.modules[__name__], db):
-                if is_platform_ai_enabled(db, current_store_id(), sender_id=subscriber_id) and is_customer_ai_enabled(db, subscriber_id):
-                    create_human_review(db, dict(latest_incoming_message(db, subscriber_id), sender_id=subscriber_id),
-                                        outage_recovery.CREDIT_REASON, notify_telegram=False)
+            # With the AI switched off the usual path is silent already and leaves its own staff note.
+            if (is_platform_ai_enabled(db, current_store_id(), sender_id=subscriber_id)
+                    and is_customer_ai_enabled(db, subscriber_id)
+                    and outage_recovery.credit_out(sys.modules[__name__], db)):
+                create_human_review(db, dict(latest_incoming_message(db, subscriber_id), sender_id=subscriber_id),
+                                    outage_recovery.CREDIT_REASON, notify_telegram=False)
                 return {'ok': True, 'reason': 'ai_credit_out'}
             return _process_manychat_webhook_async_locked(fake_body, subscriber_id, platform,
                                                           outbound_subscriber_id or subscriber_id, incoming_message_id=saved_id)
