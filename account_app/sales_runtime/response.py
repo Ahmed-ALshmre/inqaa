@@ -845,6 +845,11 @@ class Responses:
                 chosen_size = req_sizes[0]
             elif not chosen_size and booked_line.get('size'):
                 chosen_size = booked_line['size']
+            if not chosen_size and up_prod.get('selection_mode') == 'age':
+                known_u = self._known_ages(scope)
+                if len(known_u) == 1 and not child_size_index.available_for_age(up_prod, known_u[0]):
+                    # Say the known age is not made in this model instead of asking an age we already have.
+                    chosen_size = consistency.ages_label(known_u)
             # Validate requested size/color against the upsell product
             size_err = False
             if chosen_size:
@@ -1452,6 +1457,11 @@ class Responses:
                         matches = [dict(product_id=p['product_id'], colors=[]) for p, _ in age_hits]
                 if not matches and focus:
                     matches = alternatives(catalog, focus, recent_cust_text or current, requested=True, history_text=recent_cust_text_all)['matches']
+            if asked_cats_now and matches:
+                # «دزيلي قمصله» is never answered with the tracksuit we offered a moment ago.
+                matches = [m for m in matches if is_garment(catalog.get(m['product_id']), asked_cats_now)] or [
+                    dict(product_id=p['product_id'], colors=[])
+                    for p, _ in self.options_for_need(scope, catalog, current, limit=4)[0] if p['product_id'] != focus]
             pictured = []
             for match in matches:
                 photos = self.product_photos(catalog.get(match['product_id']), match.get('colors') or [])[:1]

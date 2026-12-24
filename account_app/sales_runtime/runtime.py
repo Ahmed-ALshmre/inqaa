@@ -995,7 +995,7 @@ class Runtime:
                     and len(add_media.get('product_ids', [])) == 1 and not constraint(text_now)
                     and not any(not pos for pos in add_media.get('positions', []))
                     and not re.search(r'[؟?]|(?:سعر|شكد|بكم|ارخص|تبديل|بدل|ما\s*(?:اريد|رايد)|لا\s*تضيف|صورت|صور|متوفر|موجود|يمكن|اذا|الغاء|الغي|اشوف|اعرف|انتظر|عرض|خصم|(?<!\w)لو(?!\w))', text_now)
-                    and re.search(r'(?<!\w)و?(?:اريد|رايد|ضيف|ضيفي|ضيفلي|ضيفيلي|اضيفي)(?!\w)', text_now)):
+                    and re.search(r'(?<!\w)و?(?:اريد|رايد|ضيف|ضيفي|ضيفلي|ضيفيلي|اضيفي|(?:ا|ن)?ثبت(?:ي|لي|يلي|ها|يها|ه|يه)?|(?:ا|ن)?حجز(?:ي|لي|يلي|ها|يها|ه|يه)?)(?!\w)', text_now)):
                 pid = add_media['product_ids'][0]
                 if pid in catalog.products and not any(row['product_id'] == pid for row in state['cart']):
                     return dict(action='continue', state_version=snap['version'], post_booking_upsell_reply=dict(
@@ -1182,23 +1182,32 @@ class Runtime:
                     and not explicit_cancellation(text_now)
                     and not checkout.is_existing_order_followup(text_now)):
                 upsell_rows = self.store.db.execute(
-                    "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
+                    "SELECT payload,reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
                     (scope.key,),
                 ).fetchall()
-                active_upsell, upsell_text = None, ''
-                for (raw_u,) in upsell_rows:
+                active_upsell, upsell_text, upsell_key = None, '', None
+                for raw_u, key_u in upsell_rows:
                     try:
                         pu = json.loads(raw_u)
                     except Exception:
                         continue
                     u_meta = pu.get('post_booking_upsell')
                     if isinstance(u_meta, dict) and u_meta.get('order_id') == state.get('order_id') and u_meta.get('product_id'):
-                        active_upsell, upsell_text = u_meta, pu.get('text') or ''
+                        active_upsell, upsell_text, upsell_key = u_meta, pu.get('text') or '', key_u
                         break
                     if pu.get('post_booking_upsell_done_order_id') == state.get('order_id'):
                         active_upsell = None
                         break
-                if (active_upsell and active_upsell['product_id'] in catalog.products
+                # A picture of a third model came after our offer: «ثبتيها» is about that picture.
+                pictured_other = bool(
+                    active_upsell and state.get('focus_source') == 'image' and state.get('focus_product_id')
+                    and state['focus_product_id'] != active_upsell['product_id']
+                    and state['focus_product_id'] not in {row['product_id'] for row in state['cart']})
+                # We talked about something else since the offer: «تمام» answers that, not the add-on.
+                moved_on = bool(active_upsell and upsell_rows[0][1] != upsell_key
+                                and not re.search(r'(?:ا|ن)ضيف|اضاف', checkout.normalized(
+                                    json.loads(upsell_rows[0][0]).get('text') or '')))
+                if (active_upsell and active_upsell['product_id'] in catalog.products and not pictured_other
                         and not leaves_upsell(text_now, catalog.products[active_upsell['product_id']], upsell_text)):
                     clean_u = checkout.normalized(text_now)
                     declines_u = bool(re.search(
@@ -1214,9 +1223,10 @@ class Runtime:
                             or product_variants.weight_answer(text_now)
                             or product_variants.requested(text_now)['colors']
                             or product_variants.requested(text_now)['sizes']
-                            or checkout.is_confirmation(text_now)
+                            or checkout.is_confirmation(text_now) and not moved_on
+                            or not moved_on and re.search(r'(?<!\w)(?:نعم|اي|اوكي?|تمام)(?!\w)', clean_u)
                             or re.search(
-                                r'(?:ضيف|اضيف|اضاف[هة]|اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها)|وي[اه]?\s+(?:ال)?طلب|نعم|اي|اوكي?|تمام'
+                                r'(?:ضيف|اضيف|اضاف[هة]|(?<!\w)(?:اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها))(?!\w)|وي[اه]?\s+(?:ال)?طلب'
                                 r'|نفس\s+(?:ال)?صور[هة]|اللون\s+(?:اللي|الي)\s+بالصور[هة]|(?:هذا|هاي)\s+(?:ال)?لون)',
                                 clean_u,
                             )

@@ -415,6 +415,44 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual({'N1'}, pictures(parts))
         self.assertNotIn('العنوان', self.text(parts))
 
+    def test_jacket_asked_after_booking_is_not_answered_with_the_offered_tracksuit(self):
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', audience='children', sizes='من 5 الى 10 سنة')
+        ask = 'يا لون تختارين لـتراك'
+
+        def booked():
+            self.tearDown()
+            self.setUp()
+            self.start()
+            self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+            self.products[:] = [dict(base, product_id='G1', product_name='قمصلة خضراء', colors='اخضر', price='18000'),
+                                dict(base, product_id='N1', product_name='قمصلة مدرسة', colors='نيلي، اسود', price='17000'),
+                                dict(base, product_id='T1', product_name='تراك 3 قطع', colors='رصاصي، اسود', price='16000',
+                                     product_type='tracksuit')]
+            for row in self.products:
+                row.update(image_url=f"https://catalog.test/{row['product_id']}.jpg", image_urls=[])
+            self.focus_on('G1')
+            self.send('عمر 8 سنوات', ad=False)
+            result, _ = self.send('ثبتها بغداد العامرية شارع المنظمة 07700000001', ad=False)
+            self.assertEqual('booked', result['action'], result)
+            self.seed('شوفي وياج (تراك 3 قطع) بلون (رصاصي، أسود)، تحبين أضيفه ويا شحنتج ويا لون تفضلين؟',
+                      post_booking_upsell=dict(order_id=result['order_id'], product_id='T1', price_iqd=16000))
+
+        for turns in (('دزيلي قمصله',), ('لا رايد قماصل',), ('شكد التوصيل', 'هوايه شويه ديرو بالكم')):
+            with self.subTest(turns):
+                booked()
+                for text in turns:
+                    result, parts = self.send(text, ad=False)
+                    self.assertEqual('continue', result['action'], result)
+                    self.assertNotIn(ask, self.text(parts))
+                    self.assertNotIn('T1', [p.get('product_id') for p in parts])
+                    self.assertNotIn('طلبج الأول مثبت كما هو', self.text(parts))
+        booked()
+        self.focus_on('N1')
+        self.assertNotIn(ask, self.text(self.send('اي ثبتيها لعمر 8', ad=False)[1]))
+        booked()
+        self.assertIn(ask, self.text(self.send('اي ضيفيه', ad=False)[1]))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

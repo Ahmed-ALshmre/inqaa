@@ -276,7 +276,10 @@ def leaves_upsell(text, product, last_reply):
     clean = checkout.normalized(text)
     if asks_other_garment(text, product):
         # «القمصلة رايدتها هدية» and «لا اريد بس القمصلة» still refuse the add-on.
-        return bool(re.search(r'(?<!\w)(?<!لا )(?<!ما )(?:اريد|ريد|اكو|عدكم|عندكم|ثبت\w*)(?!\w)', clean))
+        wanted = re.search(r'(?<!\w)(?<!لا )(?<!ما )(?:اريد|ريد|اكو|عدكم|عندكم|ثبت\w*)(?!\w)', clean)
+        # Anything else about that garment («دزيلي قمصله», «لا رايد قماصل») is a request for it, never a yes to ours.
+        return bool(wanted or not re.search(
+            r'(?<!\w)(?:بس|فقط|كافي|يكفي|شكر\w*|اشكر\w*|مشكور\w*|تسلم\w*|ممنون\w*)(?!\w)|هدي[هة]', clean))
     # We already asked for the add-on's colour; without a colour, age or size, do not ask it again.
     wants = product_variants.requested(text)
     return bool(re.search(r'يا لون تختار(?:ين)?\s+ل', checkout.normalized(last_reply))
