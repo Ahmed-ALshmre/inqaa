@@ -7,10 +7,10 @@ from account_app import app as m, checkout, child_availability, child_size_index
 from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
-from account_app.sales_runtime.intent import prepurchase_return_question, price_labels
+from account_app.sales_runtime.intent import exchange_or_return_request, prepurchase_return_question, price_labels
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
-from account_app.sales_runtime.response import SHOW_ME, Responses
+from account_app.sales_runtime.response import SHOW_ME, Responses, refused_order_complaint
 from account_app.sales_runtime.second_item import _SINGLE_RE, leaves_upsell
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
@@ -519,6 +519,24 @@ class ConversationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'return_fee'):
             validate_copy([dict(type='text', text='وإذا ما والمه تدفعين بس التوصيل 5 آلاف.')], None)
         validate_copy([dict(type='text', text='إذا ما عجبج يرجع مع المندوب بدون ما تدفعين، والفحص كدام المندوب قبل الدفع.')], None)
+
+    def test_received_piece_that_does_not_fit_goes_to_staff(self):
+        for text in ('بلا زحمة القمصلة طلعت جبيرة', 'بس من طلبت كلتو موجود القياس ليش هسة من ردت ابدل كلتو ماكو؟؟',
+                     'وردت ابدلها باصغر بس المندوب ما ياخذها', 'لان الي عندي طلعت جبيرة'):
+            self.assertTrue(exchange_or_return_request(text), text)
+        for text in ('خاف تطلع جبيرة', 'اذا طلعت صغيرة شلون', 'هذا يطلع جبير على عمر 5؟', 'اريد قياس اكبر', 'طلعت حلوة'):
+            self.assertFalse(exchange_or_return_request(text), text)
+
+    def test_reason_for_refusing_an_order_is_not_answered_with_a_price(self):
+        self.start()
+        self.focus_on('J1')
+        follow_up = dict(actor='store', text='معاكم قسم المتابعة\nبلغونا رفضتوا الطلب ممكن اعرف السبب وشنو الخلل؟')
+        self.entry.responses.history_loader = lambda *_: [follow_up]
+        _, parts = self.send('كبيره تلبس ١٢ سنه واني ابني ٨ واكدت عليكم بس تعرفون تاخذون توصيل ٥٠٠٠', ad=False)
+        self.assertIn('سجلت ملاحظتج', self.text(parts))
+        self.assertNotIn('ألف', self.text(parts))
+        # A new wish after the same follow-up stays a sale.
+        self.assertFalse(refused_order_complaint([follow_up, dict(actor='customer', text='القياس كبير، اريد عمر ٨')]))
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

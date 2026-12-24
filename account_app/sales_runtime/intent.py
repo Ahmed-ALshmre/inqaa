@@ -129,6 +129,11 @@ def exchange_or_return_request(text, *, has_order=False):
     value = normalized(text)
     if not value:
         return False
+    # «طلعت كلش جبيرة»، «من ردت ابدلها»: a piece already in hand. «إذا طلعت» is only a worry.
+    if (re.search(r'(?<!\w)(?:و)?طلع(?:ت|تلي|لي)?\s+(?:القياس\s+|كلش\s+|هواي[هة]\s+)?(?:جبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?!\w)'
+                  r'|(?<!\w)و?ردت\s+(?:ابدل|ارجع)\w*', value)
+            and not re.search(r'(?<!\w)(?:اذا|لو|خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
+        return True
     if not has_order and (color_correction(value) or photo_replaces_selection(value) or preferred_clothing_size(value)):
         if not re.search(r'استبدال|تبديل|استرجاع|ارجاع|ترجيع|ارجع(?:ه|ها|هم|هن)?|رجعيلي|رجعولي', value):
             return False

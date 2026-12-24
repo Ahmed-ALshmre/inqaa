@@ -37,6 +37,21 @@ from .recovery import catalog_photo_request, clothing_size_label, skirt_length_r
 from .wording import checkout_question, fact_recovery_parts, format_delivery_time, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
 
 
+def refused_order_complaint(messages):
+    """The size complaint answering our «بلغونا رفضتوا الطلب» follow-up."""
+    said = []
+    for message in reversed(messages):
+        if message.get('actor') != 'customer':
+            break
+        said.append(str(message.get('text') or ''))
+    else:
+        return False
+    text = checkout.normalized('\n'.join(reversed(said)))
+    return bool('رفضتوا الطلب' in checkout.normalized(message.get('text') or '')
+                and re.search(r'(?<!\w)(?:ال)?(?:كبير|جبير|صغير|زغير)[هة]?(?!\w)', text)
+                and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|ممكن|شكد|شنو|شوكت|احجز\w*|ثبت\w*|ابدل\w*|دز\w*|عندكم|عدكم)(?!\w)', text))
+
+
 def question_before_photo(messages):
     """Recover the question a new photo answers, stopping at a real prior answer."""
     for message in reversed(messages[:-1][-8:]):
@@ -1022,6 +1037,12 @@ class Responses:
                 and snap['data'].get('media_observations', {}).get(str(turn_id), {}).get('status') == 'matched'):
             current = question_before_photo(messages)
         clean = checkout.normalized(current).strip(' .،!؟?')
+        if mode == 'continue' and refused_order_complaint(messages):
+            # Why the order was sent back, not a price or size question about a new one.
+            g_ref = self._customer_gender(scope, current, messages)
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=(
+                'حقك علينا أخي ونعتذر منك، سجلت ملاحظتك عن القياس 🌸 وإذا تحب قياس أصغر أو أكبر گلي العمر.' if g_ref == 'male' else
+                'حقج علينا عيوني ونعتذر منج، سجلت ملاحظتج عن القياس 🌸 وإذا تحبين قياس أصغر أو أكبر گوليلي العمر.'))])
         # Pre-purchase Meta Ad FAQ button ("هل يمكنني إرجاع المنتج؟") OR pre-delivery courier-refusal question
         # ("اكو ترجيع بيد مندوب في حال اكو اشكال") when customer has NO existing order:
         # answer directly with the owner's zero-risk door-inspection policy (no post-delivery return/exchange)
