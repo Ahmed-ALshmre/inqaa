@@ -779,6 +779,9 @@ class Entrypoint:
         candidates, need_known = self.responses.options_for_need(scope, catalog, ev_text) if self.responses else ([], False)
         if not candidates and self.responses and age is not None:
             candidates = self.responses._age_matched_photos(catalog, ev_text, [dict(actor='customer', text=ev_text)], limit=3)
+        if snap['data'].get('order_id') and need_known and not candidates:
+            # «بدلة وفستان كروهات» after booking names pieces for the order; «ما عدنا» would be false.
+            return self.handoff_service(scope, event_id, 'booked_cart_requires_order_change_service')
         male = bool(self.responses and self.responses._customer_gender(scope, ev_text) == 'male')
         # Without any stated need a menu of unrelated models is noise: ask instead.
         if not candidates and not need_known and (age is not None or re.search(r'شنو\s+(?:عدكم|عندكم)|موديلات|المتوفر', checkout.normalized(ev_text))):

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from account_app import sales_playbook, app as m, checkout, child_availability, child_size_index, inbound_media, product_variants
+from account_app import app as m, catalog_profile, checkout, child_availability, child_size_index, inbound_media, product_variants, sales_playbook
 from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
@@ -686,6 +686,60 @@ class ConversationTests(unittest.TestCase):
         for text in ('اريد احجز لشخص ثاني', 'اتواصل وياكم باجر', 'اريد واحد مع التراك', 'ممكن واحد بيج',
                      'هل يمكنك إخباري بالمزيد عن إعلانك؟', 'المندوب شخص محترم'):
             self.assertFalse(sales_playbook.human_requested(text), text)
+
+    def test_kut_city_is_not_a_coat(self):
+        for text in ('توصيل للكوت', 'شكد توصيل كوت', 'كوت الحي قرب الجامع', 'الكوت شارع النهر'):
+            self.assertEqual([], catalog_profile.query_types(text), text)
+        for text in ('اريد كوت ولادي', 'بيش الكوت وشكد التوصيل', 'اي كوت هيج عمر ماكو؟', 'يعني الكوت الاحمر ممتوفر'):
+            self.assertEqual(['outerwear'], catalog_profile.query_types(text), text)
+
+    def test_address_after_an_unanswered_colour_says_which_is_sold_out(self):
+        self.counted_jacket()
+        self.send('عمر ٣ سنوات', ad=False)
+        self.seed('تدللين عيوني')
+        writer = lambda _: [dict(type='text', text='تحبين أشوفلج لون أو قياس ثاني متوفر يناسبج؟')]
+        self.entry.responses.writer = writer
+        reply = self.text(self.send('اريد الاحمر والكريمي\nكوت الحي قرب الجامع\n07801234567', ad=False)[1])
+        self.assertIn('الأحمر لعمر 3 سنوات مخلص', reply)
+        self.assertIn('كريمي', reply)
+        self.assertNotIn('مخلص', self.text(self.send('كوت الحي قرب الجامع 07801234567', ad=False)[1]))
+        # The colour was asked while the bot was silent; only the address reaches it now.
+        self.tearDown()
+        self.setUp()
+        self.counted_jacket()
+        self.send('عمر ٣ سنوات', ad=False)
+        self.entry.responses.writer = writer
+        with patch.object(Responses, '_color_gone', lambda *a, **k: None):
+            self.send('الاحمر والكريمي', ad=False)
+        self.assertIn('الأحمر لعمر 3 سنوات مخلص', self.text(self.send('كوت الحي قرب الجامع\n07801234567', ad=False)[1]))
+
+    def test_refusal_after_the_garment_keeps_the_jackets(self):
+        self.assertEqual(['tracksuits'], catalog_profile.excluded_types('تراك سود ماريده'))
+        for text in ('القمصلة حلوة بس ما اريدها جبيرة', 'اريد قمصله لون الجوزي ماحبه'):
+            self.assertEqual(['outerwear'], catalog_profile.query_types(text), text)
+        self.start()
+        self.products[:] = [
+            dict(CATALOG[3], product_id='J1', product_name='قمصلة z', colors='اخضر'),
+            dict(CATALOG[3], product_id='J2', product_name='قمصلة', colors='جوزي', image_url='https://catalog.test/J2.jpg'),
+            dict(CATALOG[3], product_id='J3', product_name='قمصلة مدرسة', colors='نيلي', image_url='https://catalog.test/J3.jpg'),
+            dict(CATALOG[3], product_id='T1', product_name='تراك سحاب', product_type='tracksuits', colors='اسود',
+                 image_url='https://catalog.test/T1.jpg')]
+        self.focus_on('J1')
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.send('عمره ٦ سنوات', ad=False)
+        _, parts = self.send('لون الجوزي ماحبه\nاريد غير لون\nتراك سود ماريده', ad=False)
+        self.assertEqual(['J3'], [p['product_id'] for p in parts if p['type'] == 'image'], self.text(parts))
+        self.assertNotIn('تراك', self.text(parts))
+
+    def test_piece_named_after_booking_is_never_called_unavailable(self):
+        self.start()
+        self.send('هلو', ad=False)
+        snap = self.entry.store.snapshot(self.scope)
+        self.entry.store.apply(self.scope, 'booked', snap['version'], {}, lambda st: st.update(order_id=77) or {})
+        event = self.db.execute('SELECT MAX(id) FROM sales_v2_events').fetchone()[0]
+        with patch.object(Responses, 'options_for_need', lambda *a, **k: ([], True)):
+            result = self.entry._continue_after_unresolved_photo(self.scope, event)
+        self.assertEqual(('human', 'booked_cart_requires_order_change_service'), (result['action'], result['reason']))
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

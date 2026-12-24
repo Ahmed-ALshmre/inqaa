@@ -362,6 +362,15 @@ class Responses:
             return None
         clean = checkout.normalized(current)
         colors = product_variants.requested(current)['colors']
+        from .contact import declarations
+        if not colors and declarations(current, {}):
+            # The address arrives for colours asked earlier and never answered: say which is gone
+            # instead of a vague «لون ثاني؟». Once told, the address is their answer.
+            told = self.store.db.execute("""SELECT 1 FROM sales_v2_outbox WHERE scope=? AND payload LIKE '%مخلص%'
+                LIMIT 1""", (scope.key,)).fetchone()
+            asked = [] if told else [product_variants.requested(text)['colors']
+                                     for text in consistency.customer_texts(self.store.db, scope.key, 6)]
+            colors = next((found for found in asked if found), [])
         families = catalog_profile.query_types(current)
         if (not colors or re.search(r'(?<!\w)(?:غير|بدل|مو|ما|لا|عدا)(?!\w)', clean)
                 or (families and not is_garment(product, families))):

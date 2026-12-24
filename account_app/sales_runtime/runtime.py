@@ -1502,16 +1502,21 @@ class Runtime:
                                          dict(event_id=event_id, excluded=sorted(excluded_cats)), _clear_excluded_cat)
                         snap = self.store.snapshot(scope)
                         state = snap['data']
+                    # «اريد غير لون، تراك ماريده»: another colour of the garment under discussion.
+                    unwanted = rejected_colors(text_now)
+                    same_garment = (sorted(focus_cats) if re.search(r'(?<!\w)(?:ال)?لون(?!\w)', clean_now_cat)
+                                    and not focus_cats & excluded_cats else [])
                     return dict(
                         action='continue',
                         state_version=snap['version'],
                         browsing_photos=dict(
                             category='',
-                            categories=[],
+                            categories=same_garment,
+                            rejected_colors=unwanted,
                             excluded_categories=sorted(excluded_cats),
                             audience=asked_aud_ex,
                             occasions=catalog_profile.query_occasions(text_now),
-                            colors=product_variants.colors(text_now),
+                            colors=[c for c in product_variants.colors(text_now) if c not in unwanted],
                             age_years=age_years_ex,
                             include_caption=True,
                             include_prices=True,

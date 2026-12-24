@@ -280,7 +280,9 @@ def rejected_colors(text):
         after = value[match.end():match.end() + 24]
         if (re.search(r'(?:مو|لا|ما)\s*(?:اريد\s*)?(?:كل[هة]\s*)?(?:ال)?(?:لون\s*)?$', before)
                 or re.search(r'(?<!\w)(?:ب?غير|عدا|باستثناء|سوى|بلا|بدون)\s*(?:(?:ال)?لون\s*)?$', before)
-                or re.match(r'\s+(?:ما\s*اريد(?:ه|ها)?|مو\s+مرغوب|(?:ما|مو|غير)\s*مقبول|ما\s*يعجب(?:ني|ه|ها))(?:\s|[،,.!?؟]|$)', after)):
+                or re.match(r'\s+(?:ما\s*اريد(?:ه|ها)?|مو\s+مرغوب|(?:ما|مو|غير)\s*مقبول|ما\s*يعجب(?:ني|ه|ها))(?:\s|[،,.!?؟]|$)', after)
+                or re.search(r'(?<!\w)(?:ال)?لون\s*(?:ال)?$', before)
+                and re.match(r'\s+(?:ما\s*احبه?ا?|ماحبه?ا?|ماريده?ا?)(?!\w)', after)):
             color = product_variants.ALIASES[match[1]]
             if color not in rejected:
                 rejected.append(color)

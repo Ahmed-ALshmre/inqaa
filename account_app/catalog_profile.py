@@ -54,8 +54,23 @@ _NEGATE_PREFIX_RE = re.compile(
 )
 
 
+def _kut_city(text, hit):
+    """«كوت الحيدرية قرب…» and «توصيل للكوت» name the city of Kut, not a coat."""
+    if hit.group() != 'كوت' or re.match(r'\w', text[hit.end():]):
+        return False
+    before = text[text.rfind('\n', 0, hit.start()) + 1:hit.start()]
+    after = text[hit.end():].split('\n', 1)[0]
+    return bool(re.search(r'(?<!\w)(?:لل|بال|اهل\s+ال|محافظ[هة]\s+(?:ال)?|واسط\s*[/،,-]?\s*(?:ال)?|توصيل\s+(?:ل|الى\s+)?(?:ال)?)$', before)
+                or re.fullmatch(r'\s*(?:(?:ال)?عنوان\w*\s*[:/]?\s*|واسط\s*[/،,-]?\s*)?(?:ال)?', before)
+                and re.search(r'(?<!\w)(?:قرب|حي|شارع|مقابل|يم|محل[هة]|ناحي[هة]|قضاء|قري[هة]|منطق[هة]|مجمع|الحيدري[هة])(?!\w)|[\d٠-٩]{10}', after))
+
+
 def _negated(text, hit):
     before = text[max(0, hit.start() - 24):hit.start()]
+    # «تراك سود ماريده»: the refusal follows the garment and ends the line.
+    if re.match(r'(?:\s+(?!و|(?:ال)?لون)\w+){0,2}\s+(?:ما\s*(?:اريد|احب|نريد)|ماريد|ماحب)(?:ه|ها|هم|هن)\s*[.،!]*\s*$',
+                text[hit.end():].split('\n', 1)[0]):
+        return True
     if not _NEGATE_PREFIX_RE.search(before):
         return False
     # «لا، قماصل بناتي اريد»: the «لا» answers our question; the garment is wanted.
@@ -69,7 +84,7 @@ def query_types(text):
     hits = []
     for kind, pattern in _QUERY_TYPE_PATTERNS.items():
         for hit in re.finditer(pattern, text):
-            if not _negated(text, hit):
+            if not _kut_city(text, hit) and not _negated(text, hit):
                 hits.append((hit.start(), kind))
     hits.sort(key=lambda item: item[0])
     return list(dict.fromkeys(kind for _, kind in hits))
@@ -81,7 +96,7 @@ def excluded_types(text):
     excluded = []
     for kind, pattern in _QUERY_TYPE_PATTERNS.items():
         for hit in re.finditer(pattern, text):
-            if _negated(text, hit):
+            if not _kut_city(text, hit) and _negated(text, hit):
                 if kind not in excluded:
                     excluded.append(kind)
                 break
