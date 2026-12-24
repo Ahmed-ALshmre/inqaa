@@ -157,6 +157,12 @@ def two_children_check_part(missing: dict, *, gender: str = 'female') -> dict:
                 two_children_check=True, two_children_items=missing['items'], question_field='cart.quantity')
 
 
+def is_garment(product, kinds):
+    """Whether the model is one of the garment families; a tracksuit filed under sets counts by its name."""
+    return bool(set(kinds) & {catalog_profile.effective_family(product),
+                              *catalog_profile.query_types(product.get('product_name') or '')})
+
+
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
                              gender: str = 'female', wanted=()) -> list[dict] | None:
@@ -185,14 +191,9 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
             chosen.append((am, alts[0]))
         return chosen
 
-    def is_wanted(prod):
-        # A tracksuit may be filed under sets, so its own name counts too.
-        return bool(set(wanted) & {catalog_profile.effective_family(prod),
-                                   *catalog_profile.query_types(prod.get('product_name') or '')})
-
     chosen_products = None
-    if wanted and not (product and is_wanted(product)):
-        chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_wanted(prod)})
+    if wanted and not (product and is_garment(product, wanted)):
+        chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)})
     chosen_products = chosen_products or pick(product, catalog.products)
     if not chosen_products:
         return None

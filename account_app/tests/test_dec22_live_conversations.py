@@ -242,6 +242,36 @@ class ConversationTests(unittest.TestCase):
         self.assertIn('القماش ناعم ومرتب', self.text(out))
         self.assertNotIn('شكد عمر', self.text(out))
 
+    def test_asking_to_see_tracksuits_never_shows_a_jacket(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[])
+        self.products[:] = [
+            dict(base, product_id='T1', product_name='تراك تطعيم', product_type='sets', sizes='من 2 الى 3 سنوات', price='7000'),
+            dict(base, product_id='T2', product_name='تراك سحاب', product_type='tracksuits', sizes='من 2 الى 8 سنوات', price='15000'),
+            dict(base, product_id='J1', product_name='قمصلة', product_type='outerwear', sizes='72 إلى 84 أشهر', price='12000'),
+            dict(base, product_id='J2', product_name='قمصلة اخضر', product_type='outerwear', sizes='من 4 الى 9 سنة', price='18000')]
+        for row in self.products:
+            row.update(image_url=f"https://catalog.test/{row['product_id']}.jpg", image_urls=[])
+        self.focus_on('T1')
+        self.send('عمره 4 سنوات', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='عدنا لعمر 4 سنوات تراك بـ 15 ألف، وقمصلة اخضر بـ 18 ألف 🌷')]
+        self.send('شنو عدكم بعد', ad=False)
+        shown = {part.get('product_id') for part in self.send('تراكات بس اشوفهم', ad=False)[1] if part['type'] == 'image'}
+        self.assertEqual({'T2'}, shown)
+
+    def test_month_range_keeps_one_unit(self):
+        from account_app.sales_runtime.wording import natural_weight_wording
+        for text, said in (('قياساته 72 إلى 84 أشهر', 'قياساته 6 إلى 7 سنوات'), ('من 6 الى 24 شهر', 'من 6 الى 24 شهر'),
+                           ('من 12 شهر إلى 36 شهر', 'من 1 إلى 3 سنوات'), ('متوفر 84 شهر', 'متوفر 7 سنوات')):
+            self.assertEqual(said, natural_weight_wording(text))
+
+    def test_sure_yes_is_a_confirmation(self):
+        from account_app import checkout
+        for text in ('اكيد نعم', 'اكيد', 'نعم اكيد'):
+            self.assertTrue(checkout.is_confirmation(text), text)
+        for text in ('اكيد؟', 'اكيد لا', 'مو اكيد', 'اكيد متوفر'):
+            self.assertFalse(checkout.is_confirmation(text), text)
+
     def test_offered_addon_does_not_swallow_other_requests(self):
         track, last = dict(product_name='تراك تجريبي', product_type='tracksuits'), 'من عيوني حياتي، يا لون تختارين لـتراك (رصاصي لو أسود)؟'
         for text in ('اكو نفس البلوز المعروض ويا القمصله', 'اني اريد بلوز', 'اي ثبتي قمصله', 'لا قماصل بناتي اريد',

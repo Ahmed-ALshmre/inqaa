@@ -1227,7 +1227,7 @@ class Runtime:
                         clean_u,
                     ))
                     if declines_u or (gives_choice_u and not re.search(
-                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|(?:دز|ارسل|شوف|ورين|ممكن)\w*\s*صور|بشرط|اذا|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
+                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|(?:دز|ارسل|شوف|ورين|ممكن)\w*\s*صور|بشرط|اذا|شنو|شلون|تفسر|افتهم|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
                         return dict(
                             action='continue',
                             state_version=snap['version'],
@@ -1733,7 +1733,9 @@ class Runtime:
                 )
             )
             pitched_photo_want = bool(
-                (recent_pitched_ids or staff_pitched_other)
+                # «تراكات بس اشوفهم»: a garment named in the plural means its models, not the current one.
+                (recent_pitched_ids or staff_pitched_other or re.search(
+                    r'(?<!\w)(?:ال)?(?:تراكات|قماصل|قمصلات|فساتين|اطقم|جاكيتات|بدلات|سوتات)(?!\w)', text_now_norm_w))
                 and not decline and not captured.get('fields')
                 and re.search(
                     r'(?<!\w)(?:وين[هة]|وينها|وينهم|اشوف[هة]?|اشوفها|اشوفهم|شوفو|شوفوا|اريد\s+اشوف|ممكن\s+اشوف|صورهم|(?:دز|دزي|دزيلي|دزلي|دزهم|دزيهم|ارسل|ارسلي|ارسلهم)\s*(?:ال)?صور[هة]?|ممكن\s+صورهم|وريني|راويني|شوفيني|الموديل\s+الثاني)(?!\w)',

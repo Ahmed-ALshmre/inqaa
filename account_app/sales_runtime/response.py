@@ -25,7 +25,7 @@ from .known_facts import (
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
 from .second_item import (
-    build_second_item_offer_parts, build_two_children_parts,
+    build_second_item_offer_parts, is_garment, build_two_children_parts,
     declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -745,7 +745,7 @@ class Responses:
                     avail_sz_txt = '، '.join(dict.fromkeys(s for s in human_szs if s))
                     range_bit = f' (المتوفر حالياً: {avail_sz_txt})' if avail_sz_txt else ''
                 else:
-                    avail_sz_txt = customer_copy.fact(up_prod.get('sizes') or '')
+                    avail_sz_txt = customer_copy.fact(up_prod.get('sizes') or '', 'sizes')
                     range_bit = f' (قياساته {avail_sz_txt})' if avail_sz_txt else ''
                 txt = (f'حبيبي قياس {chosen_size} ما متوفر حالياً بـ{up_name}{range_bit}، تحب أضيفلك قياس ثاني منه ويا طلبك لو نخلي طلبك الأول كما هو؟ 🌷'
                        if g_u == 'male'
@@ -1246,6 +1246,7 @@ class Responses:
                 if pid and pid != focus and pid in catalog.products
                 and catalog.products[pid].get('status', 'active') == 'active'
                 and product_albums.stock_state(catalog.products[pid]) == 'available'
+                and (not asked_cats_now or is_garment(catalog.products[pid], asked_cats_now))
             ]
             if pitched_ids:
                 matches = [dict(product_id=pid, colors=[]) for pid in pitched_ids[:4]]
@@ -3027,7 +3028,8 @@ class Responses:
                     if pid_c == focus or prod_c.get('status', 'active') != 'active' or product_albums.stock_state(prod_c) != 'available':
                         continue
                     pname_c = checkout.normalized(prod_c.get('product_name') or '').strip()
-                    if len(pname_c) >= 5 and pname_c in reply_blob and pid_c not in pitched_ids:
+                    if (len(pname_c) >= 5 and pname_c in reply_blob and pid_c not in pitched_ids
+                            and not self._generic_name(catalog, pid_c)):
                         pitched_ids.append(pid_c)
             if pitched_ids:
                 text_parts_pitch[-1]['pitched_product_ids'] = pitched_ids[:4]

@@ -17,6 +17,7 @@ WEIGHT_RANGE = re.compile(r'(\d+(?:[.٫]\d+)?)\s*كيلو\s*(إلى|الى|لح�
 
 _PARENS_MONTHS_RE = re.compile(r'\s*\(\s*(?:1[2-9]|[2-9]\d|1\d{2})\s*(?:شهر|اشهر|أشهر)\s*\)')
 _BARE_YEAR_MONTHS_RE = re.compile(r'(?<!\d)(12|24|36|48|60|72|84|96|108|120)\s*(?:شهر|اشهر|أشهر)(?!\w)')
+_MONTH_RANGE_RE = re.compile(r'(?<!\d)(\d{1,3})(\s*(?:شهر|اشهر|أشهر))?(\s*(?:إلى|الى|لحد|[-–—])\s*)(\d{1,3})(\s*(?:شهر|اشهر|أشهر))(?!\w)')
 _YEAR_MONTHS_MAP = {
     '12': 'سنة', '24': 'سنتين', '36': '3 سنوات', '48': '4 سنوات', '60': '5 سنوات',
     '72': '6 سنوات', '84': '7 سنوات', '96': '8 سنوات', '108': '9 سنوات', '120': '10 سنوات',
@@ -34,6 +35,10 @@ def format_delivery_time(window, *, suffix=''):
     return f'{prefix}{text}{tail}.' if not suffix else f'{prefix}{text}{tail}'
 
 
+def _years_wording(text):
+    return _BARE_YEAR_MONTHS_RE.sub(lambda m: _YEAR_MONTHS_MAP.get(m[1], m[0]), text)
+
+
 def natural_weight_wording(text):
     """Use the spoken unit once per range, and keep kids age labels in natural Iraqi years."""
     text = WEIGHT_UNIT.sub(lambda match: (' ' if match.start() and text[match.start() - 1].isdigit() else '') + 'كيلو', text)
@@ -43,7 +48,15 @@ def natural_weight_wording(text):
     text = re.sub(r'(?<!\w)(النمر|نمر|نمرة|نمره)(?=\s*(?:\d|من|متوفر))',
                   lambda match: 'القياسات' if match[1] == 'النمر' else 'قياسات' if match[1] == 'نمر' else 'قياس', text)
     text = _PARENS_MONTHS_RE.sub('', text)
-    text = _BARE_YEAR_MONTHS_RE.sub(lambda m: _YEAR_MONTHS_MAP.get(m[1], m[0]), text)
+    # «72 إلى 84 أشهر» is one range: both ends change unit together or neither does.
+    pieces, end = [], 0
+    for hit in _MONTH_RANGE_RE.finditer(text):
+        low, high = int(hit[1]), int(hit[4])
+        whole = low % 12 == high % 12 == 0 and 0 < low < high
+        years = f'{low // 12}{hit[3]}{high // 12} ' + ('سنوات' if high <= 120 else 'سنة') if whole else hit[0]
+        pieces += [_years_wording(text[end:hit.start()]), years]
+        end = hit.end()
+    text = ''.join(pieces) + _years_wording(text[end:])
     return re.sub(r'(?<!\w)كيلو(?:[ \t]+كيلو)+(?!\w)', 'كيلو', text)
 
 
