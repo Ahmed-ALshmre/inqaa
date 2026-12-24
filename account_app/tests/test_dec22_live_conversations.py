@@ -453,6 +453,20 @@ class ConversationTests(unittest.TestCase):
         booked()
         self.assertIn(ask, self.text(self.send('اي ضيفيه', ad=False)[1]))
 
+    def test_yes_booking_said_as_a_noun_is_a_purchase(self):
+        for text in ('نعم تثبيت', 'اي تثبيت الطلب', 'نعم حجز', 'تثبيت', 'اريد تثبيت الحجز'):
+            self.assertTrue(checkout.explicit_purchase(text), text)
+        for text in ('ماكو تثبيت', 'لا تثبيت', 'شلون التثبيت', 'تثبيت بعدين', 'حجز لو توصيل'):
+            self.assertFalse(checkout.explicit_purchase(text), text)
+        self.start()
+        self.products[0].update(colors='اخضر', sizes='من 4 الى 9 سنوات')
+        self.focus_on('J1')
+        self.send('متوفر لعمر 6 سنوات', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.send('نعم تثبيت', ad=False)
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        self.assertEqual(['J1'], [line['product_id'] for line in cart])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
