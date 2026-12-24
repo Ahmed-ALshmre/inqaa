@@ -396,6 +396,25 @@ class ConversationTests(unittest.TestCase):
         cart = self.entry.store.snapshot(self.scope)['data']['cart']
         self.assertEqual(['B1'], [line['product_id'] for line in cart])
 
+    def test_refused_only_colour_gets_other_models_not_the_address(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', audience='children', sizes='من 5 الى 10 سنة')
+        self.products[:] = [dict(base, product_id='G1', product_name='قمصلة خضراء', colors='اخضر', price='18000'),
+                            dict(base, product_id='N1', product_name='قمصلة مدرسة', colors='نيلي', price='17000'),
+                            dict(base, product_id='S1', product_name='قمصلة بيبي', colors='نيلي', price='10000', sizes='من 1 الى 4 سنوات')]
+        for row in self.products:
+            row.update(image_url=f"https://catalog.test/{row['product_id']}.jpg", image_urls=[])
+        self.focus_on('G1')
+        self.send('اريد لعمر ٧ سنوات', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='عندي موديلات للمدرسة تناسب عمره، تحبين أدزلج صورهن؟ 🌷')]
+        self.assertNotIn('ذوقج', self.text(self.send('الأخضر مامقبول بالمدرسه', ad=False)[1]))
+        pictures = lambda parts: {p.get('product_id') for p in parts if p['type'] == 'image'}
+        self.assertEqual({'N1'}, pictures(self.send('اي ولله ياريت', ad=False)[1]))
+        _, parts = self.send('اريد لون بيجي او نيلي اذا متوفر', ad=False)
+        self.assertEqual({'N1'}, pictures(parts))
+        self.assertNotIn('العنوان', self.text(parts))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

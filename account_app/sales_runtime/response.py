@@ -82,6 +82,7 @@ NAMED_PHOTO = re.compile(r'(?=.*صور)(?:(?:ممكن|اريد|بس|اي|نعم|
                          r'|(?:ال)?صور(?:[هة]|ته|تها)?|(?:ال)?(?:تراك|قمصل[هة]|فستان|طقم|جاكيت|بدل[هة]|موديل))(?:\s+|$))+')
 
 
+YES_PLEASE = re.compile(r'(?:اي|نعم|تمام|اوكي?|يا ?ريت|اكيد|ممكن)(?: (?:و ?الله|ولله|يا ?ريت|عيني|عيوني|حبيبتي|عفي[هة]|فدو[هة]|اكيد|رجاء|بلا زحم[هة]))*')
 # «بس هذني موديلات عدكم؟»: asks whether anything beyond the shown pictures exists.
 ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|هاي|هذي|هذن)(?!\w).{0,12}(?:موديل|مديل|مودل|مدل|عدكم|عندكم|موجود|متوفر)')
 STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|الحساب|كله|كلها) )?(?:هو )?(?:يعني |يصير |تصير |صير |يطلع |تطلع |المجموع |الحساب )'
@@ -1700,6 +1701,17 @@ class Responses:
         # «دزلي» / «اريد اشوفهم», or «اي» to our offer of a picture, before any model was chosen:
         # show what fits, or say nothing fits. A text reply here only promises pictures.
         offered_photo = bool(accepted and re.search(r'(?:ا|أ)?دز(?:لك|لج)\s+(?:ال)?صور', accepted[-1].get('text') or ''))
+        # «عندي موديلات للمدرسة، تحبين أدزلج صورهن؟» then «اي ياريت»: send them, never promise again.
+        if (product and offered_photo and self.product_photos and not photo_prefix and not state.get('order_id')
+                and re.search(r'موديلات|بدائل|بديل|موديل\s+ثاني', accepted[-1].get('text') or '')
+                and YES_PLEASE.fullmatch(clean)):
+            rows = [(p, ph) for p, ph in self.options_for_need(scope, catalog, current, limit=8)[0]
+                    if ph and p['product_id'] != focus]
+            if 'مدرس' in accepted[-1]['text']:
+                rows.sort(key=lambda row: 'مدرس' not in (row[0].get('product_name') or ''))
+            if rows:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], self._offer_rows(
+                    rows[:3], self._customer_gender(scope, current, messages) == 'male'))
         if (product_unresolved and self.product_photos and not photo_prefix and not state.get('order_id')
                 and (SHOW_ME.fullmatch(clean) or (offered_photo and re.fullmatch(r'(?:اي|نعم|تمام|اوك|يا\s*ريت)', clean)))):
             rows, known = self.options_for_need(scope, catalog, current, limit=4)
@@ -2280,7 +2292,10 @@ class Responses:
         # Task 4.2: Requested color out of stock on focused product -> offer available colors of same model
         # AND/OR 2-3 genuinely in-stock alternative products with photos!
         if (product and not state.get('order_id') and not photo_prefix and not quote_turn
-                and not photo_choice and not any(l.get('color') for l in lines)
+                and not photo_choice
+                # The only colour a model has was filled in by us, not chosen by the customer.
+                and not any(l.get('color') and not (l['product_id'] == focus and len(product_variants.colors(product.get('colors'))) == 1)
+                            for l in lines)
                 and not re.search(r'غير\s+لون|الوان\s+(?:ثاني|اخر|غير)', clean)
                 and store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)):
             asked_cols = product_variants.requested(current)['colors']
@@ -2301,6 +2316,9 @@ class Responses:
                 if missing_cols and len(missing_cols) == len(asked_cols):
                     req_age_y = product_variants.child_age(current)
                     req_age_m = round(float(req_age_y) * 12) if req_age_y is not None else None
+                    ages_co = self._known_ages(scope)
+                    if req_age_m is None and len(ages_co) == 1:
+                        req_age_m = ages_co[0]
                     alt_cands = child_size_index.rank_alternatives(
                         self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
                         source_product=product, age_months=req_age_m,
@@ -2328,7 +2346,7 @@ class Responses:
                     alt_bit = f' وعندنا بدائل متوفرة: {"، ".join(alt_bits)}' if alt_bits else ''
                     if same_col_bit or alt_bit:
                         q_co = 'ياهو يعجبك أكثر؟' if g_co == 'male' else 'ياهو يعجبج أكثر؟'
-                        txt_co = f'لون {missing_cols[0]} غير متوفر حالياً في {src_nm}،{same_col_bit}{alt_bit} 🌷 {q_co}'
+                        txt_co = f'لون {" و".join(missing_cols[:3])} غير متوفر حالياً في {src_nm}،{same_col_bit}{alt_bit} 🌷 {q_co}'
                         part_co = dict(
                             type='text', text=txt_co,
                             question_field=f'product.{focus}.color' if stocked_cols else 'product',

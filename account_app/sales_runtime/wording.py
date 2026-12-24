@@ -2,6 +2,7 @@
 import re
 
 from .. import checkout, customer_copy, product_variants
+from .intent import rejected_colors
 
 
 SLOT = re.compile(r'\{\{([a-z_]+)\}\}')
@@ -275,7 +276,7 @@ def fact_recovery_parts(context):
     selected_color = selected['colors'][0] if len(selected['colors']) == 1 else ''
     selected_size = selected['sizes'][0] if len(selected['sizes']) == 1 else ''
     if progress.get('selection_recorded') and selected_color and not feedback and not context.get('stock_conflict'):
-        if not requested:
+        if not requested and not rejected_colors(message):
             lines.append(f'عاش ذوقج عيوني، اختيار اللون {selected_color} كلش حلو ومرتب.')
     if feedback and feedback.get('field') in {'color', 'size'} and feedback.get('requested'):
         selected_value = customer_copy.fact(feedback['requested'])
