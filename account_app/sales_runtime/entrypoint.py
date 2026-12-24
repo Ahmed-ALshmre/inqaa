@@ -21,7 +21,7 @@ from .second_item import wants_other_colour
 from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
-from .. import checkout, product_albums, product_variants, variant_inventory
+from .. import checkout, child_size_index, product_albums, product_variants, variant_inventory
 
 
 class Entrypoint:
@@ -646,6 +646,14 @@ class Entrypoint:
                     break
         gender = self.responses._customer_gender(scope, '', []) if self.responses else 'female'
         parts = build_light_reply(light_kind, state, catalog, last_reply=last_reply, ad_product=ad_product, gender=gender)
+        # «تمام» while the model in focus does not come in the child's age: there is nothing to book yet.
+        if (light_kind == 'ack' and self.responses and self.responses.product_photos
+                and not state.get('cart') and not state.get('order_id')):
+            ages, focused = self.responses._known_ages(scope), catalog.products.get(state.get('focus_product_id'))
+            if focused and len(ages) == 1 and not child_size_index.available_for_age(focused, ages[0]):
+                rows = [(p, ph) for p, ph in self.responses.options_for_need(scope, catalog, '')[0] if ph]
+                if rows:
+                    parts = self.responses._offer_rows(rows, gender == 'male')
         if not parts:
             return dict(action='skipped', event_id=event_id, light_turn=light_kind)
 

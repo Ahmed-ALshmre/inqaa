@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from account_app import app as m, checkout, child_availability, inbound_media, product_variants
+from account_app import app as m, checkout, child_availability, child_size_index, inbound_media, product_variants
 from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
@@ -466,6 +466,59 @@ class ConversationTests(unittest.TestCase):
         self.send('نعم تثبيت', ad=False)
         cart = self.entry.store.snapshot(self.scope)['data']['cart']
         self.assertEqual(['J1'], [line['product_id'] for line in cart])
+
+    def test_ages_that_do_not_fit_are_never_booked_or_offered(self):
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', audience='children', size_system='age', selection_mode='age')
+        rows = [dict(base, product_id='G1', product_name='قمصلة خضراء', colors='اخضر', price='18000', sizes='من 5 الى 9 سنوات'),
+                dict(base, product_id='B1', product_name='قمصلة بيبي', colors='نيلي', price='10000', sizes='من 1 الى 4 سنوات'),
+                dict(base, product_id='K1', product_name='جاكيت صوف', colors='ابيض', price='16000', sizes='من 10 الى 12 سنة'),
+                dict(base, product_id='T1', product_name='تراك 3 قطع', colors='اسود', price='16000', sizes='من 6 الى 14 سنة',
+                     product_type='tracksuit')]
+
+        def fresh(writer='تدللين عيوني.'):
+            self.tearDown()
+            self.setUp()
+            self.start()
+            self.products[:] = [dict(row, image_url=f"https://catalog.test/{row['product_id']}.jpg", image_urls=[]) for row in rows]
+            self.focus_on('G1')
+            say(writer)
+
+        def say(text):
+            self.entry.responses.writer = lambda _: [dict(type='text', text=text)]
+
+        pictures = lambda parts: {p.get('product_id') for p in parts if p['type'] == 'image'}
+        # «تمام» while the pictured jacket does not come in the age: show what fits, no address yet.
+        fresh('لعمر سنة متوفر الطقم بسعر 15 ألف.')
+        self.send('سنة', ad=False)
+        self.seed('لعمر سنة متوفر الطقم بسعر 15 ألف.')
+        _, parts = self.send('تمام', ad=False)
+        self.assertNotIn('العنوان', self.text(parts))
+        self.assertEqual({'B1'}, pictures(parts))
+        # «ياريت» to models offered for 12, from a father.
+        fresh()
+        self.send('١٢', ad=False)
+        self.seed('إذا 12 سنة قياساتها لحد 9 سنوات، تحبين أشوفلج موديلات ثانية ترهم لعمر 12.')
+        _, parts = self.send('ياريت\nبالمناسبه اني والد\nمو ام', ad=False)
+        self.assertLessEqual({'K1'}, pictures(parts))
+        self.assertNotIn('B1', pictures(parts))
+        self.assertIn('أخي', self.text(parts))
+        # A refused tracksuit for 14 is not replaced by toddler sets.
+        fresh()
+        self.send('العمر 14الوزن50الطول130 اريد قاط كامل', ad=False)
+        _, parts = self.send('لا تراك ما اريد', ad=False)
+        self.assertEqual(set(), pictures(parts))
+
+    def test_nearest_age_is_never_the_age_we_just_said_we_lack(self):
+        row = dict(product_id='A', product_name='تراك', status='active', stock='متوفر', selection_mode='age',
+                   size_system='age', sizes='من 1 الى 6 سنوات',
+                   variant_stock=[dict(color='أحمر', size='36 شهر', quantity=2), dict(color='أحمر', size='18 شهر', quantity=0)])
+        self.assertEqual('3 سنوات', child_size_index.closest_available_age_hint({'A': row}, 18))
+
+    def test_refused_piece_never_costs_the_delivery(self):
+        with self.assertRaisesRegex(ValueError, 'return_fee'):
+            validate_copy([dict(type='text', text='وإذا ما والمه تدفعين بس التوصيل 5 آلاف.')], None)
+        validate_copy([dict(type='text', text='إذا ما عجبج يرجع مع المندوب بدون ما تدفعين، والفحص كدام المندوب قبل الدفع.')], None)
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

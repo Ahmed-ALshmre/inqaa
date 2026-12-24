@@ -1112,7 +1112,8 @@ class Responses:
                 return dict(action='skipped')
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('browsing_photos') and self.product_photos:
-            parts = self.browsing_photos(catalog, outcome['browsing_photos'])
+            parts = self.browsing_photos(catalog, outcome['browsing_photos'],
+                                         self._customer_gender(scope, current, messages))
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('clearance_unavailable'):
             parts = [dict(type='text', text='عرض القطعة الثانية تغيّر هسه، ونكدر نكمّل على الأولى اللي اخترتيها.')]
@@ -1721,10 +1722,14 @@ class Responses:
         # show what fits, or say nothing fits. A text reply here only promises pictures.
         offered_photo = bool(accepted and re.search(r'(?:ا|أ)?دز(?:لك|لج)\s+(?:ال)?صور', accepted[-1].get('text') or ''))
         # «عندي موديلات للمدرسة، تحبين أدزلج صورهن؟» then «اي ياريت»: send them, never promise again.
-        if (product and offered_photo and self.product_photos and not photo_prefix and not state.get('order_id')
-                and re.search(r'موديلات|بدائل|بديل|موديل\s+ثاني', accepted[-1].get('text') or '')
-                and YES_PLEASE.fullmatch(clean)):
-            rows = [(p, ph) for p, ph in self.options_for_need(scope, catalog, current, limit=8)[0]
+        offered_models = bool(accepted and (offered_photo or re.search(r'(?:ا|أ)?شوف(?:لك|لج)', accepted[-1].get('text') or ''))
+                              and re.search(r'موديلات|بدائل|بديل|موديل\s+ثاني', accepted[-1].get('text') or ''))
+        if (product and offered_models and self.product_photos and not photo_prefix and not state.get('order_id')
+                and any(YES_PLEASE.fullmatch(line.strip(' .،!؟?')) for line in clean.split('\n'))):
+            # «ترهم لعمر 12»: the age we offered for, when the customer wrote only the number.
+            pitched_age = product_variants.child_age(accepted[-1]['text']) if not self._known_ages(scope) else None
+            need = f'{current}\nعمر {product_variants.age_text(pitched_age)}' if pitched_age else current
+            rows = [(p, ph) for p, ph in self.options_for_need(scope, catalog, need, limit=8)[0]
                     if ph and p['product_id'] != focus]
             if 'مدرس' in accepted[-1]['text']:
                 rows.sort(key=lambda row: 'مدرس' not in (row[0].get('product_name') or ''))
@@ -3314,7 +3319,7 @@ class Responses:
         what = f'لـ{label}' if label else 'لهاللون' if colors else 'لهالموديل'
         return dict(type='text', text=f'هسه ما عدنا صور {what} حتى أدزها.')
 
-    def browsing_photos(self, catalog, request):
+    def browsing_photos(self, catalog, request, gender='female'):
         requested_cats = list(dict.fromkeys(request.get('categories') or ([request['category']] if request.get('category') else [])))
         excluded_cats = set(request.get('excluded_categories') or ())
         rej_colors = set(request.get('rejected_colors') or ())
@@ -3355,6 +3360,11 @@ class Responses:
             age_fit = [p for p in candidates if not product_variants.order_choice_error(p, 'size', age_label)]
             if age_fit:
                 candidates = age_fit
+            elif request.get('include_caption') and all(p.get('selection_mode') == 'age' for p in candidates):
+                # Never offer a teenager the toddler sets that happen to be left.
+                return [dict(type='text', question_field='product', question_stage='nothing-fits', text=(
+                    f'حالياً ما عندي موديل ثاني متوفر لعمر {product_variants.age_text(age_years)}، '
+                    + ('تحب أشوفلك نوع ثاني أخي؟' if gender == 'male' else 'تحبين أشوفلج نوع ثاني عيوني؟')))]
         photos = []
         picked_products = []
         seen = set()

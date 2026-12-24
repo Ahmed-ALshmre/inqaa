@@ -107,6 +107,8 @@ def normalize_age_words(value):
     """Written numbers need an age unit; prices and unrelated counts stay intact."""
     # "٧ـ٨" uses the Arabic stretch mark as a dash; dropping it would read 78.
     text = normalized(re.sub(r'(?<=\d)\s*ـ+\s*(?=\d)', '-', str(value or ''))).replace('ە', 'ه')
+    # «العمر 14الوزن50الطول130» is written without spaces.
+    text = re.sub(r'(\d)(?=(?:ال)?(?:وزن|طول|عمر)(?!\w*(?:ي|ك)\w))', r'\1 ', text)
     # «٣» «٧» «سنه» «سنه» sent as four messages: each number owns one unit.
     def pair_units(hit):
         numbers, units = hit[1].split(), hit[2].split()
@@ -368,7 +370,7 @@ def child_age_mentions(value):
     text = re.sub(r'سن[هة]\s*(?:الي|لحد)\s*سنتين', '', text)
     amount = r'(?:\d{1,2}(?:\.\d+)?\s*' + unit + r'|سنتين|سنتان|عامين|سن[هة]|شهرين|شهر)'
     extra = r'(?:\s*و\s*(?:\d+\s*(?:اشهر|شهور|شهر)|شهرين|شهر|نصف|نص|ربع))?'
-    expression = r'(?:(?:[لب]?عمر(?:ه|ها)?\s*)?' + amount + extra + r'|[لب]?عمر(?:ه|ها)?\s*\d{1,2}(?:\.\d+)?)'
+    expression = r'(?:(?:[لب]?عمر(?:ه|ها)?\s*)?' + amount + extra + r'|(?:ال|[لب])?عمر(?:ه|ها)?\s*\d{1,2}(?:\.\d+)?)'
     ages = []
     for hit in re.finditer(r'(?<!\w)(?:و)?' + expression + r'(?=\W|$|و)', text):
         age = child_age(hit[0][1:] if hit[0].startswith('و') else hit[0])

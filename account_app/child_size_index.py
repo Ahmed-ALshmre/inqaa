@@ -421,17 +421,17 @@ def closest_available_age_hint(catalog_products, age_months: int, *, audience: s
         if not rng:
             continue
         lo, hi = rng
-        nearest = lo if age_months < lo else (hi if age_months > hi else age_months)
-        dist = abs(nearest - age_months)
-        if best_dist is None or dist < best_dist:
-            best_dist = dist
-            best_age_m = nearest
+        # Only ages really on the shelf; the asked age itself is what we just said we lack.
+        stocked = {age for row in prod.get('variant_stock') or [] if isinstance(row, dict)
+                   for age in (parse_age_range(str(row.get('size') or ''), cm_map=cm_map) or ())}
+        for nearest in stocked | {lo, hi}:
+            dist = abs(nearest - age_months)
+            if dist and (best_dist is None or dist < best_dist) and available_for_age(prod, nearest, cm_map=cm_map):
+                best_dist = dist
+                best_age_m = nearest
     if best_age_m is None:
         return ''
-    if best_age_m < 12:
-        return f'{best_age_m} شهر'
-    years = best_age_m / 12
-    return f'{int(years)} سنوات' if years.is_integer() else f'{years:.1f} سنة'
+    return product_variants.age_text(best_age_m / 12)
 
 
 def child_audience(known_facts, child_index: int = -1) -> str:

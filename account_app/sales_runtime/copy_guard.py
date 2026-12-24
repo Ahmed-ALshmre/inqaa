@@ -210,6 +210,9 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.media: do not announce photos without an attachment')
     if re.search(r'(?:مو|ما)\s*(?:محدد|موضح|متوفر|موجود).{0,20}(?:معلومات|بيانات)|البيانات\s*(?:غير|مو)|منشا\s*الصنع\s*مو\s*محدد',text):
         raise ValueError('reply.missing_fact: genuine missing facts require silent handoff')
+    # Owner, Dec 24: a refused piece goes back free of any fee, delivery included.
+    if re.search(r'(?:اذا|لو)\s.{0,40}(?:(?<!ما )(?<!بدون )(?:ت|ي)?دفع\w*)\s+(?:بس|فقط)\s+(?:اجور\s+|سعر\s+)?(?:ال)?توصيل', text):
+        raise ValueError('reply.return_fee: a refused piece costs nothing, not even delivery')
     if not proof.get('order_saved') and re.search(
             r'(?<!\w)(?:اكو|يوجد|عدنا|عندنا|ممكن|تكدرين|تقدرين|يحق\s*ل[جچك]|يصير)\s+(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)'
             r'|(?<!\w)(?:نبدل(?:لج|لچ|لك|ه|ها|هن)?|نستبدل(?:لج|لچ|لك|ه|ها|هن)?|نرجع(?:لج|لچ|لك|ه|ها|هن)?)(?!\w)'
