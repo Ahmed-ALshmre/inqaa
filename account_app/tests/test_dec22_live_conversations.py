@@ -288,6 +288,14 @@ class ConversationTests(unittest.TestCase):
         self.assertIn('التوصيل 5 آلاف', reply)
         self.assertNotIn('إي نعم', said('يعني يصير ب ١٢'))
 
+    def test_spoken_teen_ages_are_read(self):
+        from account_app import product_variants
+        for text, age in (('شكد سعر عمر ثنعش موجودة', 12), ('عمر اثنعش سنة', 12), ('عمره احدعش', 11), ('حدعش سنه', 11),
+                          ('عمرها ثلطعش', 13), ('عمر اربعطعش سنة', 14), ('عمر خمسطعش', 15), ('عمر ثمنيه', 8),
+                          ('عمره عشر سنوات', 10), ('عمر ثلاث سنين', 3), ('عمر ست سنوات', 6), ('عمر خمس', 5)):
+            self.assertEqual(age, product_variants.child_age(text), text)
+        self.assertIsNone(product_variants.child_age('خمسطعش الف'))
+
     def test_month_range_keeps_one_unit(self):
         from account_app.sales_runtime.wording import natural_weight_wording
         for text, said in (('قياساته 72 إلى 84 أشهر', 'قياساته 6 إلى 7 سنوات'), ('من 6 الى 24 شهر', 'من 6 الى 24 شهر'),

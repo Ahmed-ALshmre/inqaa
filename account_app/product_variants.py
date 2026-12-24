@@ -143,7 +143,14 @@ def normalize_age_words(value):
                       r'(?:\s*و\s*(نص|نصف))?', ordinal_age, text)
     words = {'ثلاث': 3, 'ثلاثه': 3, 'اربع': 4, 'اربعه': 4, 'خمس': 5, 'خمسه': 5,
              'ست': 6, 'سته': 6, 'سبع': 7, 'سبعه': 7, 'ثمان': 8, 'ثماني': 8,
-             'ثمانيه': 8, 'تسع': 9, 'تسعه': 9, 'عشر': 10, 'عشره': 10}
+             'ثمانيه': 8, 'ثمنيه': 8, 'ثمن': 8, 'تسع': 9, 'تسعه': 9, 'عشر': 10, 'عشره': 10}
+    # «عمر ثنعش»: the spoken teens are never anything but a number.
+    teens = {11: r'(?:ا?ح|ا|ه)?دعشر?', 12: r'ا?(?:ثن|طن|تن|ثنا|ثني)\s?عشر?', 13: r'(?:ث|ت)ل(?:اث|ث)?[هة]?[طت]?\s?عشر?',
+             14: r'ا?ربع[هة]?[طت]?\s?عشر?', 15: r'خمس[هة]?[طت]?\s?عشر?', 16: r'س[هة]?ت?[هة]?[طت]?\s?عشر?'}
+    unit = r'(?=\s*(?:سنوات|سنين|سن[هة])(?!\w))'
+    for number, spoken in teens.items():
+        text = re.sub(r'(?<!\w)' + spoken + unit, str(number), text)
+        text = re.sub(r'(?<!\w)([لب]?عمر(?:ه|ها)?\s+)' + spoken + r'(?!\w)', r'\g<1>' + str(number) + ' سنوات', text)
     words.update({word[:-1] + 'ة': number for word, number in list(words.items()) if word.endswith('ه')})
     text = re.sub(r'(?<!\w)(عمر(?:ه|ها)?\s+)(' + '|'.join(sorted(words, key=len, reverse=True)) +
                   r')(?=\s*(?:[،,.!?؟]|$|اقصد|قصدي))',
