@@ -338,11 +338,22 @@ class ConversationTests(unittest.TestCase):
         self.focus_on(self.products[0]['product_id'])
         self.send('رايد نيلي عمر عشر سنوات', ad=False)
         self.send('ولادي نيلي. عدد ٢ واحد عمر ١٢ والثاني ١٠', ad=False)
-        self.send('تمام', ad=False)
+        self.send('زين بالله', ad=False)
         self.assertNotEqual('booked', self.send('الكل نيلي\n07700000001 البصره الجنينه شارع البهو', ad=False)[0]['action'])
         result, parts = self.send('بس كون نفس الي بصوره ونفس القياس', ad=False)
         self.assertNotEqual('booked', result['action'])
         self.assertIn('القطعتين', ' '.join(p.get('text') or '' for p in parts))
+
+    def test_clear_yes_books_both_children_pieces(self):
+        self.start()
+        self.products[0].update(product_name='جاكيت صوف', product_type='outerwear', stock='متوفر', price='16000',
+                                selection_mode='age', sizes='من 6 الى 12 سنة', colors='نيلي', variant_stock=[])
+        self.focus_on(self.products[0]['product_id'])
+        self.send('ولادي نيلي. عدد ٢ واحد عمر ١٢ والثاني ١٠', ad=False)
+        self.send('تمام', ad=False)
+        self.assertEqual('booked', self.send('07700000001 البصره الجنينه شارع البهو', ad=False)[0]['action'])
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        self.assertEqual(['10 سنوات', '12 سنة'], sorted(line['size'] for line in cart), cart)
 
     def test_month_range_keeps_one_unit(self):
         from account_app.sales_runtime.wording import natural_weight_wording
@@ -567,9 +578,33 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual('J1', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
 
     def test_waiting_for_an_order_written_in_pieces_is_a_late_delivery(self):
-        for text in ('رح يصير٣\nتيام طلب ماكو', 'صالي ٣\nتبام\nمن طالب منكم'):
+        for text in ('رح يصير٣\nتيام طلب ماكو', 'صالي ٣\nتبام\nمن طالب منكم',
+                     'لا\nماكوو\nاي طلب\nصالي ٣\nتيام\nطال طلب', 'صارلي 3 ايام طلبي ماكو'):
             self.assertTrue(late_delivery_complaint(text), text)
         self.assertFalse(late_delivery_complaint('اكو توصيل لو ماكو'))
+        for text in ('صارلي 3 ايام اريد اطلب منكم', 'طول الطفل 90', 'اي طلب يوصل للبصرة؟'):
+            self.assertFalse(late_delivery_complaint(text), text)
+
+    def test_two_children_quote_asks_no_colour_when_there_is_only_one(self):
+        for colors, asked in (('اخضر', False), ('اخضر، بيج', True)):
+            with self.subTest(colors):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.products[:] = [dict(CATALOG[3], product_id='J1', product_name='قمصلة z', colors=colors)]
+                self.focus_on('J1')
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+                _, parts = self.send('٦و٧\nسنه', ad=False)
+                text = self.text(parts)
+                self.assertIn('متوفر لكل طفل', text)
+                self.assertEqual(asked, 'يا ألوان' in text, text)
+                if not asked:
+                    self.assertIn('أثبتلج القطعتين؟', text)
+                    self.send('اي', ad=False)
+                    self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
+                    cart = self.entry.store.snapshot(self.scope)['data']['cart']
+                    self.assertEqual(['6 سنوات', '7 سنوات'], sorted(line['size'] for line in cart), cart)
+                    self.assertEqual(1, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
 
     def test_refused_tracksuit_keeps_the_jacket_and_books_it(self):
         self.start()

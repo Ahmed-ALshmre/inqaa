@@ -121,6 +121,15 @@ _SINGLE_RE = re.compile(r'(?<!\w)و?(?:وحد[هة]|واحد[هة]?)(?!\w)')
 _BOTH_RE = re.compile(r'(?<!\w)(?:نعم|اي|اثنين(?:هم|هن)?|ثنين(?:هم|هن)?|القطعتين|قطعتين|كلهم|كلهن)(?!\w)')
 
 
+def accepted_two_children(db, scope, text) -> list[dict]:
+    """«اي» right after «تحبين أثبتلج القطعتين؟»: the two quoted pieces, ready for the cart."""
+    if not checkout.is_confirmation(text):
+        return []
+    row = db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                     (scope.key,)).fetchone()
+    return (json.loads(row[0]).get('two_children_lines') or []) if row else []
+
+
 def missing_second_child(db, scope, state: dict) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 
@@ -235,6 +244,16 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         total_phrase = f'مجموع القطعتين {subtotal_txt}'
     male = gender == 'male'
     ask = 'يا ألوان تختار لكل طفل؟' if male else 'يا ألوان تختارين لكل طفل؟'
+    palettes = [product_variants.colors(prod.get('colors')) for _, prod in chosen_products]
+    if all(len(palette) == 1 for palette in palettes):
+        # One colour each: nothing to choose, so ask only whether to book both.
+        shade = f'اللون المتوفر {palettes[0][0]}، ' if palettes[0] == palettes[1] else ''
+        ask = shade + ('تحب أثبتلك القطعتين؟' if male else 'تحبين أثبتلج القطعتين؟')
+        field = 'cart.quantity'
+        accepted = [dict(product_id=prod['product_id'], size=lbl, color=palette[0], quantity=1)
+                    for lbl, (_, prod), palette in zip(age_labels, chosen_products, palettes)]
+    else:
+        field, accepted = 'cart.new.color', []
     reply = f'متوفر لكل طفل: {item_desc}، {total_phrase}. {ask}'
     photos = []
     if product_photos:
@@ -251,7 +270,8 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
                             for lbl, (_, prod) in zip(age_labels, chosen_products)],
         quoted_total=q_amounts.get('total') if q_amounts.get('total') is not None else q['product_total'],
         quoted_product_total=q['product_total'],
-        question_field='cart.new.color',
+        question_field=field,
+        two_children_lines=accepted,
     )]
 
 

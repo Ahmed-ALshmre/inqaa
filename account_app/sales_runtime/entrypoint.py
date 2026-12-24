@@ -17,7 +17,7 @@ from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
-from .second_item import wants_other_colour
+from .second_item import accepted_two_children, wants_other_colour
 from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
@@ -519,6 +519,8 @@ class Entrypoint:
                     return dict(action='skipped', event_id=event['id'], light_turn='emoji_or_sticker')
                 return dict(action='continue', event_id=event['id'], light_turn='emoji_or_sticker',
                             reply=dict(action='skipped', parts=0))
+        if light_kind == 'ack' and not state.get('cart') and accepted_two_children(self.store.db, scope, text):
+            return self.finish_turn(scope, event['id'])
         if light_kind in {'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker'}:
             return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)
         return self.finish_turn(scope, event['id'])

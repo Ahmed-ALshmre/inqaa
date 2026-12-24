@@ -15,7 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
-from .second_item import SecondChildMissing, leaves_upsell, missing_second_child
+from .second_item import SecondChildMissing, accepted_two_children, leaves_upsell, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1827,10 +1827,14 @@ class Runtime:
             scope_closed_now = bool(text_turn and not state.get('order_id') and is_scope_closed(text_now))
             newly_rejected_colors = rejected_colors(text_now) if text_turn and not state.get('order_id') else []
             newly_rejected_cats = catalog_profile.excluded_types(text_now) if text_turn and not state.get('order_id') else []
+            pair_lines = (accepted_two_children(self.store.db, scope, text_now)
+                          if text_turn and not state['cart'] and not state.get('order_id') else [])
             if album_ids:
                 raw = dict(intent='buy' if photo_orders.requests_two_photos(text_now) else 'continue', changes=album_changes)
             elif addon_values:
                 raw = dict(intent='buy', changes=[dict(new_line=True, values=addon_values)])
+            elif pair_lines:
+                raw = dict(intent='buy', changes=[dict(new_line=True, values=values) for values in pair_lines])
             elif addon_reply == 'keep' or rejected_secondary_offer or just_browsing:
                 raw = dict(intent='continue')
             elif mismatch_soft_pivot:
