@@ -46,7 +46,7 @@ def refused_order_complaint(messages):
         said.append(str(message.get('text') or ''))
     else:
         return False
-    text = checkout.normalized('\n'.join(reversed(said)))
+    text = checkout.normalized('\n'.join(reversed(said))).replace('چ', 'ج')
     return bool('رفضتوا الطلب' in checkout.normalized(message.get('text') or '')
                 and re.search(r'(?<!\w)(?:ال)?(?:كبير|جبير|صغير|زغير)[هة]?(?!\w)', text)
                 and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|ممكن|شكد|شنو|شوكت|احجز\w*|ثبت\w*|ابدل\w*|دز\w*|عندكم|عدكم)(?!\w)', text))

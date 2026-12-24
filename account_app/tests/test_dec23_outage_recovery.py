@@ -101,6 +101,17 @@ class OutageRecoveryTests(unittest.TestCase):
         self.assertEqual(0, self.tick())
         self.assertEqual(0, self.pending())
 
+    def test_older_reply_path_is_silent_too(self):
+        self.incoming(100, 'بيش السعر؟')
+        with m.app.app_context(), patch.object(outage_recovery, 'credit_out', return_value=True), \
+                patch.object(m.sales_runtime_live, 'route', return_value=None), \
+                patch.object(m, 'extract_facebook_event', return_value=dict(store_id='khuyoot')), \
+                patch.object(m, '_process_manychat_webhook_async_locked') as reply:
+            saved = m.get_db().execute('SELECT MAX(id) FROM messages WHERE sender_id=?', (self.sender,)).fetchone()[0]
+            result = m._finish_customer_webhook_async(dict(store_id='khuyoot'), self.sender, 'facebook', None, saved)
+        self.assertEqual('ai_credit_out', result['reason'])
+        reply.assert_not_called()
+
     def test_first_message_after_the_top_up_reopens_the_bot(self):
         m.ai_transport.reset_billing_cooldown()
         with m.app.app_context(), self.refused():

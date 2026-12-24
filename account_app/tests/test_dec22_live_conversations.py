@@ -538,6 +538,39 @@ class ConversationTests(unittest.TestCase):
         # A new wish after the same follow-up stays a sale.
         self.assertFalse(refused_order_complaint([follow_up, dict(actor='customer', text='القياس كبير، اريد عمر ٨')]))
 
+    def test_feminine_colours_are_read_and_addresses_are_not(self):
+        for text, colour in (('الخضرا', 'أخضر'), ('ثبتي الخضراء', 'أخضر'), ('اريد حمره', 'أحمر'), ('السوداء', 'أسود'),
+                             ('تراك بني', 'جوزي'), ('البيضا', 'أبيض')):
+            self.assertEqual([colour], product_variants.colors(text), text)
+        for text in ('ناصريه سوق الشيوخ كرمه بني سعيد', 'السماوه حي الخضراء', 'بابل بني مسلم'):
+            self.assertEqual([], product_variants.colors(text), text)
+
+    def test_address_with_a_tribe_name_books_instead_of_offering_colours(self):
+        self.start()
+        self.focus_on('J1')
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.send('اريد عمر ٧ سنوات', ad=False)
+        self.send('ثبتي', ad=False)
+        _, parts = self.send('٠٧٨٠١٢٣٤٥٦٧ ناصريه سوق الشيوخ كرمه بني سعيد', ad=False)
+        self.assertNotIn('جوزي', self.text(parts))
+        self.assertEqual(1, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
+
+    def test_picked_model_by_feminine_colour_does_not_get_the_list_again(self):
+        self.start()
+        self.products[:] = [dict(CATALOG[3], product_id='J1', product_name='قمصلة z', colors='اخضر'),
+                            dict(CATALOG[3], product_id='J2', product_name='قمصلة بنفسجي', colors='بنفسجي',
+                                 image_url='https://catalog.test/J2.jpg')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.assertIn('قمصلة بنفسجي', self.text(self.send('اريد قمصله عمر ٦/٧', ad=False)[1]))
+        _, parts = self.send('هاي\nالخضرا\nعمر ٧ سنين', ad=False)
+        self.assertNotIn('قمصلة بنفسجي', self.text(parts))
+        self.assertEqual('J1', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
+
+    def test_waiting_for_an_order_written_in_pieces_is_a_late_delivery(self):
+        for text in ('رح يصير٣\nتيام طلب ماكو', 'صالي ٣\nتبام\nمن طالب منكم'):
+            self.assertTrue(late_delivery_complaint(text), text)
+        self.assertFalse(late_delivery_complaint('اكو توصيل لو ماكو'))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

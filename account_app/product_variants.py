@@ -19,8 +19,15 @@ COLORS = {
     'برتقالي': ('برتقالي', 'orange'), 'ذهبي': ('ذهبي', 'gold'),
     'فضي': ('فضي', 'silver'), 'خمري': ('خمري', 'عنابي'),
 }
+# «الخضرا», «الخضراء», «الخضره»: how shoppers name the colour of a قمصلة or بدلة.
+FEMININE = {'أسود': 'سود', 'أبيض': 'بيض', 'أحمر': 'حمر', 'أزرق': 'زرق', 'أخضر': 'خضر', 'أصفر': 'صفر'}
 ALIASES = {alias: color for color, aliases in COLORS.items() for alias in aliases}
-COLOR_RE = re.compile(r'(?<!\w)(?:و?ال|و?لل|و?ل|و)?(' + '|'.join(re.escape(x) for x in sorted(ALIASES,key=len,reverse=True)) + r')(?!\w)', re.I)
+ALIASES.update({stem + end: color for color, stem in FEMININE.items()
+                for end in ('ا', 'اء') + (() if stem == 'بيض' else ('ه', 'ة'))})
+# «كرمة بني سعيد» and «حي الخضراء» are addresses.
+_PLACE = ''.join(f'(?<!{word} )' for word in ('حي', 'منطقه', 'منطقة', 'شارع', 'قريه', 'قرية', 'كرمه', 'كرمة', 'ناحيه', 'ناحية', 'عشيره', 'عشيرة'))
+_TRIBE = r'(?!\s+(?:سعيد|سعد|مسلم|هاشم|تميم|ركاب|اسد|خيكان|حسن|مالك|لام|زيد|حجيم|عارض|خالد|كعب|ويس|زيج|طرف)(?!\w))'
+COLOR_RE = re.compile(_PLACE + r'(?<!\w)(?:و?ال|و?لل|و?ل|و)?(' + '|'.join(re.escape(x) + (_TRIBE if x == 'بني' else '') for x in sorted(ALIASES,key=len,reverse=True)) + r')(?!\w)', re.I)
 SIZE_RE = re.compile(r'(?<!\w)(?:[2-6]xl|xxxl|xxl|xl|xs|s|m|l)(?!\w)',re.I)
 FREE_SIZE_RE = re.compile(r'(?<!\w)(?:فري\s*سايز|free\s*size|قياس\s*موحد|مقاس\s*موحد)(?!\w)', re.I)
 RANGE_RE = re.compile(r'(\d{1,3})\s*(?:(?:كيلو(?:\s*[غج]رام)?|كغم|كجم|kg)\s*)?(?:الي|[-–—]|لحد)\s*(\d{1,3})')
