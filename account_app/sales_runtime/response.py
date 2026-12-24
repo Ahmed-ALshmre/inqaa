@@ -31,7 +31,7 @@ from .second_item import (
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
-from .intent import constraint, direct_clothing_size, direct_color, prepurchase_return_question, purchase_selected
+from .intent import constraint, direct_clothing_size, direct_color, prepurchase_exchange_question, prepurchase_return_question, purchase_selected
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
 from .recovery import catalog_photo_request, clothing_size_label, skirt_length_request, split_color_photo_request, weight_fit
 from .wording import checkout_question, fact_recovery_parts, format_delivery_time, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
@@ -1027,14 +1027,23 @@ class Responses:
             and re.search(r'اشكال|ما\s*عجب|ماعجب|ما\s*رهم|مارهم|ما\s*يناسب|ما\s*صار|ماصار|صغير|كبير|فحص|قيس|قياس', clean)
             and not re.search(r'استبدال|تبديل|نبدل|ابدل|تبدل', clean)
         )
+        exchange_faq = prepurchase_exchange_question(current)
         if (mode == 'continue' and not snap['data'].get('order_id')
-                and (re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean) or is_door_refusal_faq
+                and (re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean) or is_door_refusal_faq or exchange_faq
                      or (prepurchase_return_question(current) and not re.search(r'قياس|مقاس|صور', clean)))
                 and not re.search(r'اجاني|وصلني|جاني|جتني|غلط|مبدلين|تالف|مشكوك|طلبي|حجزي|اشتريت|استلمت|رجعيلي|رجعولي', clean)):
             g_faq = self._customer_gender(scope, current, messages)
             focus_faq_id = snap['data'].get('focus_product_id')
             focus_faq_prod = catalog.products.get(focus_faq_id) if focus_faq_id else None
-            if g_faq == 'male':
+            if exchange_faq:
+                # Owner's wording, Dec 24: inspect with the courier present, send it back for any reason.
+                policy_line = (
+                    'اطمئن أخي، تگدر تفحص الطلب كدام المندوب قبل الدفع، وإذا ما عجبك لأي سبب ترجع القطعة وياه '
+                    'بدون أي رسوم وبدون أي مشكلة 🌸' if g_faq == 'male' else
+                    'اطمئني عيوني، تگدرين تفحصين الطلب كدام المندوب قبل الدفع، وإذا ما عجبج لأي سبب ترجع القطعة وياه '
+                    'بدون أي رسوم وبدون أي مشكلة 🌸'
+                )
+            elif g_faq == 'male':
                 policy_line = (
                     'اطمئن أخي، شرط عالفحص كدام المندوب قبل الدفع 🌸 تفتح القطعة وتفحصها براحتك، '
                     'وإذا ما عجبتك أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفع ولا دينار حتى أجور التوصيل '

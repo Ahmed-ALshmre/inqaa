@@ -10,7 +10,7 @@ from .cart import CartService, Catalog
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
-from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_return_question
+from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
 from .known_facts import detect_post_sale_intent, late_delivery_complaint, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
@@ -244,7 +244,7 @@ class Entrypoint:
                 clean,
             )
             and (
-                prepurchase_return_question(text)
+                prepurchase_return_question(text) or prepurchase_exchange_question(text)
                 or re.search(r'هل\s+يمكنن[يى]\s+ارجاع\s+المنتج', clean)
                 or (re.search(r'(?:اذا|لو|في حال)\s+(?:ال)?(?:قياس|مقاس)\w*\s+ما\s*(?:ي?رهم|ناسب|يناسب|ضبط|طابق)\w*\s+(?:ا?رجع|يرجع|ترجع)\w*', clean)
                     and not re.search(r'وصلت|استلم|دفعت|بعد\s+الدفع|تبديل|استبدال|بدل|البارح|امس', clean))

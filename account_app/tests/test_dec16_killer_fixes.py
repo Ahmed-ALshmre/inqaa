@@ -216,7 +216,7 @@ class Dec16KillerFixesTests(unittest.TestCase):
         # Meanwhile real exchange/return request MUST STILL pause!
         res_ex = entry.receive(
             store_id='baraah-kids', channel='zernio', account_id='acc', sender_id='s-conv22-ex',
-            message_id='m1', text='اكو استبدال اذا ما عجبني؟', ad={'ad_id': '120252420612220095'},
+            message_id='m1', text='اريد استبدال القطعة', ad={'ad_id': '120252420612220095'},
         )
         self.assertEqual(res_ex['action'], 'human')
 

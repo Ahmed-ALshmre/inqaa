@@ -561,8 +561,28 @@ class ConversationTests(unittest.TestCase):
         for text in ('اكو استبدال اذا ما عجبني؟', 'اريد ارجع القطعة', 'وصلني غلط اكو ترجيع', 'اذا رهم اخذه'):
             self.assertFalse(prepurchase_return_question(text), text)
         self.start()
-        result, _ = self.send('اكو استبدال اذا ما عجبني؟', ad=False)
+        result, _ = self.send('اريد استبدال القطعة', ad=False)
         self.assertEqual(('human', 'exchange_or_return'), (result['action'], result['reason']))
+
+    def test_exchange_question_before_buying_gets_the_owner_answer(self):
+        for text in ('اكو استبدال اذا ما عجبني؟', 'اكو تبديل؟', 'هل يمكنني استبداله إذا لم يناسب المقاس؟',
+                     'اذا ما رهم ابدله؟'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.focus_on(CATALOG[0]['product_id'])
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('continue', result['action'], result)
+                self.assertIn('لأي سبب ترجع القطعة وياه', self.text(parts))
+                self.assertIn('كدام المندوب', self.text(parts))
+                self.assertNotIn('استبدال', self.text(parts))
+        for text in ('وصلني صغير اكو تبديل؟', 'اكو استبدال بعد الاستلام؟', 'اريد استبدال القطعة'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.assertEqual('human', self.send(text, ad=False)[0]['action'])
 
     def test_unknown_photo_then_garment_shows_only_that_garment(self):
         self.start()

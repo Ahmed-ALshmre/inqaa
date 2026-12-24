@@ -181,6 +181,24 @@ def prepurchase_return_question(text):
     return bool(policy or unsuitable or different)
 
 
+def prepurchase_exchange_question(text):
+    """A shopper asking, before buying, what happens if the piece does not suit them.
+
+    The caller checks that no order exists. A received piece, a direct request to
+    exchange one, and anything about after delivery keep the staff route.
+    """
+    value = normalized(text)
+    if re.search(r'اجاني|اجتني|وصلن[يا]|وصلتن[يا]|وصلت|جاني|جتني|غلط|تالف|مشكوك|مبدلين|طلبي|حجزي|اشتريت|شريت|'
+                 r'استلمت|رجعيلي|رجعولي|بدلولي|بدليلي|بعد\s+(?:ما\s+)?(?:ال)?(?:دفع|استلام|استلم|ادفع)|البارح|امس|قبل\s+(?:يوم|اسبوع)', value):
+        return False
+    swap = r'(?<!\w)(?:ال)?(?:استبدال\w*|تبديل\w*|(?:ا|ن|ي|ت)(?:ست)?بدل\w*)'
+    unsuitable = (r'(?<!\w)(?:و?اذا|و?لو|ف?في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|لم\s+|م|مو\s+)'
+                  r'(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*')
+    policy = re.search(r'(?<!\w)(?:اكو|بي[هة]|عدكم|عندكم|يصير|ممكن)\s+(?:بي[هة]\s+)?(?:ال)?(?:استبدال|تبديل)(?!\w)', value)
+    return bool(policy or re.search(unsuitable + r'.{0,30}?' + swap, value, re.S)
+                or re.search(swap + r'.{0,30}?' + unsuitable, value, re.S))
+
+
 def constraint(text):
     value=normalized(text)
     # Politeness, fit questions and inspection questions do not suspend consent.
