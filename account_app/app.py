@@ -2343,6 +2343,8 @@ def send_due_followups(db=None, limit=25):
         FROM followups f JOIN customers c ON c.sender_id=f.sender_id
         WHERE f.status='pending' AND f.scheduled_at<=? AND COALESCE(c.store_id,'default')=?
         ORDER BY f.scheduled_at,f.id LIMIT ?""", (now,current_store_id(),int(limit))).fetchall()
+    if rows and outage_recovery.credit_out(sys.modules[__name__], db):
+        return {'sent': 0, 'skipped': 0, 'reason': 'ai_credit_out'}
     sent = skipped = 0
     for row in rows:
         sender_id = row['sender_id']

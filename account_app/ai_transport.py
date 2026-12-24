@@ -15,6 +15,7 @@ _slots = threading.BoundedSemaphore(LIMIT)
 _metrics = ContextVar('ai_transport_metrics', default=None)
 _billing_lock = threading.Lock()
 _billing_cooldown_until = 0.0
+_credit_refused = False  # Stays set after the cooldown, until a real probe succeeds.
 BILLING_COOLDOWN_SECONDS = max(5.0, min(120.0, float(os.environ.get('AI_BILLING_COOLDOWN_SECONDS', '45'))))
 TRANSIENT = {408, 429, 500, 502, 503, 504}
 FALLBACK_MODELS = {
@@ -36,9 +37,14 @@ observer = None
 
 
 def reset_billing_cooldown():
-    global _billing_cooldown_until
+    global _billing_cooldown_until, _credit_refused
     with _billing_lock:
         _billing_cooldown_until = 0.0
+        _credit_refused = False
+
+
+def credit_refused():
+    return _credit_refused
 
 
 def _synthetic_402(url):
@@ -108,7 +114,7 @@ def _post(url, **kwargs):
     deadline = started + budget
     metrics = {'queue_ms': 0, 'attempts': 0, 'elapsed_ms': 0}
     _metrics.set(metrics)
-    global _billing_cooldown_until
+    global _billing_cooldown_until, _credit_refused
     with _billing_lock:
         in_cooldown = time.monotonic() < _billing_cooldown_until
     if in_cooldown:
@@ -132,6 +138,7 @@ def _post(url, **kwargs):
             if response.status_code == 402:
                 with _billing_lock:
                     _billing_cooldown_until = time.monotonic() + BILLING_COOLDOWN_SECONDS
+                    _credit_refused = True
                 return response
             if response.status_code not in TRANSIENT:
                 return response

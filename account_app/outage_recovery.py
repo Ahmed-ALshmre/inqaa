@@ -8,6 +8,10 @@ import time
 from datetime import datetime, timedelta
 
 REASON = 'تعذر مؤقت في نموذج الرد'
+CREDIT_REASON = REASON + ' (رصيد الذكاء خالص؛ البوت ساكت لحد ما ينشحن)'
+LIKE = f'%{REASON}%'  # A customer who sent phone and address gets «🔥 حجز جاهز» in front of it.
+PROBE_SECONDS = 60
+_last_probe = 0.0
 WINDOW_HOURS = 12
 MAX_ATTEMPTS = 2
 BATCH = 10
@@ -29,7 +33,7 @@ def _lost_retries(db, store_id, since):
              AND j.kind='sales_runtime' AND j.result LIKE '%transient_service_failure_retry_scheduled%'
              AND NOT EXISTS (SELECT 1 FROM human_reviews r WHERE r.sender_id=j.sender_id AND r.reason LIKE ?
                              AND r.created_at>=?)""",
-        (RECENT_JOBS, store_id, since.timestamp(), REASON + '%', since.isoformat()))]
+        (RECENT_JOBS, store_id, since.timestamp(), LIKE, since.isoformat()))]
 
 
 def candidates(module, db, store_id, now=None):
@@ -38,7 +42,7 @@ def candidates(module, db, store_id, now=None):
     cutoff = since.isoformat()
     senders = [row[0] for row in db.execute(
         """SELECT sender_id FROM human_reviews WHERE store_id=? AND status='pending' AND reason LIKE ? AND created_at>=?
-           GROUP BY sender_id ORDER BY MIN(id)""", (store_id, REASON + '%', cutoff))]
+           GROUP BY sender_id ORDER BY MIN(id)""", (store_id, LIKE, cutoff))]
     found = []
     for sender_id in dict.fromkeys(senders + _lost_retries(db, store_id, since)):
         if db.execute("SELECT 1 FROM ai_jobs WHERE sender_id=? AND status IN ('queued','running')", (sender_id,)).fetchone():
@@ -50,7 +54,7 @@ def candidates(module, db, store_id, now=None):
             continue
         # Another open review (complaint, order change, cancellation) belongs to staff.
         if db.execute("SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' AND COALESCE(reason,'') NOT LIKE ?",
-                      (sender_id, REASON + '%')).fetchone():
+                      (sender_id, LIKE)).fetchone():
             continue
         if not module.is_platform_ai_enabled(db, store_id, sender_id=sender_id) or not module.is_customer_ai_enabled(db, sender_id):
             continue
@@ -64,7 +68,7 @@ def close_answered(module, db, store_id):
     """The outage note is done once the customer has an answer."""
     for review_id, sender_id in db.execute(
             "SELECT id,sender_id FROM human_reviews WHERE store_id=? AND status='pending' AND reason LIKE ?",
-            (store_id, REASON + '%')).fetchall():
+            (store_id, LIKE)).fetchall():
         latest = module.latest_incoming_message(db, sender_id)
         if latest and module.delivery_state.has_answer_after(db, sender_id, latest['id']):
             db.execute("UPDATE human_reviews SET status='reviewed',replied_at=? WHERE id=?",
@@ -82,9 +86,23 @@ def service_is_back(module, db):
                       messages=[dict(role='user', content='أجب بكلمة واحدة: تمام')],
                       reasoning=dict(effort='low', exclude=True)),
             timeout=30, max_attempts=1, allow_fallback=False)
-        return response.status_code == 200
+        if response.status_code == 200:
+            module.ai_transport.reset_billing_cooldown()
+            return True
+        return False
     except module.requests.RequestException:
         return False
+
+
+def credit_out(module, db):
+    """Owner's rule: no credit, no automatic message of any kind. Asks the service once a minute."""
+    global _last_probe
+    if not module.ai_transport.credit_refused():
+        return False
+    if time.monotonic() - _last_probe < PROBE_SECONDS:
+        return True
+    _last_probe = time.monotonic()
+    return not service_is_back(module, db)
 
 
 def tick(module, db, store_id, now=None):
@@ -115,7 +133,7 @@ def loop(module, interval=120):
                 stores = [row[0] for row in db.execute(
                     """SELECT store_id FROM human_reviews WHERE status='pending' AND reason LIKE ?
                        UNION SELECT store_id FROM ai_jobs WHERE rowid>(SELECT COALESCE(MAX(rowid),0)-? FROM ai_jobs)
-                         AND kind='sales_runtime'""", (REASON + '%', RECENT_JOBS))]
+                         AND kind='sales_runtime'""", (LIKE, RECENT_JOBS))]
                 for store_id in stores:
                     token = module._current_store_id.set(store_id)
                     try:

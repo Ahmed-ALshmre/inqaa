@@ -110,6 +110,12 @@ def _transcribe_clips_focused(module, db, clips):
 
 
 def handoff(module, db, event, reason):
+    if module.ai_transport.credit_refused():
+        # The recording was never heard: stay silent and let the outage recovery pick it up.
+        review = module.create_human_review(db, event, module.outage_recovery.CREDIT_REASON)
+        return dict(sender_id=event['sender_id'], page_id=event.get('page_id'), platform=event.get('platform'),
+                    reply='', send_image=False, meta=dict(media_review=True, voice_review=True,
+                    human_review_id=review, waiting_for_human_action=True, reason='ai_credit_out'))
     review = module.create_human_review(
         db, event, 'رسالة صوتية تحتاج تدخل بشري: ' + reason)
     store_id = (event or {}).get('store_id') or (module.current_store_id() if hasattr(module, 'current_store_id') else 'default')

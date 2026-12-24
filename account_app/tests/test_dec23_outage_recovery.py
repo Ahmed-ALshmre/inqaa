@@ -73,6 +73,47 @@ class OutageRecoveryTests(unittest.TestCase):
         self.answer()
         self.assertEqual(1, len(self.sent()), self.sent())
 
+    def refused(self, status=402):
+        response = Mock(status_code=status, headers={}, content=b'{}')
+        response.json.return_value = {}
+        return patch.object(m.ai_transport.requests, 'post', return_value=response)
+
+    def test_no_credit_means_no_message_at_all(self):
+        m.ai_transport.reset_billing_cooldown()
+        outage_recovery._last_probe = 0.0
+        with self.refused():
+            self.incoming(100, 'احتارت يا واحد انسب للدوام')
+            for _ in range(3):
+                self.work()
+            self.assertEqual([], self.sent(), 'no «ثواني وأرجعلج»')
+            # Even what the bot can answer without the service stays unanswered.
+            self.incoming(101, 'بيش السعر؟ رقمي 07701234567')
+            self.assertEqual('ai_credit_out', self.work()[1]['reason'])
+            self.assertEqual([], self.sent())
+        self.assertGreaterEqual(self.pending(), 1)
+        with m.app.app_context():
+            self.assertTrue(m.is_customer_ai_enabled(m.get_db(), self.sender))
+        # Credit is back: the waiting customer is answered once, without writing again.
+        m.ai_transport.reset_billing_cooldown()
+        self.assertEqual(1, self.tick())
+        self.answer()
+        self.assertTrue(self.sent())
+        self.assertEqual(0, self.tick())
+        self.assertEqual(0, self.pending())
+
+    def test_first_message_after_the_top_up_reopens_the_bot(self):
+        m.ai_transport.reset_billing_cooldown()
+        with m.app.app_context(), self.refused():
+            m.ai_transport.post(m.OPENROUTER_URL, json=dict(model='x'))
+            outage_recovery._last_probe = 0.0
+            self.assertTrue(outage_recovery.credit_out(m, m.get_db()))
+        with m.app.app_context(), self.refused(200) as post:
+            self.assertTrue(outage_recovery.credit_out(m, m.get_db()), 'asked less than a minute ago')
+            post.assert_not_called()
+            outage_recovery._last_probe = m.ai_transport._billing_cooldown_until = -1000.0
+            self.assertFalse(outage_recovery.credit_out(m, m.get_db()))
+        self.assertFalse(m.ai_transport.credit_refused())
+
     def test_two_attempts_at_most(self):
         self.outage()
         denied = self.model_response(None, status=402)

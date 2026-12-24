@@ -1131,6 +1131,11 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         with db:
             mark_handled()
         return dict(ok=True, reason='already_answered')
+    if module.outage_recovery.credit_out(module, db):
+        # Not marked handled: the recovered turn reads everything written meanwhile.
+        review_id = module.create_human_review(db, dict(latest, sender_id=scope.sender),
+                                               module.outage_recovery.CREDIT_REASON, notify_telegram=False)
+        return dict(ok=True, needs_human=True, human_review_id=review_id, reason='ai_credit_out')
     if staff_retry:
         uncertain = db.execute("SELECT 1 FROM sales_v2_outbox WHERE scope=? AND status IN ('sending','unknown')", (scope.key,)).fetchone()
         pending_confirmation = db.execute("""SELECT 1 FROM sales_v2_order_tasks WHERE scope=? AND kind='confirmation'
@@ -1269,7 +1274,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
             last_sent = db.execute("SELECT reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
                                    (scope.key,)).fetchone()
             repeated = bool(last_sent and str(last_sent[0]).startswith('wait-msg:'))
-            if retry_enabled and not already_waited and not repeated:
+            if retry_enabled and not already_waited and not repeated and not module.ai_transport.credit_refused():
                 male = bool(entry.responses and entry.responses._customer_gender(scope, event['text']) == 'male')
                 wait_part = dict(type='text', text='ثواني أخي وأرجعلك 🌷' if male else 'ثواني حبيبتي وأرجعلج 🌷')
                 send_fn, record_fn = delivery_callbacks(module, db, scope, incoming_id, allowed)
