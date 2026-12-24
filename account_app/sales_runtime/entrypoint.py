@@ -6,7 +6,7 @@ never from customer text. Existing webhook processing is not enabled by import.
 import json
 import re
 
-from .cart import Catalog
+from .cart import CartService, Catalog
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
@@ -17,10 +17,11 @@ from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
+from .second_item import wants_other_colour
 from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
-from .. import checkout, variant_inventory
+from .. import checkout, product_albums, product_variants, variant_inventory
 
 
 class Entrypoint:
@@ -218,7 +219,7 @@ class Entrypoint:
                     has_prior_order = False
             if has_prior_order and not declarations(text, state.get('contact') or {}):
                 ps_kind = detect_post_sale_intent(text)
-                if ps_kind == 'exchange_or_return':
+                if ps_kind == 'exchange_or_return' and not self._addon_colour_wish(scope, text):
                     return self.handoff_service(scope, event['id'], 'exchange_or_return')
                 if ps_kind == 'order_tracking':
                     # Keep immediate fresh-order pure ETA answers and conditional cancellation for runtime.turn()
@@ -522,6 +523,42 @@ class Entrypoint:
             return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)
         return self.finish_turn(scope, event['id'])
 
+    def _addon_colour_wish(self, scope, text):
+        """«بس اريد غير لون» right after we asked the add-on's colour is about the add-on, not a received order."""
+        if not wants_other_colour(text):
+            return False
+        row = self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+            (scope.key,)).fetchone()
+        return bool(row and json.loads(row[0]).get('post_booking_upsell'))
+
+    def _leave_unfinished_line(self, scope, event_id):
+        """«تمام» to a newly pictured model moves on from the earlier model, whose colour was never chosen."""
+        snap = self.store.snapshot(scope)
+        state = snap['data']
+        cart, focus = state.get('cart') or [], state.get('focus_product_id')
+        if (len(cart) != 1 or not focus or cart[0]['product_id'] == focus or state.get('focus_source') != 'image'
+                or cart[0].get('color') or state.get('order_id')):
+            return
+        pictured = max((int(ref) for ref, seen in (state.get('media_observations') or {}).items()
+                        if focus in (seen.get('product_ids') or [])), default=0)
+        if int(state.get('purchase_event') or 0) >= pictured:
+            return
+        catalog = self.load_catalog(scope.store)
+        old, new = catalog.products.get(cart[0]['product_id']) or {}, catalog.products.get(focus) or {}
+        if len(product_variants.colors(old.get('colors'))) < 2 or product_albums.stock_state(new) != 'available':
+            return
+        service, line = CartService(self.store, catalog), cart[0]
+        service.change(scope, f'leave-line:{event_id}', snap['version'], event_id, line_id=line['line_id'], remove=True)
+        age = product_variants.child_age(line.get('size') or '')
+        if age and new.get('selection_mode') == 'age':
+            try:
+                service.change(scope, f'take-pictured:{event_id}', self.store.snapshot(scope)['version'], event_id,
+                               line_id=f"{line['line_id']}n",
+                               values=dict(product_id=focus, quantity=line.get('quantity') or 1, age_months=round(float(age) * 12)))
+            except ValueError:
+                pass  # The model does not come in that age: its size is still to be settled.
+
     def _finish_light_turn(self, scope, event_id, light_kind, *, ad=None):
         """Run a light turn without ever triggering needs_review, backup consultation, or silent failure."""
         saved_backup = self.runtime.backup
@@ -531,6 +568,8 @@ class Entrypoint:
         if self.responses:
             self.responses.backup = None
         try:
+            if light_kind == 'ack':
+                self._leave_unfinished_line(scope, event_id)
             snap = self.store.snapshot(scope)
             state = snap['data']
             last_row = self.store.db.execute(

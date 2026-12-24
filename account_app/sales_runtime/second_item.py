@@ -265,6 +265,12 @@ def asks_other_garment(text, product):
     return bool(asked and not asked & offered)
 
 
+def wants_other_colour(text):
+    """«بس اريد غير لون»: only a wish for another colour, no complaint about a received piece."""
+    return bool(re.fullmatch(r'(?:لا |بس |اي )*(?:اريد[هة]? |اكو |عدكم |عندكم )?(?:غير لون|لون (?:ثاني|غير))(?: عيني| عيوني| حبيبتي)?',
+                             re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(text)).strip()))
+
+
 def leaves_upsell(text, product, last_reply):
     """True when this message is not an answer to the add-on offered after booking."""
     clean = checkout.normalized(text)
@@ -275,4 +281,4 @@ def leaves_upsell(text, product, last_reply):
     wants = product_variants.requested(text)
     return bool(re.search(r'يا لون تختار(?:ين)?\s+ل', checkout.normalized(last_reply))
                 and not wants['colors'] and not wants['sizes'] and product_variants.child_age(text) is None
-                and not re.match(r'(?:لا(?!\w)|ما\s*اريد|ماريد|كافي|يكفي)', clean))
+                and not wants_other_colour(text) and not re.match(r'(?:لا(?!\w)|ما\s*اريد|ماريد|كافي|يكفي)', clean))

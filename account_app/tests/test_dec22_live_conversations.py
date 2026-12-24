@@ -367,6 +367,35 @@ class ConversationTests(unittest.TestCase):
             self.assertFalse(leaves_upsell(text, track, last), text)
         self.assertFalse(leaves_upsell('اريد نفس لون صوره', track, 'تحبين أضيفه ويا شحنتج ويا لون تفضلين؟'))
 
+    def test_other_colour_for_the_addon_is_not_an_exchange(self):
+        self.start()
+        self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
+        self.focus_on('J1')
+        self.send('عمر 6 سنوات', ad=False)
+        result, _ = self.send('ثبتها بغداد العامرية شارع المنظمة 07700000001', ad=False)
+        self.assertEqual('booked', result['action'], result)
+        self.seed('يا لون تختارين لـتراك تجريبي (رصاصي لو اسود)؟',
+                  post_booking_upsell=dict(order_id=result['order_id'], product_id='T1', price_iqd=9000))
+        result, parts = self.send('بس اريد غير لون', ad=False)
+        self.assertEqual('continue', result['action'], result)
+        self.assertIn('متوفر بس ب', self.text(parts))
+        self.assertEqual('continue', self.send('اسود', ad=False)[0]['action'])
+        self.assertEqual('human', self.send('وصلني غير لون', ad=False)[0]['action'])
+
+    def test_ok_to_a_new_picture_leaves_the_unfinished_model(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', sizes='من 6 الى 12 سنة')
+        self.products[:] = [dict(base, product_id='W1', product_name='جاكيت صوف', colors='رصاصي نيلي ابيض', price='16000'),
+                            dict(base, product_id='B1', product_name='قمصلة جوزي', colors='بني', price='12000')]
+        self.focus_on('W1')
+        self.send('اريد 6 سنوات ونفس الموديل', ad=False)
+        self.focus_on('B1')
+        self.assertNotIn('نيلي', self.text(self.send('تمام', ad=False)[1]))
+        self.send('بغداد العامرية شارع المنظمة 07700000001', ad=False)
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        self.assertEqual(['B1'], [line['product_id'] for line in cart])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

@@ -26,7 +26,7 @@ from .known_facts import (
 )
 from .second_item import (
     build_second_item_offer_parts, is_garment, build_two_children_parts,
-    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part,
+    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
 )
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
@@ -914,6 +914,9 @@ class Responses:
                 ask_c = (f'من عيوني أخي، يا لون تختار لـ{up_name} ({cols_txt})؟ 🌷'
                          if g_u == 'male'
                          else f'من عيوني حياتي، يا لون تختارين لـ{up_name} ({cols_txt})؟ 🌷')
+                if wants_other_colour(raw_u_txt):
+                    ask_c = (f'{up_name} متوفر بس بـ{" و".join(avail_colors[:3])}، '
+                             + ('يا لون تختار أخي؟ 🌷' if g_u == 'male' else 'يا لون تختارين عيوني؟ 🌷'))
                 return self.save(scope, key, reply_key, turn_id, snap['version'], [
                     dict(type='text', text=ask_c, post_booking_upsell=dict(
                         selected_size=chosen_size, explicit=up.get('explicit'),
