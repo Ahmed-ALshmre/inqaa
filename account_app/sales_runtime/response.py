@@ -82,6 +82,13 @@ NAMED_PHOTO = re.compile(r'(?=.*صور)(?:(?:ممكن|اريد|بس|اي|نعم|
                          r'|(?:ال)?صور(?:[هة]|ته|تها)?|(?:ال)?(?:تراك|قمصل[هة]|فستان|طقم|جاكيت|بدل[هة]|موديل))(?:\s+|$))+')
 
 
+# «بس هذني موديلات عدكم؟»: asks whether anything beyond the shown pictures exists.
+ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|هاي|هذي|هذن)(?!\w).{0,12}(?:موديل|مديل|مودل|مدل|عدكم|عندكم|موجود|متوفر)')
+STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|الحساب|كله|كلها) )?(?:هو )?(?:يعني |يصير |تصير |صير |يطلع |تطلع |المجموع |الحساب )'
+                          r'(?:عليه |علي |كله |كلها |المجموع |الحساب )?(?:(?:مع|ويا|ويه) (?:ال)?توصيل )?(?:ب ?)?(\d{2,3})(?: ?الف)?'
+                          r'(?: (?:مع|ويا|ويه) (?:ال)?توصيل)?')
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -259,6 +266,79 @@ class Responses:
                     seen.add(key)
                     rows.append((product, photo))
         return rows[:limit], True
+
+    @staticmethod
+    def _offer_rows(rows, male):
+        """Pictures of the fitting models, then one line naming them with their prices."""
+        bits = []
+        for item, _ in rows:
+            name = customer_copy.fact(item.get('product_name') or '')
+            try:
+                bits.append(f'{name} ({customer_copy.chat_amount(pricing.terms(item)[1])})')
+            except Exception:
+                bits.append(name)
+        lead, tail = (('تدلل أخي', 'يا موديل عجبك؟') if male else ('تدللين حياتي', 'يا موديل عجبج؟'))
+        return [photo for _, photo in rows] + [dict(
+            type='text', text=f'{lead}، هذا المتوفر: ' + '، '.join(bits) + f' 🌷 {tail}',
+            question_field='product', question_key='product', question_stage='alternatives',
+            offered_match_ids=[p['product_id'] for p, _ in rows])]
+
+    def _refit_shown(self, scope, catalog, current, messages, shown):
+        """Search again when the customer now wants another child or age than the shown models suit.
+
+        Discussing only the shown pictures made us claim nothing else exists.
+        """
+        if not self.product_photos:
+            return []
+        audience, age = catalog_profile.query_audience(current), product_variants.child_age(current)
+        more = ONLY_THESE.search(checkout.normalized(current))
+        if not (audience or age or more):
+            return []
+
+        def suits(product):
+            if audience and not catalog_profile.compatible_audience(product_links._audience(product), audience):
+                return False
+            if not age:
+                return True
+            if product.get('variant_stock'):
+                size = variant_inventory.size_key(product, age_months=round(float(age) * 12))
+                return bool(variant_inventory.choices(product, size=size))
+            return not product_variants.order_choice_error(product, 'size', product_variants.age_text(age))
+
+        if not more and any(suits(catalog.products[pid]) for pid in shown):
+            return []
+        rows = self.options_for_need(scope, catalog, current, limit=8)[0]
+        rows = [(p, photo) for p, photo in rows if photo and p['product_id'] not in shown][:4]
+        if not rows:
+            return []
+        parts = self._offer_rows(rows, self._customer_gender(scope, current, messages) == 'male')
+        parts[-1]['shown_alternatives'] = parts[-1]['offered_match_ids']
+        return parts
+
+    @staticmethod
+    def _confirmed_total(catalog, product, state, policy, current):
+        """«يعني يصير ب ١٥»: say yes when that is exactly the price with delivery."""
+        said = STATED_TOTAL.fullmatch(re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(current)).strip())
+        if not said:
+            return None
+        lines = state.get('cart') or [dict(product_id=product['product_id'], quantity=pricing.terms(product)[0])]
+        fees = policy.get('delivery_fee')
+        fee = None
+        if isinstance(fees, dict) and fees:
+            fee = fees.get(state['contact'].get('province') or state.get('quote_province'))
+            if fee is None and len(set(fees.values())) == 1:
+                fee = next(iter(fees.values()))
+        try:
+            quote = pricing.quote(lines, [catalog.products[pid] for pid in dict.fromkeys(l['product_id'] for l in lines)], fee)
+        except (KeyError, ValueError):
+            return None
+        delivery = quote['delivery_fee']
+        total = quote['product_total'] + (delivery or 0)
+        if not delivery or total != int(said[1]) * 1000:
+            return None
+        goods = 'القطعة' if sum(line['quantity'] for line in lines) == 1 else 'القطع'
+        return dict(type='text', text=f'إي نعم، {customer_copy.chat_amount(total)} واصل لباب البيت: {goods} '
+                                      f'{customer_copy.chat_amount(total - delivery)} والتوصيل {customer_copy.chat_amount(delivery)} 🌷')
 
     def _age_matched_photos(self, catalog, text, messages, *, exclude_id=None, limit=3):
         """Find up to `limit` available catalog items with real photos matching the child's age, category, color, and live warehouse stock."""
@@ -987,8 +1067,10 @@ class Responses:
             parts[-1]['photo_order_gap'] = gap
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('shown_alternatives'):
-            parts = self.album_followup(scope, turn_id, outcome, catalog, policy, current, messages,
-                                        accepted, greeting, outcome['shown_alternatives'])
+            parts = self._refit_shown(scope, catalog, current, messages, outcome['shown_alternatives'])
+            if not parts:
+                parts = self.album_followup(scope, turn_id, outcome, catalog, policy, current, messages,
+                                            accepted, greeting, outcome['shown_alternatives'])
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('photo_pending'):
             result = self.answer_pending_photo(scope, turn_id, outcome, catalog, policy, current, messages,
@@ -1530,6 +1612,15 @@ class Responses:
                     type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} {q_no}',
                     question_field='product',
                 )])
+        if product and not photo_prefix and not state.get('order_id'):
+            confirmed = self._confirmed_total(catalog, product, state, policy, current)
+            if confirmed:
+                field = str(outcome.get('question') or '')
+                if field in {'contact.details', 'contact.phone', 'contact.address', 'contact.province'}:
+                    ask = checkout_question(field, self._customer_gender(scope, current, messages),
+                                            final_detail=field != 'contact.details')
+                    confirmed = dict(confirmed, text=f"{confirmed['text']} {ask}", question_field=field, question_key=field)
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [confirmed])
         if self.product_photos and not photo_prefix and not state.get('order_id') and not state.get('cart'):
             priced = self._priced_alternative(catalog, focus, current, messages, accepted) if focus else None
             if priced:
@@ -1563,18 +1654,7 @@ class Responses:
             unseen = [(p, ph) for p, ph in rows if ph and ph.get('url') and ph['url'] not in sent_image_urls]
             male_show = self._customer_gender(scope, current, messages) == 'male'
             if known and unseen:
-                bits = []
-                for item, _ in unseen:
-                    name = customer_copy.fact(item.get('product_name') or '')
-                    try:
-                        bits.append(f'{name} ({customer_copy.chat_amount(pricing.terms(item)[1])})')
-                    except Exception:
-                        bits.append(name)
-                lead, tail = (('تدلل أخي', 'يا موديل عجبك؟') if male_show else ('تدللين حياتي', 'يا موديل عجبج؟'))
-                return self.save(scope, key, reply_key, turn_id, snap['version'], [ph for _, ph in unseen] + [dict(
-                    type='text', text=f'{lead}، هذا المتوفر: ' + '، '.join(bits) + f' 🌷 {tail}',
-                    question_field='product', question_key='product', question_stage='alternatives',
-                    offered_match_ids=[p['product_id'] for p, _ in unseen])])
+                return self.save(scope, key, reply_key, turn_id, snap['version'], self._offer_rows(unseen, male_show))
             if known and not rows and not any(p.get('question_stage') == 'nothing-fits' for p in accepted[-6:]):
                 return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
                     type='text', question_field='product', question_stage='nothing-fits',

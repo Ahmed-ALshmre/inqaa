@@ -259,6 +259,35 @@ class ConversationTests(unittest.TestCase):
         shown = {part.get('product_id') for part in self.send('تراكات بس اشوفهم', ad=False)[1] if part['type'] == 'image'}
         self.assertEqual({'T2'}, shown)
 
+    def test_another_child_gets_a_new_search_after_pictures(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[])
+        girl, boy = dict(base, audience='girls', gender='girls'), dict(base, audience='boys', gender='boys')
+        self.products[:] = [
+            dict(girl, product_id='D1', product_name='بدلة بناتي', product_type='dresses', sizes='من 1 الى 3 سنة', price='10000'),
+            dict(girl, product_id='D2', product_name='فستان بناتي', product_type='dresses', sizes='من 2 الى 6 سنوات', price='12000'),
+            dict(girl, product_id='D3', product_name='طقم بناتي', product_type='sets', sizes='من 2 الى 6 سنوات', price='13000'),
+            dict(boy, product_id='B1', product_name='طقم ولادي', product_type='sets', sizes='من 1 الى 2 سنوات', price='15000'),
+            dict(boy, product_id='B2', product_name='تراك ولادي', product_type='tracksuits', sizes='من 1 الى 2 سنوات', price='14000'),
+            dict(boy, product_id='B3', product_name='تراك ولادي تطعيم', product_type='tracksuits', sizes='من 2 الى 7 سنوات', price='7000')]
+        for row in self.products:
+            row.update(image_url=f"https://catalog.test/{row['product_id']}.jpg", image_urls=[])
+        self.focus_on('D1')
+        pictures = lambda text: {p.get('product_id') for p in self.send(text, ad=False)[1] if p['type'] == 'image'}
+        self.assertEqual({'D2', 'D3'}, pictures('عمر ٤ سنوات بناتي'))
+        self.assertEqual({'B1', 'B2'}, pictures('اريد ولادي عمر سنه'))
+        self.assertEqual({'B3'}, pictures('ولادي عمر ٣'))
+
+    def test_customer_total_with_delivery_is_confirmed(self):
+        self.start()
+        self.products[0].update(price='10000', stock='متوفر')
+        self.focus_on(self.products[0]['product_id'])
+        said = lambda text: ' '.join(p.get('text') or '' for p in self.send(text, ad=False)[1])
+        reply = said('يعني يصير ب ١٥')
+        self.assertIn('إي نعم، 15 ألف', reply)
+        self.assertIn('التوصيل 5 آلاف', reply)
+        self.assertNotIn('إي نعم', said('يعني يصير ب ١٢'))
+
     def test_month_range_keeps_one_unit(self):
         from account_app.sales_runtime.wording import natural_weight_wording
         for text, said in (('قياساته 72 إلى 84 أشهر', 'قياساته 6 إلى 7 سنوات'), ('من 6 الى 24 شهر', 'من 6 الى 24 شهر'),
