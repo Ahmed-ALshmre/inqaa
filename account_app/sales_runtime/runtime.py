@@ -120,6 +120,21 @@ def question_before_album(store, scope, event_id):
                                   for row in reversed(recent)])
 
 
+def kept_offer(catalog, replies, text):
+    """«ما اريد التراك، بس القمصلة» after we showed one of each: the model that stays."""
+    refused, wanted = catalog_profile.excluded_types(text), catalog_profile.query_types(text)
+    if not refused or len(wanted) != 1:
+        return None
+    for reply in reversed(replies):
+        offered = [catalog.products[pid] for pid in reply.get('offered_match_ids') or [] if pid in catalog.products]
+        if len(offered) < 2:
+            continue
+        kept = [p for p in offered if catalog_profile.effective_family(p) == wanted[0]
+                and product_albums.stock_state(p) == 'available']
+        return kept[0]['product_id'] if len(kept) == 1 else None
+    return None
+
+
 class Runtime:
     def __init__(self, store, catalog_loader, orders, decide,policy_loader=None, *, backup=None, text_reference=None,
                  on_photo_focus=None, history_loader=None):
@@ -1357,11 +1372,13 @@ class Runtime:
             # the customer replies with an age/size/color instead of applying it to the old focus!
             offered_single_pid = last_reply.get('offered_single_product')
             is_text_payload = evidence['payload'].get('media_kind', 'text') == 'text'
+            kept_pid = None if state['cart'] else kept_offer(catalog, context['recent_replies'], text_now)
+            offered_single_pid = kept_pid or offered_single_pid
             if (offered_single_pid and offered_single_pid != state.get('focus_product_id')
                     and offered_single_pid in catalog.products
                     and not state.get('order_id') and is_text_payload and not decline
                     and not reference.get('product_id')
-                    and (product_variants.child_age(text_now) is not None
+                    and (kept_pid or product_variants.child_age(text_now) is not None
                          or direct_color(text_now) or direct_clothing_size(text_now)
                          or product_variants.requested(text_now)['sizes'])):
                 def _focus_offered_single(cur_state):
@@ -2192,6 +2209,10 @@ class Runtime:
                         if reference.get('status')=='known':
                             same_verified_focus = (state.get('focus_source') == 'image'
                                                    and state.get('focus_product_id') == reference['product_id'])
+                            aged = state.get('stated_child_age_months')
+                            if reference['source'] == 'presentation' and aged and not state['cart'] and not state.get('order_id'):
+                                # Chosen from models shown for the same child.
+                                state['stated_child_age_months'] = dict(aged, product_id=reference['product_id'])
                             state['focus_product_id'] = reference['product_id']
                             if not same_verified_focus:
                                 state['focus_source'] = reference['source']

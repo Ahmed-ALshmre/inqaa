@@ -4210,6 +4210,19 @@ class Responses:
             recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts, last_error=error)
             if recovered:
                 return recovered
+            said = checkout.normalized(context.get('customer_message') or '')
+            if (str(error or '').startswith('reply.booking') and context.get('mode') == 'continue'
+                    and not state.get('order_id') and re.search(r'عنوان|(?<!\w)(?:ال)?رقم|موبايل|ثبت|حجز', said)
+                    and not re.search(r'[؟?]|(?<!\w)(?:شكد|شنو|شلون|شوكت|وين|متوفر|اكو|ليش|ما|مو|لا)(?!\w)', said)):
+                # The words claimed a booking that does not exist: ask for what it really lacks.
+                male = context.get('customer_gender') == 'male'
+                if state.get('cart') or state.get('focus_product_id'):
+                    from .light_turns import _missing_booking_prompt
+                    text, field = _missing_booking_prompt(state, catalog, gender='male' if male else 'female')
+                else:
+                    text, field = ('تدلل أخي، بس گلي يا موديل ولأي عمر حتى أثبتلك إياه؟' if male else
+                                   'تدللين عيوني، بس گوليلي يا موديل ولأي عمر حتى أثبتلج إياه؟'), 'product'
+                return [dict(type='text', text=text, question_field=field)]
             raise
         if isinstance(failure, DecisionUnavailable):
             raise failure

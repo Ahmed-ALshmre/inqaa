@@ -571,6 +571,37 @@ class ConversationTests(unittest.TestCase):
             self.assertTrue(late_delivery_complaint(text), text)
         self.assertFalse(late_delivery_complaint('اكو توصيل لو ماكو'))
 
+    def test_refused_tracksuit_keeps_the_jacket_and_books_it(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    audience='children', size_system='age', selection_mode='age', image_urls=[],
+                    age_min_months=48, age_max_months=120)
+        self.products[:] = [
+            dict(base, product_id='B1', product_name='قمصلة مدرسة', product_type='outerwear', colors='اسود، نيلي', sizes='من 5 الى 10 سنة',
+                 price='17000', image_url='https://catalog.test/B1.jpg'),
+            dict(base, product_id='G1', product_name='قمصلة خضراء', product_type='outerwear', colors='اخضر', sizes='من 4 الى 9 سنة',
+                 price='18000', image_url='https://catalog.test/G1.jpg'),
+            dict(base, product_id='T1', product_name='تراك 3 قطع', product_type='tracksuits', colors='رصاصي، اسود', sizes='من 6 الى 14 سنة',
+                 price='16000', image_url='https://catalog.test/T1.jpg'),
+            dict(base, product_id='T2', product_name='تراك سحاب', product_type='tracksuits', colors='وردي', sizes='من 6 الى 12 سنة',
+                 price='12000', image_url='https://catalog.test/T2.jpg')]
+        self.focus_on('B1')
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.send('عمر تسع سنوات', ad=False)
+        self.seed('شوفي قمصلة خضراء وتراك 3 قطع، يا موديل منهم يعجبج؟', offered_match_ids=['G1', 'T1'])
+        self.seed('سعر التراك الـ 3 قطع 16 ألف عيوني 🌷', 'يعجبج نثبته باللون الرصاصي لو الأسود؟')
+        _, parts = self.send('لاماريد التراك فقط قمصله', ad=False)
+        self.assertNotIn('تراك', self.text(parts))
+        self.assertFalse([p for p in parts if p.get('product_id') in {'T1', 'T2'}])
+        self.assertEqual('G1', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
+        # The model answers with a booking that does not exist: ask for the details, never «ثواني وأرجعلج».
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تم تثبيت حجزج عيوني.')]
+        result, parts = self.send('شكرا جزيلا\nأنطيك العنوان والرقم', ad=False)
+        self.assertEqual('continue', result['action'], result)
+        self.assertIn('رقم الموبايل والعنوان', self.text(parts))
+        self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
+        self.assertEqual(1, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
