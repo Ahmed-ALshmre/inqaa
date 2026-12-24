@@ -2,7 +2,7 @@
 import json
 import re
 
-from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_variants
+from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_variants, variant_inventory
 from .intent import is_scope_closed
 from .wording import quote_amounts
 
@@ -75,10 +75,17 @@ def build_second_item_offer_parts(db, store_id: str, catalog, product: dict, sta
     other_age_m = next((c.get('age_months') for c in children if c.get('age_months') and c.get('age_months') != chosen_age_m), None)
     target_age_m = other_age_m or chosen_age_m
 
+    # Counted stock: show and name only the colours this child can really get.
+    size = (variant_inventory.size_key(product, age_months=int(target_age_m))
+            if target_age_m and product.get('variant_stock') and product.get('selection_mode') == 'age' else '')
+    for_age = list(dict.fromkeys(row['color'] for row in variant_inventory.choices(product, size=size)
+                                 if row.get('color'))) if size else []
+    if len({row.get('color') for row in product.get('variant_stock') or []}) == len(for_age):
+        for_age = []
     photos = []
     if product_photos:
         # Prefer 2 available color photos of same product (or available alternatives for same/other stated child age)
-        same_photos = product_photos(product, [])[:2]
+        same_photos = product_photos(product, for_age)[:2]
         seen_urls = set()
         for ph in same_photos:
             if ph.get('url') and ph['url'] not in seen_urls:
@@ -107,6 +114,8 @@ def build_second_item_offer_parts(db, store_id: str, catalog, product: dict, sta
         if male else
         f'عليه عرض قطعتين بـ {two_txt}{total_bit}، تحبين تضيفين قطعة ثانية بالعرض لو نثبت وحدة بس؟'
     )
+    if for_age:
+        q_txt = f'المتوفر لعمر {product_variants.age_text(target_age_m / 12)}: {"، ".join(for_age)}. {q_txt}'
     text_part = dict(
         type='text', text=q_txt,
         second_item_offer=True,

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from account_app import app as m, checkout, child_availability, child_size_index, inbound_media, product_variants
+from account_app import sales_playbook, app as m, checkout, child_availability, child_size_index, inbound_media, product_variants
 from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
@@ -636,6 +636,56 @@ class ConversationTests(unittest.TestCase):
         self.assertIn('رقم الموبايل والعنوان', self.text(parts))
         self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
         self.assertEqual(1, self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0])
+
+    def test_two_wanted_colours_say_which_is_sold_out_before_the_address(self):
+        self.counted_jacket()
+        self.send('عمر ٣ سنوات', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='الألوان وردي، كريمي، أحمر. دزّيلي العنوان الكامل ورقم الموبايل.')]
+        for text in ('اريد الاحمر\nوالكريمي', 'اريد كريمي واحمر'):
+            reply = self.text(self.send(text, ad=False)[1])
+            self.assertIn('الأحمر لعمر 3 سنوات مخلص', reply)
+            self.assertIn('كريمي', reply)
+            self.assertNotIn('العنوان', reply)
+        self.assertNotIn('مخلص', self.text(self.send('اريد كريمي ووردي', ad=False)[1]))
+
+    def test_only_colour_left_for_the_age_is_named_before_the_address(self):
+        for offer in ('', 'قطعتين ب 20 الف'):
+            with self.subTest(offer):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.products[0].update(
+                    product_name='تراك ولادي', product_type='tracksuits', stock='متوفر', price='12000', offer=offer,
+                    selection_mode='age', sizes='من 5 الى 13 سنة', colors='رصاصي، فستقي',
+                    variant_stock=[dict(color='فستقي', size='156 شهر', quantity=4), dict(color='رصاصي', size='96 شهر', quantity=3)])
+                self.focus_on(self.products[0]['product_id'])
+                asked = []
+                photos = self.entry.responses.product_photos
+                self.entry.responses.product_photos = lambda product, colors, **kw: (
+                    asked.append(list(colors)), photos(product, colors, **kw))[1] if photos else []
+                self.entry.responses.writer = lambda _: [dict(type='text', text='عيوني، دزّيلي العنوان الكامل ورقم الموبايل حتى أثبتلج الحجز 🌷')]
+                self.decide.return_value = dict(intent='buy', changes=[])
+                said = self.text(self.send('متوفر قياس عمر 13 سنه', ad=False)[1])
+                said += self.text(self.send('لا بس وحدة ثبتيها' if offer else 'اي اريده ثبتي', ad=False)[1])
+                self.assertIn('العنوان', said)
+                self.assertIn('فستقي', said.split('العنوان')[0], said)
+                self.assertNotIn('رصاصي', said)
+                self.assertEqual(1, said.count('المتوفر لعمر 13 سنة'), said)
+
+    def test_asking_for_a_person_goes_to_staff_without_a_word(self):
+        for text in ('هل يمكنني الدردشة مع شخص ما؟', 'اريد احچي ويه مسؤول', 'ممكن اتواصل مع صاحب المحل',
+                     'اريد موظفة حقيقية ترد عليه'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                result, parts = self.send(text, ad=False)
+                self.assertEqual(('human', 'customer_requested_human'), (result['action'], result['reason']))
+                self.assertEqual([], parts)
+                self.assertEqual(1, self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0])
+        for text in ('اريد احجز لشخص ثاني', 'اتواصل وياكم باجر', 'اريد واحد مع التراك', 'ممكن واحد بيج',
+                     'هل يمكنك إخباري بالمزيد عن إعلانك؟', 'المندوب شخص محترم'):
+            self.assertFalse(sales_playbook.human_requested(text), text)
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

@@ -338,7 +338,8 @@ class Responses:
         rows = variant_inventory.choices(product, size=size) if size else []
         label, dear = product_variants.age_text(months / 12), 'أخي' if male else 'عيوني'
         colors = list(dict.fromkeys(row['color'] for row in rows if row.get('color')))
-        color = variant_inventory.color_key(color) if color else ''
+        gone = [variant_inventory.color_key(c) for c in ([color] if isinstance(color, str) else color or []) if c]
+        gone = [c for c in gone if c not in colors]
         field = f"product.{product['product_id']}.color"
         if not rows:
             return dict(type='text', question_field='alternatives.photos', question_key='alternatives.photos',
@@ -346,8 +347,9 @@ class Responses:
                              + ('تحب أشوفلك موديل ثاني لهالعمر؟ 🌷' if male else 'تحبين أشوفلج موديل ثاني لهالعمر؟ 🌷'))
         if not colors:
             return None
-        if color and color not in colors:
-            text = f'{color if color.startswith("ال") else "ال" + color} لعمر {label} مخلص {dear}، والمتوفر لهالعمر: {"، ".join(colors)} 🌷 '
+        if gone:
+            names = ' و'.join(c if c.startswith('ال') else 'ال' + c for c in gone)
+            text = f'{names} لعمر {label} مخلص {dear}، والمتوفر لهالعمر: {"، ".join(colors)} 🌷 '
             text += ('يعجبك واحد منهم؟' if male else 'يعجبج واحد منهم؟') if len(colors) > 1 else ('يعجبك؟' if male else 'يعجبج؟')
         else:
             text = f'لعمر {label} متوفر {"، ".join(colors)} {dear} 🌷 '
@@ -361,20 +363,36 @@ class Responses:
         clean = checkout.normalized(current)
         colors = product_variants.requested(current)['colors']
         families = catalog_profile.query_types(current)
-        if (len(colors) != 1 or re.search(r'(?<!\w)(?:غير|بدل|مو|ما|لا|عدا)(?!\w)', clean)
+        if (not colors or re.search(r'(?<!\w)(?:غير|بدل|مو|ما|لا|عدا)(?!\w)', clean)
                 or (families and not is_garment(product, families))):
             return None
-        color = variant_inventory.color_key(colors[0])
-        if not any(row.get('color') == color for row in product['variant_stock']):
-            return None
+        counted = {row.get('color') for row in product['variant_stock']}
+        colors = [color for color in dict.fromkeys(map(variant_inventory.color_key, colors)) if color in counted]
         ages = [round(float(age) * 12) for age in product_variants.child_ages(current)] or self._known_ages(scope)
         if len(ages) != 1:
             return None
         months = ages[0]
         size = variant_inventory.size_key(product, age_months=months)
-        if not size or variant_inventory.choices(product, color=color, size=size) or not variant_inventory.choices(product, size=size):
+        if not size or not variant_inventory.choices(product, size=size):
             return None
-        return self._stock_answer(product, color, months, male)
+        # «اريد الاحمر والاسود»: one of the two being sold out is said now, not after the address.
+        gone = [color for color in colors if not variant_inventory.choices(product, color=color, size=size)]
+        return self._stock_answer(product, gone, months, male) if gone else None
+
+    def _only_colour_left(self, scope, product, accepted, male):
+        """«المتوفر لعمر 13 سنة بس فستقي»: said once, before asking for the address."""
+        if not (product or {}).get('variant_stock') or product.get('selection_mode') != 'age':
+            return ''
+        ages = self._known_ages(scope)
+        size = variant_inventory.size_key(product, age_months=ages[0]) if len(ages) == 1 else ''
+        left = {row['color'] for row in variant_inventory.choices(product, size=size) if row.get('color')} if size else set()
+        if len(left) != 1 or len({row.get('color') for row in product['variant_stock']}) < 2:
+            return ''
+        color = left.pop()
+        if any(color in map(variant_inventory.color_key, product_variants.colors(part.get('text') or ''))
+               for part in accepted[-6:]):
+            return ''
+        return f"المتوفر لعمر {product_variants.age_text(ages[0] / 12)} بس {color} {'أخي' if male else 'عيوني'}. "
 
     @staticmethod
     def _confirmed_total(catalog, product, state, policy, current):
@@ -3161,6 +3179,11 @@ class Responses:
             policy_text = policy['inspection_policy'].strip()
             if 'فحص' in policy_text and not re.search(r'تم (?:تثبيت|حجز)', policy_text):
                 parts.insert(0, dict(type='text', text=policy_text))
+        if (question or '').startswith('contact.'):
+            left = self._only_colour_left(scope, product, [*accepted, *parts], customer_gender == 'male')
+            first = next((part for part in parts if part['type'] == 'text'), None)
+            if left and first:
+                first['text'] = left + first['text']
         if question in {'contact.phone','contact.address','contact.province','contact.details'}:
             text_parts=[p for p in parts if p['type']=='text']
             if text_parts:
