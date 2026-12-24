@@ -316,6 +316,51 @@ class Responses:
         return parts
 
     @staticmethod
+    def _stock_answer(product, color, months, male):
+        """What the counted stock holds for this child, as a customer-ready line."""
+        size = variant_inventory.size_key(product, age_months=months)
+        rows = variant_inventory.choices(product, size=size) if size else []
+        label, dear = product_variants.age_text(months / 12), 'أخي' if male else 'عيوني'
+        colors = list(dict.fromkeys(row['color'] for row in rows if row.get('color')))
+        color = variant_inventory.color_key(color) if color else ''
+        field = f"product.{product['product_id']}.color"
+        if not rows:
+            return dict(type='text', question_field='alternatives.photos', question_key='alternatives.photos',
+                        text=f'هالموديل لعمر {label} مخلص حالياً {dear}. '
+                             + ('تحب أشوفلك موديل ثاني لهالعمر؟ 🌷' if male else 'تحبين أشوفلج موديل ثاني لهالعمر؟ 🌷'))
+        if not colors:
+            return None
+        if color and color not in colors:
+            text = f'{color if color.startswith("ال") else "ال" + color} لعمر {label} مخلص {dear}، والمتوفر لهالعمر: {"، ".join(colors)} 🌷 '
+            text += ('يعجبك واحد منهم؟' if male else 'يعجبج واحد منهم؟') if len(colors) > 1 else ('يعجبك؟' if male else 'يعجبج؟')
+        else:
+            text = f'لعمر {label} متوفر {"، ".join(colors)} {dear} 🌷 '
+            text += 'يا لون نثبت؟' if len(colors) > 1 else 'نثبته؟'
+        return dict(type='text', text=text, question_field=field, question_key=field)
+
+    def _color_gone(self, scope, product, current, male):
+        """The customer insists on a colour that is sold out for the child's age."""
+        if not product.get('variant_stock') or product.get('selection_mode') != 'age':
+            return None
+        clean = checkout.normalized(current)
+        colors = product_variants.requested(current)['colors']
+        families = catalog_profile.query_types(current)
+        if (len(colors) != 1 or re.search(r'(?<!\w)(?:غير|بدل|مو|ما|لا|عدا)(?!\w)', clean)
+                or (families and not is_garment(product, families))):
+            return None
+        color = variant_inventory.color_key(colors[0])
+        if not any(row.get('color') == color for row in product['variant_stock']):
+            return None
+        ages = [round(float(age) * 12) for age in product_variants.child_ages(current)] or self._known_ages(scope)
+        if len(ages) != 1:
+            return None
+        months = ages[0]
+        size = variant_inventory.size_key(product, age_months=months)
+        if not size or variant_inventory.choices(product, color=color, size=size) or not variant_inventory.choices(product, size=size):
+            return None
+        return self._stock_answer(product, color, months, male)
+
+    @staticmethod
     def _confirmed_total(catalog, product, state, policy, current):
         """«يعني يصير ب ١٥»: say yes when that is exactly the price with delivery."""
         said = STATED_TOTAL.fullmatch(re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(current)).strip())
@@ -1501,6 +1546,10 @@ class Responses:
         product_unresolved = not focus and not lines
         from .contact import declarations as _decl_contact
         has_contact_in_turn = bool(_decl_contact(current, state.get('contact') or {}))
+        if product and not photo_prefix and not state.get('order_id') and not catalog_photo_request(current):
+            gone = self._color_gone(scope, product, current, self._customer_gender(scope, current, messages) == 'male')
+            if gone:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [gone])
         # Task 9: Two child ages mentioned ("عمر 4 وعمر 7") -> propose 1 piece per age & exact total via pricing.py
         if (not state.get('order_id') and not photo_prefix and not has_contact_in_turn
                 and len(product_variants.child_ages(current)) >= 2
@@ -4146,6 +4195,18 @@ class Responses:
                 result.append(dict(type='text', text='يا قطعة تقصدون؟' if len(available)>1
                                    else f"تقصدون {available[0]['name']}؟"))
             return result
+        if str(last_error or '').startswith('reply.variant_stock'):
+            focus = catalog.products.get((context.get('state') or {}).get('focus_product_id')) or {}
+            said = context.get('customer_message') or ''
+            children = (context.get('known_facts') or {}).get('children') or []
+            age = product_variants.child_age(said)
+            months = round(float(age) * 12) if age else children[0].get('age_months') if len(children) == 1 else None
+            if months and focus.get('variant_stock') and focus.get('selection_mode') == 'age':
+                wanted = product_variants.requested(said)['colors']
+                part = self._stock_answer(focus, wanted[0] if len(wanted) == 1 else '', months,
+                                          context.get('customer_gender') == 'male')
+                if part:
+                    return [part]
         if str(last_error or '').startswith('reply.booking'):
             # Never turn a fabricated receipt into a weaker promise by editing the verb.
             if not context.get('question_field') and not context.get('facts'):

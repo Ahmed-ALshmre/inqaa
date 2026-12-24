@@ -116,7 +116,7 @@ def build_second_item_offer_parts(db, store_id: str, catalog, product: dict, sta
     return [*photos[:2], text_part]
 
 
-_ONE_PIECE_RE = re.compile(r'(?<!\w)(?:بس|فقط|كلا|لا|الغي|بلا)(?!\w)')
+_ONE_PIECE_RE = re.compile(r'(?<!\w)(?:بس(?!\s+(?:كون|خل[يى]|اريد(?:هم|هن)|نفس|يكون))|فقط|كلا|لا|الغي|بلا)(?!\w)')
 _SINGLE_RE = re.compile(r'(?<!\w)و?(?:وحد[هة]|واحد[هة]?)(?!\w)')
 _BOTH_RE = re.compile(r'(?<!\w)(?:نعم|اي|اثنين(?:هم|هن)?|ثنين(?:هم|هن)?|القطعتين|قطعتين|كلهم|كلهن)(?!\w)')
 
@@ -146,7 +146,15 @@ def missing_second_child(db, scope, state: dict) -> dict | None:
     if _ONE_PIECE_RE.search(later) or len(_SINGLE_RE.findall(later)) == 1:
         return None
     if part.get('two_children_check'):
-        return dict(staff=True) if _BOTH_RE.search(later) else None
+        if _BOTH_RE.search(later):
+            return dict(staff=True)
+        if len(set(product_variants.child_ages(later))) == 1:
+            return None
+        # «بس كون نفس الصورة» answers neither: ask once more, never book half the order.
+        asked = db.execute("""SELECT COUNT(*) FROM sales_v2_outbox
+            WHERE scope=? AND json_extract(payload,'$.two_children_check')""", (scope.key,)).fetchone()[0]
+        if asked >= 2:
+            return dict(staff=True)
     return dict(items=part['two_children_items'], total=part.get('quoted_total'))
 
 

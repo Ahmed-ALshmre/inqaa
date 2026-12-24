@@ -296,6 +296,54 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(age, product_variants.child_age(text), text)
         self.assertIsNone(product_variants.child_age('خمسطعش الف'))
 
+    def counted_jacket(self):
+        self.start()
+        self.products[0].update(product_name='تراك طباقات', product_type='tracksuits', stock='متوفر', price='15000',
+                                selection_mode='age', sizes='من 1 الى 6 سنة', colors='وردي، كريمي، أحمر',
+                                variant_stock=[dict(color='كريمي', size='36 شهر', quantity=4), dict(color='وردي', size='36 شهر', quantity=3),
+                                               dict(color='أحمر', size='60 شهر', quantity=2)])
+        self.focus_on(self.products[0]['product_id'])
+
+    def test_sold_out_colour_is_said_before_asking_for_the_address(self):
+        self.counted_jacket()
+        said = lambda text: ' '.join(p.get('text') or '' for p in self.send(text, ad=False)[1])
+        said('عمر ٣ سنوات')
+        reply = said('اريد فقط الاحمر')
+        self.assertIn('الأحمر لعمر 3 سنوات مخلص', reply)
+        self.assertIn('كريمي', reply)
+        self.assertNotIn('العنوان', reply)
+        self.assertNotIn('مخلص', said('اريد كريمي'))
+
+    def test_wrong_stock_claims_end_with_the_counted_stock(self):
+        self.counted_jacket()
+        responses = self.entry.responses
+        context = dict(customer_message='العمر ٣', state=dict(focus_product_id=self.products[0]['product_id']), known_facts={})
+        catalog = type('C', (), dict(products={p['product_id']: p for p in self.products}))
+        parts = responses.recover_wording(context, catalog, True, last_error='reply.variant_stock: confirm only')
+        self.assertIn('لعمر 3 سنوات متوفر كريمي، وردي', parts[0]['text'])
+        parts = responses.recover_wording(dict(context, customer_message='عمر ٦ سنوات'), catalog, True, last_error='reply.variant_stock: x')
+        self.assertIn('لعمر 6 سنوات مخلص', parts[0]['text'])
+
+    def test_but_same_as_picture_is_not_one_piece_only(self):
+        from account_app.sales_runtime.second_item import _ONE_PIECE_RE
+        for text in ('بس كون نفس الي بصوره ونفس القياس', 'بس خلي اللون نفسه'):
+            self.assertIsNone(_ONE_PIECE_RE.search(text), text)
+        for text in ('بس وحده', 'فقط الاولى', 'لا بس عمر ٤'):
+            self.assertIsNotNone(_ONE_PIECE_RE.search(text), text)
+
+    def test_unclear_answer_never_books_half_of_two_children(self):
+        self.start()
+        self.products[0].update(product_name='جاكيت صوف', product_type='outerwear', stock='متوفر', price='16000',
+                                selection_mode='age', sizes='من 6 الى 12 سنة', colors='نيلي', variant_stock=[])
+        self.focus_on(self.products[0]['product_id'])
+        self.send('رايد نيلي عمر عشر سنوات', ad=False)
+        self.send('ولادي نيلي. عدد ٢ واحد عمر ١٢ والثاني ١٠', ad=False)
+        self.send('تمام', ad=False)
+        self.assertNotEqual('booked', self.send('الكل نيلي\n07700000001 البصره الجنينه شارع البهو', ad=False)[0]['action'])
+        result, parts = self.send('بس كون نفس الي بصوره ونفس القياس', ad=False)
+        self.assertNotEqual('booked', result['action'])
+        self.assertIn('القطعتين', ' '.join(p.get('text') or '' for p in parts))
+
     def test_month_range_keeps_one_unit(self):
         from account_app.sales_runtime.wording import natural_weight_wording
         for text, said in (('قياساته 72 إلى 84 أشهر', 'قياساته 6 إلى 7 سنوات'), ('من 6 الى 24 شهر', 'من 6 الى 24 شهر'),
