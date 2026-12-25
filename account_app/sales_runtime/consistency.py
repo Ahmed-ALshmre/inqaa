@@ -2,7 +2,7 @@
 import json
 import re
 
-from .. import child_fit, product_variants
+from .. import checkout, child_fit, product_variants
 
 # Whole words only. Forms that also describe the garment («تلبس من 5», «ترجع», «تجي») are left out.
 _PAIRS = [
@@ -118,6 +118,13 @@ def known_ages(facts, texts):
         for newer, older in zip(texts[:11], texts[1:12]):
             if re.fullmatch(r'\s*[\d٠-٩]{1,2}\s*', older) and re.fullmatch(r'\s*(?:سنوات|سنه|سنة|سنين|اشهر|أشهر|شهر)\s*', newer):
                 months = [round(float(age) * 12) for age in product_variants.child_ages(f'{older} {newer}')]
+                break
+    if not months:
+        # «عمر ١١ الى ١٢ سنة» is one child between two sizes: the larger one has to fit.
+        for text in texts[:12]:
+            span = re.search(r'(?<!\d)(\d{1,2})\s*(?:سن[هة]\s*)?(?:الى|الي|لل?|-)\s*(\d{1,2})\s*(?:سنوات|سن[هة]|سنين)', checkout.normalized(text))
+            if span and 0 < int(span[2]) - int(span[1]) <= 2:
+                months = [int(span[2]) * 12]
                 break
     return list(dict.fromkeys(months))
 

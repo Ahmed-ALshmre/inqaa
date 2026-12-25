@@ -2170,6 +2170,9 @@ class Runtime:
                                 province=state['contact'].get('province') or state.get('quote_province')
                                 price=session_cart.quote(scope,self.orders.delivery_fee(scope.store,province) if province else None)
                             except ValueError:pass  # A partial package needs quantity clarification.
+                        if pair_lines:
+                            # «اي» took both quoted pieces: a colour missing from the first model alone no longer matters.
+                            state['conditions'] = [c for c in state['conditions'] if c.get('kind') not in {'palette', 'choice'}]
                         keep_draft = separate_product and not commands and not purchase_declined(text_now)
                         withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot or rejected_secondary_offer or just_browsing else apply_intent(
                             state,plan,event_id,evidence,price,last_reply,

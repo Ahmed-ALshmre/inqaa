@@ -189,6 +189,20 @@ def is_garment(product, kinds):
                               *catalog_profile.query_types(product.get('product_name') or '')})
 
 
+def coloured_ages(text) -> list:
+    """«الجوزي ٦ والخضرة ٥ سنوات» → [('جوزي', 6.0), ('أخضر', 5.0)]; anything else → []."""
+    clean = checkout.normalized(text)
+    if re.search(r'(?<!\w)(?:الف|دينار|كيلو|بـ?\s*\d)', clean):
+        return []
+    found = []
+    for word, number in re.findall(r'(?<!\w)([^\W\d]+)\s+(?:ل?عمر\s+|قياس\s+)?(\d{1,2})(?![\w.])', clean):
+        colours = product_variants.requested(word)['colors'] or product_variants.requested(word.removeprefix('و'))['colors']
+        if len(colours) == 1 and 1 <= int(number) <= 16:
+            found.append((colours[0], float(number)))
+    distinct = len({c for c, _ in found}) == len({a for _, a in found}) == 2
+    return found if len(found) == 2 and distinct and len(re.findall(r'\d+', clean)) == 2 else []
+
+
 def colours_per_age(text) -> dict:
     """The colour written beside each child's age, one child per line."""
     said = {}
@@ -201,17 +215,32 @@ def colours_per_age(text) -> dict:
 
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
-                             gender: str = 'female', wanted=()) -> list[dict] | None:
+                             gender: str = 'female', wanted=(), shown=()) -> list[dict] | None:
     """When customer states 2 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py.
 
     wanted: garment families the customer last asked for; «تراك» is never answered with a jacket that fits.
     """
-    ages = product_variants.child_ages(text)
+    cmap = child_size_index.load_cm_age_map(db, store_id)
+    chosen_products, pairs = None, coloured_ages(text)
+    if pairs:
+        # «الجوزي ٦ والخضرة ٥»: each colour names a model already on the table, never one alternative for both.
+        kinds = catalog_profile.query_types((product or {}).get('product_name') or '') or wanted
+        chosen_products = []
+        for colour, age in pairs:
+            months = round(age * 12)
+            fits = [prod for prod in catalog.products.values()
+                    if (not kinds or is_garment(prod, kinds)) and colour in product_variants.colors(prod.get('colors'))
+                    and child_size_index.available_for_age(prod, months, cm_map=cmap)]
+            fits = [prod for prod in fits if prod['product_id'] in shown] or fits
+            if len(fits) != 1:
+                chosen_products, pairs = None, []  # Not one clear model per colour: read it as plain ages.
+                break
+            chosen_products.append((months, fits[0]))
+    ages = [age for _, age in pairs] or product_variants.child_ages(text)
     if len(ages) < 2 or re.search(r'(?<!\w)(?:[3-9]|ثلاث[هة]?|اربع[هة]?)\s*(?:قطع|قماصل|تراكات|وحد)', checkout.normalized(text)):
         return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
     ages = ages[:2]
     age_months_list = [round(float(a) * 12) for a in ages]
-    cmap = child_size_index.load_cm_age_map(db, store_id)
 
     def pick_one(source, products, months):
         if source and child_size_index.available_for_age(source, months, cm_map=cmap):
@@ -233,8 +262,7 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
             chosen.append((am, alts[0]))
         return chosen
 
-    chosen_products = None
-    if wanted and not (product and is_garment(product, wanted)):
+    if not pairs and wanted and not (product and is_garment(product, wanted)):
         chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)})
     if not chosen_products and wanted:
         # «سعر القمصلة عمر سنتين وعمر ٤»: a dress is no answer; say which age has the garment and which has none.
@@ -292,7 +320,7 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         return list(dict.fromkeys(left)) or product_variants.colors(prod.get('colors'))
 
     palettes = [palette_for(months, prod) for months, prod in chosen_products]
-    said = colours_per_age(text)
+    said = {age: colour for colour, age in pairs} or colours_per_age(text)
     if all(said.get(age) for age in ages):
         # «الرصاصي عمر ٧ / الأسود عمر ١٢»: already chosen, so never ask the colours again.
         missing = [f'{said[age]} لعمر {lbl}' for age, lbl, palette in zip(ages, age_labels, palettes)
@@ -308,8 +336,10 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
                  else f'اللون المتوفر {palettes[0][0]}، ' if palettes[0] == palettes[1] else '')
         ask = shade + ('تحب أثبتلك القطعتين؟' if male else 'تحبين أثبتلج القطعتين؟')
         field = 'cart.quantity'
-        accepted = [dict(product_id=prod['product_id'], size=lbl, color=palette[0], quantity=1)
-                    for lbl, (_, prod), palette in zip(age_labels, chosen_products, palettes)]
+        # A model sold by age alone takes the months; a text size would be refused after «اي».
+        accepted = [dict(product_id=prod['product_id'], color=palette[0], quantity=1,
+                         **(dict(age_months=months) if prod.get('size_system') == 'age' else dict(size=lbl)))
+                    for lbl, (months, prod), palette in zip(age_labels, chosen_products, palettes)]
     else:
         field, accepted = 'cart.new.color', []
         if missing:

@@ -25,7 +25,7 @@ from .known_facts import (
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
 from .second_item import (
-    build_second_item_offer_parts, is_garment, build_two_children_parts,
+    build_second_item_offer_parts, is_garment, build_two_children_parts, coloured_ages,
     declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -1195,6 +1195,19 @@ class Responses:
             parts = self.write(context, catalog, scope, turn_id, snap['version'])
             parts[-1]['photo_order_gap'] = gap
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
+        from .contact import declarations as _pair_contact
+        if mode == 'continue' and coloured_ages(current) and not snap['data'].get('order_id') and not _pair_contact(current, snap['data']['contact']):
+            fees = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            known = snap['data']['contact'].get('province') or snap['data'].get('quote_province')
+            pair = build_two_children_parts(
+                self.store.db, scope.store, catalog, catalog.products.get(snap['data'].get('focus_product_id')), current,
+                product_photos=self.product_photos,
+                delivery_fee=fees.get(known, next(iter(fees.values())) if len(set(fees.values())) == 1 else None),
+                gender=self._customer_gender(scope, current, messages), wanted=self._last_named_garment(messages),
+                shown={snap['data'].get('focus_product_id'),
+                       *(pid for p in accepted for pid in p.get('shown_alternatives') or [])})
+            if pair:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], pair[:5])
         if outcome.get('shown_alternatives'):
             parts = self._refit_shown(scope, catalog, current, messages, outcome['shown_alternatives'])
             if not parts:
@@ -2306,6 +2319,8 @@ class Responses:
                         )
                         if mandatory_alt else []
                     )
+                    if ranked_alt and any(p.get('shown_alternatives') == [c['product_id'] for c in ranked_alt] for p in accepted[-6:]):
+                        ranked_alt = []  # The same list again answers nothing; let the writer read what they said.
                     if ranked_alt and self.product_photos:
                         alt_photos = []
                         alt_bits = []
@@ -4055,6 +4070,14 @@ class Responses:
                 'colors': customer_copy.fact(prod.get('colors') or '')[:80],
                 'sizes': customer_copy.fact(prod.get('sizes') or '', 'sizes')[:80],
             })
+            album_ages = product_variants.child_ages(current)
+            if len(album_ages) == 1 and prod.get('sizes') and prod.get('selection_mode', 'age') == 'age' and (
+                    matched_products[-1]['stock'] == 'available'):
+                # «الموديلات اكو عمر ٣؟»: «متوفر» alone would promise an age this model does not come in.
+                label_age = product_variants.age_text(album_ages[0])
+                matched_products[-1]['age_answer'] = (
+                    f'متوفر لعمر {label_age}' if child_size_index.available_for_age(prod, round(album_ages[0] * 12)) else
+                    f"ما متوفر لعمر {label_age}، قياساته {matched_products[-1]['sizes']}")
         per_model_photos = bool(self.product_photos and len(matched_products) >= 2)
         all_sold_out = bool(matched_products) and all(item.get('stock') != 'available' for item in matched_products)
         q_field = ('alternatives.photos' if all_sold_out else 'photo.reference') if per_model_photos else 'photo.reference'
@@ -4094,6 +4117,8 @@ class Responses:
             # Preserve the customer's numbering on non-reply channels; omit raw numbering when replying natively per photo.
             context['photo_clarification']['missing_photo_numbers'] = unknown
             context['photo_clarification']['native_reply_per_photo'] = distinct_native_per_photo
+            parts = fact_recovery_parts(context)
+        elif any(item.get('age_answer') for item in matched_products):
             parts = fact_recovery_parts(context)
         else:
             parts = self.write(context, catalog, scope, turn_id, version)

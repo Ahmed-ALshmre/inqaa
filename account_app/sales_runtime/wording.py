@@ -212,17 +212,26 @@ def fact_recovery_parts(context):
         matched_products = photo.get('matched_products') or []
         if len(matched_products) >= 1:
             items = matched_products[:8]
-            avail_items = [item for item in items if item.get('stock') == 'available']
+            avail_items = [item for item in items if item.get('stock') == 'available'
+                           and not str(item.get('age_answer') or '').startswith('ما ')]
             out_lines = []
             for item in items:
                 status = 'متوفر' if item.get('stock') == 'available' else 'للأسف مخلص حالياً'
                 price_part = f" ({item['price_summary']})" if item.get('price_summary') and item.get('stock') == 'available' else ''
                 if item.get('stock') == 'available' and 'sizes' in photo.get('requested_fields', []) and item.get('sizes'):
                     price_part = '، ' + item['sizes'] + (price_part if 'price' in photo['requested_fields'] else '')
+                if item.get('age_answer'):
+                    status = item['age_answer']
+                    if status.startswith('ما '):
+                        price_part = ''
+                    elif item.get('price_summary'):
+                        price_part = f" ({item['price_summary']})"
                 prefix = (f"رقم {item['photo_number']}، "
                           if photo.get('missing_photo_numbers') and not photo.get('native_reply_per_photo') else '')
                 out_lines.append(f"{prefix}{item['name']} {status}{price_part}." if prefix else f"{item['name']}: {status}{price_part}.")
-            if not avail_items:
+            if not avail_items and any(item.get('age_answer') for item in items):
+                closing = 'تحبين أقترحلج موديلات ثانية متوفرة لنفس العمر؟'
+            elif not avail_items:
                 closing = 'للأسف هالقطع مخلصة حالياً، تحبين أقترحلج موديلات ثانية متوفرة بنفس العمر أو القياس؟'
             elif len(avail_items) == 1:
                 closing = f"تحبين نكمّل على {avail_items[0]['name']} المتوفر؟"

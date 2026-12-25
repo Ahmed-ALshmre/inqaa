@@ -1005,6 +1005,49 @@ class ConversationTests(unittest.TestCase):
         self.entry.responses.writer = lambda _: [dict(type='text', text='التوصيل خلال 24 ساعة إلى يومين بالكثير.')]
         self.assertIn('رقم الموبايل', self.text(self.send('تمام\nشوكت توصل', ad=False)[1]))
 
+    def brown_and_green_jackets(self):
+        base = dict(CATALOG[0], product_type='outerwear', audience='children', status='active', stock='متوفر', variant_stock=[])
+        self.products[:] = [
+            dict(base, product_id='J1', product_name='قمصلة', colors='بني', price='12000', size_system='age',
+                 selection_mode='age', sizes='72 إلى 84 أشهر', age_min_months=72, age_max_months=84),
+            dict(base, product_id='J2', product_name='قمصلة خضراء', colors='اخضر', price='18000', size_system='legacy',
+                 selection_mode='age', sizes='من 4 الى 9 سنة', age_min_months=48, age_max_months=108),
+            dict(base, product_id='J3', product_name='قمصلة كروهات', colors='ازرق احمر', price='12000', size_system='legacy',
+                 selection_mode='age', sizes='من 4 الى 12 سنة', age_min_months=48, age_max_months=144)]
+        self.focus_on('J1')
+
+    def test_a_colour_and_an_age_for_each_piece_is_quoted_and_booked(self):
+        self.start()
+        self.brown_and_green_jackets()
+        reply = self.text(self.send('تمام لعد اريد الجوزي ٦ والخضرة ٥\nسنوات', ad=False)[1])
+        self.assertIn('30 ألف', reply)
+        self.assertIn('جوزي لعمر 6 سنوات وأخضر لعمر 5 سنوات', reply)
+        self.send('اي', ad=False)
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        self.assertEqual([('J1', 'جوزي'), ('J2', 'أخضر')], [(i['product_id'], i['color']) for i in cart])
+        self.assertEqual('booked', self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)[0]['action'])
+
+    def test_coloured_ages_reads_only_a_colour_beside_each_age(self):
+        from account_app.sales_runtime.second_item import coloured_ages
+        self.assertEqual([('أزرق', 5.0), ('أحمر', 6.0)], coloured_ages('الازرق ٥\nوالاحمر ٦ سنوات'))
+        for text in ('اريد ٢ ازرق و ٣ احمر', 'الاسود 12 الف والاحمر 5', 'احمر ٦', 'اسود 6 احمر 6', 'عمر 5 و 6'):
+            self.assertEqual([], coloured_ages(text), text)
+
+    def test_a_span_of_two_ages_counts_as_a_known_age(self):
+        from account_app.sales_runtime.consistency import known_ages
+        self.assertEqual([144], known_ages({}, ['دزلي صور', 'متوفر عمر ١١ الى ١٢ سنة']))
+        self.assertEqual([], known_ages({}, ['القياسات من 4 الى 12 سنة']))
+
+    def test_album_answer_names_the_age_each_model_lacks(self):
+        from account_app.sales_runtime.wording import fact_recovery_parts
+        item = dict(photo_number=1, product_id='J2', name='قمصلة خضراء', stock='available', price_summary='القطعة بـ 18 ألف',
+                    sizes='من 4 إلى 9 سنوات', age_answer='ما متوفر لعمر 3 سنوات، قياساته من 4 إلى 9 سنوات')
+        other = dict(item, product_id='J4', name='طقم', age_answer='متوفر لعمر 3 سنوات')
+        text = self.text(fact_recovery_parts(dict(mode='continue', question_field='photo.reference', amounts={},
+                         photo_clarification=dict(matched_products=[item, other], per_model_photos=True))))
+        self.assertIn('قمصلة خضراء: ما متوفر لعمر 3 سنوات، قياساته من 4 إلى 9 سنوات.', text)
+        self.assertIn('طقم: متوفر لعمر 3 سنوات (القطعة بـ 18 ألف).', text)
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
