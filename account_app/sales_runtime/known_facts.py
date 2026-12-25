@@ -54,6 +54,16 @@ def late_delivery_complaint(text: str) -> bool:
     return bool(_LATE_DELIVERY_RE.search(clean) and not re.search(r'(?<!\w)(?:اذا|لو)(?!\w)', clean))
 
 
+_WAITING_NUDGE_RE = re.compile(
+    r'(?:(?:ا?ل+و+|هل+و+|ها+|وينكم|وينج|وينك|ردوا?|ردي|جاوبوني|جاوبيني|شصار|شنو\s+صار|شو\s+صار|صار\s+شي|بشر(?:ي|وا?)?|'
+    r'(?:هذا|هاي|هذه)\s+(?:هو\s+)?(?:طلبي|حجزي|طلبيتي)|طلبي|حجزي|عيني|حبيبتي|حبيبي|اخي|اختي|خويه|رجاء|بلا\s+زحم[هة])[\s.،,؟?!]*)+')
+
+
+def waiting_nudge(text: str) -> bool:
+    """«الوو / وينكم / شصار / هذا طلبي»: only a reminder, with nothing new to answer."""
+    return bool(_WAITING_NUDGE_RE.fullmatch(checkout.normalized(text).strip()))
+
+
 def detect_post_sale_intent(text: str) -> str | None:
     """Return 'exchange_or_return', 'order_cancellation', 'order_tracking', or None for a customer with a prior order."""
     clean = checkout.mask_mosul(checkout.normalized(text))

@@ -4289,6 +4289,15 @@ class Responses:
                     text, field = ('تدلل أخي، بس گلي يا موديل ولأي عمر حتى أثبتلك إياه؟' if male else
                                    'تدللين عيوني، بس گوليلي يا موديل ولأي عمر حتى أثبتلج إياه؟'), 'product'
                 return [dict(type='text', text=text, question_field=field)]
+            if (str(error or '').startswith('reply.question') and context.get('mode') == 'continue'
+                    and not state.get('order_id') and not state.get('cart') and not state.get('focus_product_id')
+                    and re.fullmatch(r'(?:(?:هلو|مرحبا|السلام عليكم|اريد|ريد|اريده|اريدها|عايز[هة]?|عاوز[هة]?|ابي|ابغى|احجز|اطلب|اشتري|'
+                                     r'الطلب|طلب|هذا|هذه|هاي|هذي|ده|دي|دا|منه|منها|واحد[هة]?|وحد[هة]|لو سمحت|عيني|حبيبتي|اخي)[\s.،,!]*)+',
+                                     said.strip())):
+                # «عايز الطلب ده» with no picture: every draft that asked which model was refused; ask it plainly.
+                return [dict(type='text', question_field='product', text=(
+                    'تدلل أخي، يا موديل تريد؟ دز صورته حتى أشوفلك المتوفر 🌷' if context.get('customer_gender') == 'male'
+                    else 'تدللين عيوني، يا موديل تريدين؟ دزي صورته حتى أشوفلج المتوفر 🌷'))]
             raise
         if isinstance(failure, DecisionUnavailable):
             raise failure

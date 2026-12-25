@@ -3,6 +3,7 @@
 Channel adapters determine actor/account/store from trusted routing metadata,
 never from customer text. Existing webhook processing is not enabled by import.
 """
+import time
 import json
 import re
 
@@ -11,7 +12,7 @@ from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
-from .known_facts import detect_post_sale_intent, late_delivery_complaint, is_kurdish, kurdish_instruction, update_known_facts
+from .known_facts import detect_post_sale_intent, late_delivery_complaint, waiting_nudge, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
@@ -256,6 +257,8 @@ class Entrypoint:
                 )
             )
         )
+        if media_kind == 'text' and waiting_nudge(text) and self._promised_follow_up(scope):
+            return self.handoff_service(scope, event['id'], 'order_follow_up')  # Staff owe this answer; never sell here.
         if exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq:
             return self.handoff_service(scope, event['id'], 'exchange_or_return')
         prior_order = bool(re.search(
@@ -894,6 +897,15 @@ class Entrypoint:
             self.store.enqueue_reply(scope, f'missing-fact-reply:{event_id}', res['state_version'], parts)
             res = dict(res, reply=dict(action='queued', parts=1))
         return res
+
+    def _promised_follow_up(self, scope):
+        """Whether our last words, within a day, promised to follow up a late order."""
+        row = self.store.db.execute('SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? ORDER BY id DESC LIMIT 1',
+                                    (scope.key,)).fetchone()
+        if not row or not row[0].startswith('service-reassure:') or '"order_tracking"' not in row[1]:
+            return False
+        return self.store.db.execute('SELECT 1 FROM sales_v2_events WHERE scope=? AND id=? AND received_at>=?',
+                                     (scope.key, row[0].split(':', 1)[1], time.time() - 86400)).fetchone() is not None
 
     def handoff_service(self,scope,event_id,kind):
         from datetime import datetime

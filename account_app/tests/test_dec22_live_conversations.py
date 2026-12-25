@@ -906,6 +906,39 @@ class ConversationTests(unittest.TestCase):
         self.assertIn('تراك 3 قطع', reply)
         self.assertNotIn('لكل طفل', self.text(self.send('رايده ٣ قطع وحده عمر 8 سنوات و٢ عمر سنتين', ad=False)[1]))
 
+    def test_wish_without_a_picture_is_asked_which_model(self):
+        for text in ('عايز الطلب\nده', 'اريد هذا', 'اريد اطلب'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدلل أخي، دزلي صورة الموديل وشكد العمر؟')]
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('continue', result['action'])
+                self.assertIn('يا موديل', self.text(parts))
+                self.assertEqual(0, self.pending())
+
+    def test_nudge_after_a_follow_up_promise_stays_with_staff(self):
+        for text in ('الوو', 'وينكم', 'هذا طلبي', 'شصار عيني'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.assertIn('نتابع طلب', self.text(self.send('يعني صار يومين', ad=False)[1]))
+                result, parts = self.send(text, ad=False)
+                self.assertEqual(('human', 'human'), (result['action'], self.mode()))
+                self.assertEqual('', self.text(parts))
+        self.tearDown()
+        self.setUp()
+        self.start()
+        self.send('يعني صار يومين', ad=False)
+        self.assertEqual('continue', self.send('شكد التوصيل', ad=False)[0]['action'])
+        self.assertEqual('continue', self.send('الوو', ad=False)[0]['action'])
+        self.tearDown()
+        self.setUp()
+        self.start()
+        self.assertEqual('continue', self.send('الوو', ad=False)[0]['action'])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

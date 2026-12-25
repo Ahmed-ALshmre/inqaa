@@ -47,6 +47,7 @@ BLOCKED_PAUSE_REASONS = frozenset({
 
 BLOCKED_HANDOFF_REASONS = frozenset({
     'order_tracking',
+    'order_follow_up',
     'exchange_or_return',
     'booked_cart_requires_order_change_service',
     'delivery_needs_check',
