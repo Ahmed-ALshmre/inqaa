@@ -825,8 +825,10 @@ class Runtime:
                 and not re.search(r'قياس|مقاس|سايز', text_now)):
             missing = [line for line in snap_now['data']['cart'] if not line.get('color')
                        and catalog.products.get(line['product_id'], {}).get('colors')]
-            if missing and len({line['product_id'] for line in missing}) == 1 and not product_variants.order_choice_error(
-                    catalog.get(missing[0]['product_id']), 'color', color):
+            if (missing and len({line['product_id'] for line in missing}) == 1
+                    and ('|' not in color or len(missing) == 1 and missing[0]['quantity'] == color.count('|') + 1)
+                    and not any(product_variants.order_choice_error(catalog.get(missing[0]['product_id']), 'color', one)
+                                for one in color.split('|'))):
                 result = self.orders.complete_color(scope, key+':booking', snap_now['version'], event_id, color)
                 return dict(action='booked', **result['result'])
             return dict(action='order_status', status=checkout.COLOR_REVIEW_STATUS, state_version=snap_now['version'])

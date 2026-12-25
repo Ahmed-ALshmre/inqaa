@@ -5,7 +5,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from ..checkout import COLOR_REVIEW_STATUS
-from .. import variant_inventory
+from .. import product_variants, variant_inventory
 from .cart import CartService
 from .store import Conflict, encode
 
@@ -109,6 +109,12 @@ class Orders:
         event = self.store.evidence(scope, event_id)
         text = event['payload']['text']
         if not is_confirmation(text):
+            # «ازرق واحمر» alone: one of each, returned as «أزرق|أحمر»; complete_color checks the count.
+            named = product_variants.requested(text)['colors']
+            if len(named) > 1 and len(named) == len(set(named)) and re.fullmatch(
+                    r'\s*(?:اريد\s+|واحد\w*\s+|وحد[هة]\s+|لون\s+)*\S+(?:\s*(?:[،,+/\n]|و)?\s*(?:و?واحد\w*\s+|و?وحد[هة]\s+)?\S+){%d}\s*'
+                    % (len(named) - 1), text):
+                return '|'.join(named)
             return direct_color(re.sub(r'\s+(?:كلهن|كلهم|للكل|الكل|كل\s*القطع|(?:لل|ال)(?:ثلاث|ثنين|اثنين|قطعتين)\w*)\s*$', '', text.strip()))
         # A bare yes only authorizes the single option actually sent in the immediately preceding turn.
         previous = self.store.db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted'
@@ -162,8 +168,21 @@ class Orders:
                         any(item.get(k) != current.get(k) for k in ('product_id','line_id','quantity','unit_price','color'))
                         for item, current in zip(items, quote['items']))):
                 raise ServiceRequired('quoted_price_changed_before_booking')
-            for item, line in pairs:
-                line['color'] = item['color'] = color
+            wanted = color.split('|')
+            if len(wanted) > 1:
+                # Two pieces kept as one line: give each named colour its own line at the same price.
+                if len(pairs) != 1 or pairs[0][0]['quantity'] != len(wanted) or pairs[0][1]['quantity'] != len(wanted):
+                    raise ServiceRequired('order_change_requires_lookup')
+                item, line = pairs[0]
+                pairs = [(item, line)] + [(dict(item, line_id=f"{item['line_id']}n{n}"), dict(line, line_id=f"{line['line_id']}n{n}"))
+                                          for n in range(1, len(wanted))]
+                at, spot = items.index(item), state['cart'].index(line)
+                items[at:at + 1] = [new for new, _ in pairs]
+                state['cart'][spot:spot + 1] = [new for _, new in pairs]
+                for new_item, new_line in pairs:
+                    new_item['quantity'] = new_line['quantity'] = 1
+            for (item, line), chosen in zip(pairs, wanted if len(wanted) > 1 else wanted * len(pairs)):
+                line['color'] = item['color'] = chosen
                 if product_albums.stock_state(catalog.validate(line)) != 'available':
                     raise ServiceRequired('order_change_stock_changed')
             variant_inventory.allocate(db, oid, scope.store, items, catalog.products.values())

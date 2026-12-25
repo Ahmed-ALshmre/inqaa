@@ -207,11 +207,17 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
     wanted: garment families the customer last asked for; «تراك» is never answered with a jacket that fits.
     """
     ages = product_variants.child_ages(text)
-    if len(ages) < 2:
-        return None
+    if len(ages) < 2 or re.search(r'(?<!\w)(?:[3-9]|ثلاث[هة]?|اربع[هة]?)\s*(?:قطع|قماصل|تراكات|وحد)', checkout.normalized(text)):
+        return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
     ages = ages[:2]
     age_months_list = [round(float(a) * 12) for a in ages]
     cmap = child_size_index.load_cm_age_map(db, store_id)
+
+    def pick_one(source, products, months):
+        if source and child_size_index.available_for_age(source, months, cm_map=cmap):
+            return source
+        return next(iter(child_size_index.rank_alternatives(
+            db, store_id, products, source_product=source, age_months=months, limit=1, cm_map=cmap) or []), None)
 
     def pick(source, products):
         chosen = []
@@ -230,6 +236,23 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
     chosen_products = None
     if wanted and not (product and is_garment(product, wanted)):
         chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)})
+    if not chosen_products and wanted:
+        # «سعر القمصلة عمر سنتين وعمر ٤»: a dress is no answer; say which age has the garment and which has none.
+        family = {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)}
+        found = [(age, pick_one(product if product and is_garment(product, wanted) else None, family, am))
+                 for age, am in zip(ages, age_months_list)]
+        have, none = [(a, p) for a, p in found if p], [a for a, p in found if not p]
+        if len(have) == len(none) == 1:
+            age, prod = have[0]
+            name = customer_copy.fact(prod.get('product_name') or '') or prod['product_id']
+            try:
+                price = f' بـ{customer_copy.chat_amount(pricing.terms(prod)[1])}'
+            except (ValueError, TypeError):
+                price = ''
+            out, ok = product_variants.age_text(none[0]), product_variants.age_text(age)
+            ask = ('تحب أثبتلك إياها لو أشوفلك موديل ثاني' if gender == 'male' else 'تحبين أثبتلج إياها لو أشوفلج موديل ثاني')
+            return [dict(type='text', text=f'هذا النوع مخلص حالياً لعمر {out}، والمتوفر منه لعمر {ok}: {name}{price}. '
+                                           f'{ask} لعمر {out}؟', question_field='product', question_key='product')]
     chosen_products = chosen_products or pick(product, catalog.products)
     if not chosen_products:
         return None

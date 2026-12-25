@@ -867,6 +867,45 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual('new', row[0])
                 self.assertEqual({'أسود'}, {item['color'] for item in json.loads(row[1])})
 
+    def test_two_colours_split_the_waiting_pair(self):
+        for answer, status in (('رصاصي واسود', 'new'), ('رصاصي\nواسود', 'new')):
+            with self.subTest(answer):
+                self.tearDown()
+                self.setUp()
+                self.two_colour_tracksuit()
+                self.send('متوفر 8 سنوات', ad=False)
+                self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                    product_id='T3', quantity=2, size='8 سنوات', size_system='legacy'))])
+                self.send('رايد قطعتين 8 سنوات', ad=False)
+                self.decide.return_value = dict(intent='buy')
+                self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
+                total = self.db.execute('SELECT total_amount FROM orders').fetchone()[0]
+                self.decide.return_value = dict(intent='continue')
+                self.assertEqual('booked', self.send(answer, ad=False)[0]['action'])
+                row = self.db.execute('SELECT status, order_items, total_amount FROM orders').fetchone()
+                self.assertEqual((status, total), (row[0], row[2]))
+                self.assertEqual([('رصاصي', 1, '8 سنوات'), ('أسود', 1, '8 سنوات')],
+                                 [(i['color'], i['quantity'], i['size']) for i in json.loads(row[1])])
+                self.assertEqual(2, len(self.entry.store.snapshot(self.scope)['data']['cart']))
+
+    def test_customer_waiting_for_an_unrecorded_order_reaches_staff(self):
+        for text in ('مرحبا اشو موصل طلبي', 'حبي اني حجزت هاي وكلتيلي باجر يوصلج لحد هسه موصل',
+                     'ليش ما يوصل البريد\nكل يوم يكول اليوم باجر', 'يعني صار يومين', 'هو طلع الطلب من يمكم'):
+            self.assertTrue(late_delivery_complaint(text), text)
+        for text in ('موصل', 'شكد التوصيل للموصل', 'ليش ما يوصل التوصيل لاربيل', 'اذا طلبت اليوم شوكت يوصل',
+                     'عمره صار يومين', 'هو طلع مو نفس اللون'):
+            self.assertFalse(late_delivery_complaint(text), text)
+
+    def test_garment_missing_for_one_age_is_not_swapped_for_a_dress(self):
+        self.two_colour_tracksuit()
+        self.products.append(dict(CATALOG[1], product_id='D9', product_name='فستان كروهات', product_type='dresses',
+                                  colors='احمر', sizes='من 1 الى 6 سنوات', price='11000'))
+        reply = self.text(self.send('شلون سعر التراك عمر سنتين وعمر 8 سنوات', ad=False)[1])
+        self.assertNotIn('فستان', reply)
+        self.assertIn('مخلص حالياً لعمر سنتين', reply)
+        self.assertIn('تراك 3 قطع', reply)
+        self.assertNotIn('لكل طفل', self.text(self.send('رايده ٣ قطع وحده عمر 8 سنوات و٢ عمر سنتين', ad=False)[1]))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
