@@ -25,7 +25,7 @@ from .known_facts import (
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
 from .second_item import (
-    build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
+    agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
     declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -5099,6 +5099,15 @@ class Responses:
             for lead in bubbles[:-1]:
                 cleaned_parts.append(dict(type='text', text=lead))
             cleaned_parts.append(dict(part, text=bubbles[-1]))
+        if cleaned_parts and cleaned_parts[-1].get('type') == 'text' and not cleaned_parts[-1].get('two_children_quote'):
+            # Words that agree on two pieces must not end in an order for the one already in the cart.
+            said = ' '.join(p.get('text') or '' for p in cleaned_parts)
+            if coloured_ages(next((s for s in re.split(r'[.\n؟?!،]', said) if 'ثبت' in s), '')):
+                fees = (self.policy_loader(scope.store) or {}).get('delivery_fee')
+                fee = next(iter(fees.values())) if isinstance(fees, dict) and len(set(fees.values())) == 1 else None
+                cleaned_parts[-1].update(agreed_pair_fields(
+                    self.store.db, scope.store, self.catalog_loader(scope.store), self.store.snapshot(scope)['data'],
+                    said, delivery_fee=fee))
         promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
             ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
         def persist(state):

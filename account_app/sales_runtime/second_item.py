@@ -181,6 +181,34 @@ def cart_with_shown_piece(db, store_id, catalog, line, product, age_months, *, d
                                       **(dict(age_months=age_months) if product.get('size_system') == 'age' else dict(size=label))))
 
 
+_AGREED_RE = re.compile(r'(?<!\w)(?:راح\s+|هسه\s+)?[نا]ثبت(?:ل[جك]|هم|هن)?(?!\w)')
+
+
+def agreed_pair_fields(db, store_id, catalog, state, text, *, delivery_fee=None) -> dict:
+    """«نثبتلج الخضراء قياس 5 سنوات والجوزي قياس 6» while the cart holds one of them: remember the other."""
+    cart = state.get('cart') or []
+    sentence = next((s for s in re.split(r'[.\n؟?!،]', str(text or '')) if _AGREED_RE.search(checkout.normalized(s).replace('چ', 'ج'))
+                     and coloured_ages(s)), '')
+    if len(cart) != 1 or state.get('order_id') or not sentence:
+        return {}
+    mine = product_variants.colors(cart[0].get('color') or '')
+    pairs = [(colour, age) for colour, age in coloured_ages(sentence) if [colour] != mine]
+    kept = catalog.products.get(cart[0]['product_id'])
+    if len(pairs) != 1 or not kept:
+        return {}
+    colour, age = pairs[0]
+    cmap = child_size_index.load_cm_age_map(db, store_id)
+    kinds = catalog_profile.query_types(kept.get('product_name') or '')
+    fits = [p for p in catalog.products.values() if (not kinds or is_garment(p, kinds))
+            and product_variants.colors(p.get('colors')) == [colour]
+            and child_size_index.available_for_age(p, round(age * 12), cm_map=cmap)]
+    fits = [p for p in fits if p['product_id'] == state.get('focus_product_id')] or fits
+    if len(fits) != 1:
+        return {}
+    part = cart_with_shown_piece(db, store_id, catalog, cart[0], fits[0], round(age * 12), delivery_fee=delivery_fee)
+    return {k: v for k, v in (part or {}).items() if k not in {'type', 'text', 'question_field'}}
+
+
 def missing_second_child(db, scope, state: dict) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 

@@ -1110,6 +1110,31 @@ class ConversationTests(unittest.TestCase):
                 rows = self.db.execute('SELECT order_items FROM orders').fetchall()
                 self.assertEqual([pieces], [sum(i['quantity'] for i in json.loads(row[0])) for row in rows])
 
+    def test_two_pieces_agreed_in_words_are_not_booked_as_one(self):
+        for replies in (('تمام', 'ديالى المقدادية 07801234567'), ('ديالى المقدادية 07801234567', 'اي القطعتين')):
+            with self.subTest(replies):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين.')]
+                self.brown_and_green_jackets()
+                self.send('عمر ٦ سنوات', ad=False)
+                self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                    product_id='J1', quantity=1, age_months=72))])
+                self.send('اي اريده وحدة', ad=False)
+                self.decide.return_value = dict(intent='continue')
+                self.entry.media = lambda *_: dict(status='matched', product_ids=['J2'], latest_match='J2', product_id='J2')
+                self.send('هاي ٥ سنوات', kind='image', refs=['b'], ad=False)
+                self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+                self.entry.responses.writer = lambda _: [
+                    dict(type='text', text='صار تدللين نثبتلج الخضراء قياس 5 سنوات والجوزي قياس 6 سنوات.')]
+                self.send('مايخالف خلي وياهة الجوزي\nمرات يلبس مال ٦\nسنوات', ad=False)
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين.')]
+                for text in replies:
+                    self.send(text, ad=False)
+                rows = self.db.execute('SELECT order_items FROM orders').fetchall()
+                self.assertEqual([['J1', 'J2']], [[i['product_id'] for i in json.loads(row[0])] for row in rows])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
