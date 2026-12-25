@@ -377,7 +377,7 @@ def child_age_mentions(value):
     text = re.sub(r'سن[هة]\s*(?:الي|لحد)\s*سنتين', '', text)
     amount = r'(?:\d{1,2}(?:\.\d+)?\s*' + unit + r'|سنتين|سنتان|عامين|سن[هة]|شهرين|شهر)'
     extra = r'(?:\s*و\s*(?:\d+\s*(?:اشهر|شهور|شهر)|شهرين|شهر|نصف|نص|ربع))?'
-    expression = r'(?:(?:[لب]?عمر(?:ه|ها)?\s*)?' + amount + extra + r'|(?:ال|[لب])?عمر(?:ه|ها)?\s*\d{1,2}(?:\.\d+)?)'
+    expression = r'(?:(?:(?:ال|[لب])?عمر(?:ه|ها)?\s*)?' + amount + extra + r'|(?:ال|[لب])?عمر(?:ه|ها)?\s*\d{1,2}(?:\.\d+)?)'
     ages = []
     for hit in re.finditer(r'(?<!\w)(?:و)?' + expression + r'(?=\W|$|و)', text):
         age = child_age(hit[0][1:] if hit[0].startswith('و') else hit[0])

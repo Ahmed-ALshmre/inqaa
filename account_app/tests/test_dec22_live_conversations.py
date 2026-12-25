@@ -8,7 +8,7 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import exchange_or_return_request, prepurchase_return_question, price_labels
-from account_app.sales_runtime import intent as intent_rules
+from account_app.sales_runtime import intent as intent_rules, negotiation
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME, Responses, refused_order_complaint
@@ -776,6 +776,33 @@ class ConversationTests(unittest.TestCase):
                 self.assertNotIn('؟', reply)
         for text in ('اذا ما عجبتني ارجعها', 'المندوب ما وصل ارجعلكم', 'أشاور الأهل، بس شكد التوصيل', 'ثبتيها وارجعلج'):
             self.assertFalse(intent_rules.will_return(text), text)
+
+    def test_one_child_with_the_article_before_age_is_one_child(self):
+        for text, ages in (('العمر 7 سنة', [7]), ('العمر ٩ سنه', [9]), ('العمر سنتين', [2]), ('العمر سنة', [1]),
+                           ('العمر 7 سنة\nوالثاني 9 سنة', [7, 9])):
+            self.assertEqual(ages, product_variants.child_ages(text), text)
+        self.two_colour_tracksuit()
+        text = self.text(self.send('العمر 7 سنة', ad=False)[1])
+        self.assertNotIn('لكل طفل', text)
+
+    def test_price_the_customer_assumes_is_corrected(self):
+        self.two_colour_tracksuit()
+        self.send('رصاصي عمر ٨ سنوات', ad=False)
+        text = self.text(self.send('يعني والتوصيل 19 الف', ad=False)[1])
+        self.assertIn('المجموع مع التوصيل 21 ألف: القطعة 16 ألف والتوصيل 5 آلاف', text)
+        text = self.text(self.send('ماشي اريده بس على 14 اذا ماكو زحمة', ad=False)[1])
+        self.assertIn('16 ألف', text)
+        result = self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)[0]
+        self.assertNotEqual('booked', result['action'])
+        for text in ('اريده على ١٠ بالشهر', 'اريده على 10 سنوات', 'اريد على عمر 10', 'اريد على 10'):
+            self.assertIsNone(negotiation.request(text), text)
+
+    def test_goodbye_naming_cities_is_not_an_address(self):
+        self.two_colour_tracksuit()
+        self.send('رصاصي عمر ٨ سنوات', ad=False)
+        text = self.text(self.send('اني من بغداد وحاليا بالبصرة فد ٣ ايام  وارجع واراسلكم', ad=False)[1])
+        self.assertIn('راسلينا', text)
+        self.assertFalse(self.entry.store.snapshot(self.scope)['data']['contact'].get('address'))
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

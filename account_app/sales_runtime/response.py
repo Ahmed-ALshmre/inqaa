@@ -102,7 +102,8 @@ YES_PLEASE = re.compile(r'(?:اي|نعم|تمام|اوكي?|يا ?ريت|اكي�
 ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|هاي|هذي|هذن)(?!\w).{0,12}(?:موديل|مديل|مودل|مدل|عدكم|عندكم|موجود|متوفر)')
 STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|الحساب|كله|كلها) )?(?:هو )?(?:يعني |يصير |تصير |صير |يطلع |تطلع |المجموع |الحساب )'
                           r'(?:عليه |علي |كله |كلها |المجموع |الحساب )?(?:(?:مع|ويا|ويه) (?:ال)?توصيل )?(?:ب ?)?(\d{2,3})(?: ?الف)?'
-                          r'(?: (?:مع|ويا|ويه) (?:ال)?توصيل)?')
+                          r'(?: (?:مع|ويا|ويه) (?:ال)?توصيل)?'
+                          r'|يعني (?:و|مع |ويا |ويه |وي )(?:ال)?توصيل (?:ب ?)?(\d{2,3})(?: ?الف)?')
 
 
 class Responses:
@@ -422,9 +423,15 @@ class Responses:
             return None
         delivery = quote['delivery_fee']
         total = quote['product_total'] + (delivery or 0)
-        if not delivery or total != int(said[1]) * 1000:
+        one = sum(line['quantity'] for line in lines) == 1
+        stated = int(said[1] or said[2]) * 1000
+        if delivery and one and stated < total and checkout.normalized(current).strip().startswith('يعني'):
+            # «يعني والتوصيل ١٥» when it is 17: say the real total, or the customer refuses at the door.
+            return dict(type='text', text=f'المجموع مع التوصيل {customer_copy.chat_amount(total)}: القطعة '
+                                          f'{customer_copy.chat_amount(total - delivery)} والتوصيل {customer_copy.chat_amount(delivery)} 🌷')
+        if not delivery or total != stated:
             return None
-        goods = 'القطعة' if sum(line['quantity'] for line in lines) == 1 else 'القطع'
+        goods = 'القطعة' if one else 'القطع'
         return dict(type='text', text=f'إي نعم، {customer_copy.chat_amount(total)} واصل لباب البيت: {goods} '
                                       f'{customer_copy.chat_amount(total - delivery)} والتوصيل {customer_copy.chat_amount(delivery)} 🌷')
 
@@ -1618,7 +1625,7 @@ class Responses:
         product_unresolved = not focus and not lines
         from .contact import declarations as _decl_contact
         has_contact_in_turn = bool(_decl_contact(current, state.get('contact') or {}))
-        if not photo_prefix and not state.get('order_id') and not has_contact_in_turn and will_return(current):
+        if not photo_prefix and not state.get('order_id') and will_return(current):  # Never true beside a phone number.
             # Nothing after this goodbye: «دزيلي العنوان» here only pushes the customer away.
             text = ('تدلل أخي، براحتك. وقت ما ترجع راسلنا وبخدمتك 🌷'
                     if self._customer_gender(scope, current, messages) == 'male'

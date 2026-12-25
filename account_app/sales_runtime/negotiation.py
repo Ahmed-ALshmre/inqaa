@@ -13,11 +13,17 @@ def _amount(token):
     return int(amount) if math.isfinite(amount) and amount > 0 and amount.is_integer() else None
 
 
+ON_PRICE = re.compile(r'(?<!\w)(?:ا?ريد\w+|اخذ\w+|خلي\w+|احسب\w+)\s+(?:بس\s+)?عل[يى]\s+(\d{2})(?:\s*(?:الف|الاف))?'
+                      r'(?=\s*(?:$|\n|[،,.؟?!]|اذا\s+(?:ماكو|بي|اكو|ممكن)))')
+
+
 def request(text):
     value=normalized(text)
     discount_words = r'خصم|تخفيض|تخيض|تخفض|تخفظ|نزل'
     if re.search(r'(?:ما\s*اريد|بدون|بلا)\s*(?:خصم|تخفيض)', value):
         return None
+    on_price = ON_PRICE.search(value)  # «اريده بس على 10 اذا ماكو زحمة»
+    if on_price:return dict(amount=_amount(on_price[1]),basis='total',text=text)
     if not re.search(r'سوي|احسب|خلي|بشرط|مايصير|احجز|اشتري|اطلب|ثبت|' + discount_words,value):return None
     if re.search(r'وزن|كيلو|عمر|سنوات|قياس',value) and not re.search(r'سعر|دينار|الف|خصم|تخفيض',value):return None
     discount=re.search(r'(?:خصم|نزل\w*|تخفيض)\s*(?:لنا|الي|النا|لي)?\s*(الفين|الف|\d+(?:[.,]\d+)?)',value)

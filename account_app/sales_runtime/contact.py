@@ -105,7 +105,10 @@ def declarations(text, previous):
     text = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', text)
     fields = {}
     address_text, _ = delivery_note(text)
+    from .intent import will_return
     for line in address_text.splitlines():
+        if will_return(line):
+            continue  # «اني من بغداد وحاليا بالبصرة وارجع واراسلكم» is a goodbye, not a delivery address.
         current = {**previous, **fields}
         line = delivery_line(shipping_selection(line)[1])
         parsed = checkout.contact_fields(PHONE_LABEL.sub('', line.translate(checkout.DIGITS)), current)
