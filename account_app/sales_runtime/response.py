@@ -48,7 +48,7 @@ def refused_order_complaint(messages):
         return False
     text = checkout.normalized('\n'.join(reversed(said))).replace('چ', 'ج')
     return bool('رفضتوا الطلب' in checkout.normalized(message.get('text') or '')
-                and re.search(r'(?<!\w)(?:ال)?(?:كبير|جبير|صغير|زغير)[هة]?(?!\w)', text)
+                and re.search(r'(?<!\w)(?:ال)?(?:كبير|جبير|صغير|زغير)(?:[هة]|ا)?(?!\w)', text)
                 and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|ممكن|شكد|شنو|شوكت|احجز\w*|ثبت\w*|ابدل\w*|دز\w*|عندكم|عدكم)(?!\w)', text))
 
 
@@ -3893,6 +3893,15 @@ class Responses:
                        next_step=dict(field=ask, options=[p['name'] for p in items if p['stock']=='available']))
         if accessory:
             context['clarify_accessory'] = 'استوضحي بسؤال قصير هل الكلاو مال القمصلة لو قبعة منفصلة، بدون افتراض توفر أو نفاد.'
+        if 'delivery_fee' in fields:
+            # «شكد سعر توصيل» after a list of models: without the amount every written fee was refused.
+            contact = self.store.snapshot(scope)['data']
+            fees = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            fee = fees.get(destination(current) or contact['contact'].get('province') or contact.get('quote_province'))
+            if fee is None and len(set(fees.values())) == 1:
+                fee = next(iter(fees.values()))
+            if type(fee) is int:
+                context['amounts'] = dict(delivery_fee=fee)
         parts = self.write(context, catalog, scope, turn_id, outcome['state_version'])
         if ask:
             parts[-1].update(question_field=ask, question_key=ask, question_stage='album-discussion')

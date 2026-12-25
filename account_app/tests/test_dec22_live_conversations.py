@@ -1048,6 +1048,30 @@ class ConversationTests(unittest.TestCase):
         self.assertIn('قمصلة خضراء: ما متوفر لعمر 3 سنوات، قياساته من 4 إلى 9 سنوات.', text)
         self.assertIn('طقم: متوفر لعمر 3 سنوات (القطعة بـ 18 ألف).', text)
 
+    def test_delivery_fee_is_known_to_the_writer_after_a_list_of_models(self):
+        self.two_colour_tracksuit()
+        seen = []
+        self.entry.responses.writer = lambda c: seen.append(c.get('amounts')) or [
+            dict(type='text', text='التوصيل {{delivery_fee}} حبيبتي 🌷')]
+        outcome = dict(state_version=1, shown_alternatives=['T3'])
+        parts = self.entry.responses.album_followup(
+            self.scope, 1, outcome, self.entry.load_catalog(self.scope.store), self.entry.policy_loader(self.scope.store),
+            'شكد سعر توصيل', [dict(actor='customer', text='شكد سعر توصيل')], [], dict(omit_welcome=True, omit_return_salam=True), ['T3'])
+        self.assertEqual({'delivery_fee': 5000}, seen[0])
+        self.assertIn('5 آلاف', self.text(parts))
+
+    def test_reason_for_a_refused_order_with_tanween_is_not_a_new_request(self):
+        from account_app.sales_runtime.response import refused_order_complaint
+        asked = dict(actor='store', text='بلغونا رفضتوا الطلب ممكن اعرف السبب وشنو الخلل؟')
+        said = 'المقاس كان كبيرًا جدًا. طلبت لطفل عمره 7 سنوات ووصل يناسب طفلًا عمره 11 سنة'
+        self.assertTrue(refused_order_complaint([asked, dict(actor='customer', text=said)]))
+        self.assertFalse(refused_order_complaint([asked, dict(actor='customer', text='كبيرا اريد عمر 5')]))
+
+    def test_sulaymaniyah_with_a_final_alif_maqsura_is_a_province(self):
+        from account_app import checkout
+        self.assertEqual('السليمانية', negotiation.destination('سليمانى رزكارى'))
+        self.assertIn('سليمانى', checkout.PROVINCES['السليمانية'])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
