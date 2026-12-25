@@ -813,7 +813,8 @@ class Responses:
             label = customer_copy.reply_category(prod) if prod else ''
             colors = product_variants.colors(prod.get('colors')) if prod else []
             options = ' لو '.join(colors[:4])
-            ask = f'عيوني، باقي لون {label or "القطعة"} حتى نكمّل الحجز، {options or "يا لون تختارين"}؟'
+            pieces = {2: 'القطعتين ', 3: 'القطع الثلاث '}.get(len(missing), 'القطع ' if len(missing) > 1 else '')
+            ask = f'عيوني، باقي لون {pieces}{label or ("" if pieces else "القطعة")} حتى نكمّل الحجز، {options or "يا لون تختارين"}؟'
             if outcome.get('held_palette') and len(missing) == 1 and prod and self.product_photos:
                 raw = self.store.evidence(scope, turn_id)['payload']['text']
                 wanted = product_variants.requested(raw)['colors']

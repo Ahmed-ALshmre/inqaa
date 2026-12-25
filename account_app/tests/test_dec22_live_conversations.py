@@ -849,6 +849,24 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual('', contact_rules.wrong_phone(text), text)
         self.assertEqual('0770123456', contact_rules.wrong_phone('0770123456'))
 
+    def test_one_colour_completes_every_waiting_piece(self):
+        for answer in ('اللون الأسود', 'اسود كلهن'):
+            with self.subTest(answer):
+                self.tearDown()
+                self.setUp()
+                self.two_colour_tracksuit()
+                changes = [dict(new_line=True, values=dict(product_id='T3', quantity=1, size=f'{age} سنوات', size_system='legacy')) for age in (8, 10, 12)]
+                self.decide.return_value = dict(intent='buy', changes=changes)
+                result, parts = self.send('رايد ثلاثة القياس 8/ 10 /12 بغداد الكرادة قرب الساحة 07801234567', ad=False)
+                self.assertTrue(result.get('held_for_color') or result['action'] == 'booked', result)
+                self.assertIn('القطع الثلاث', self.text(parts))
+                self.decide.return_value = dict(intent='continue')
+                result, parts = self.send(answer, ad=False)
+                self.assertEqual('booked', result['action'])
+                row = self.db.execute('SELECT status, order_items FROM orders').fetchone()
+                self.assertEqual('new', row[0])
+                self.assertEqual({'أسود'}, {item['color'] for item in json.loads(row[1])})
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

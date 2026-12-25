@@ -1,6 +1,7 @@
 """Atomic booking into the existing orders table, without history extraction."""
 from datetime import datetime
 import json
+import re
 from zoneinfo import ZoneInfo
 
 from ..checkout import COLOR_REVIEW_STATUS
@@ -108,7 +109,7 @@ class Orders:
         event = self.store.evidence(scope, event_id)
         text = event['payload']['text']
         if not is_confirmation(text):
-            return direct_color(text)
+            return direct_color(re.sub(r'\s+(?:كلهن|كلهم|للكل|الكل|كل\s*القطع|(?:لل|ال)(?:ثلاث|ثنين|اثنين|قطعتين)\w*)\s*$', '', text.strip()))
         # A bare yes only authorizes the single option actually sent in the immediately preceding turn.
         previous = self.store.db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted'
                                            ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
@@ -144,15 +145,16 @@ class Orders:
             catalog = self.catalog_loader(scope.store)
             cart = CartService(self.store, catalog)
             check = cart.readiness(scope)
-            if not only_color_missing(check) or len(check['missing_fields']) != 1:
+            if not only_color_missing(check):
                 raise ServiceRequired('order_change_requires_lookup')
             items = json.loads(row[0])
             missing = [i for i in items if not i.get('color') and catalog.get(i['product_id']).get('colors')]
-            if len(missing) != 1:
+            # One colour answers for every waiting piece of one model («ثلاثة ٨/١٠/١٢» → «الأحمر»).
+            if (not missing or len({i['product_id'] for i in missing}) != 1
+                    or len(check['missing_fields']) != len(missing)):
                 raise ServiceRequired('order_change_requires_lookup')
-            selected = missing[0]
-            line = next((i for i in state['cart'] if i['line_id'] == selected.get('line_id')), None)
-            if not line or line.get('color') or line['product_id'] != selected['product_id']:
+            pairs = [(i, next((l for l in state['cart'] if l['line_id'] == i.get('line_id')), None)) for i in missing]
+            if any(not line or line.get('color') or line['product_id'] != item['product_id'] for item, line in pairs):
                 raise ServiceRequired('order_change_requires_lookup')
             quote = cart.quote(scope, self.delivery_fee(scope.store, row[5]))
             if (tuple(row[1:4]) != (quote['product_total'], quote['delivery_fee'], quote['total'])
@@ -160,10 +162,10 @@ class Orders:
                         any(item.get(k) != current.get(k) for k in ('product_id','line_id','quantity','unit_price','color'))
                         for item, current in zip(items, quote['items']))):
                 raise ServiceRequired('quoted_price_changed_before_booking')
-            line['color'] = selected['color'] = color
-            product = catalog.validate(line)
-            if product_albums.stock_state(product) != 'available':
-                raise ServiceRequired('order_change_stock_changed')
+            for item, line in pairs:
+                line['color'] = item['color'] = color
+                if product_albums.stock_state(catalog.validate(line)) != 'available':
+                    raise ServiceRequired('order_change_stock_changed')
             variant_inventory.allocate(db, oid, scope.store, items, catalog.products.values())
             notes = (row[9] or '').removeprefix(COLOR_REVIEW_STATUS).strip()
             db.execute("""UPDATE orders SET order_items=?,color=?,notes=?,status='new' WHERE id=? AND status=?""",
