@@ -103,7 +103,8 @@ ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|ه�
 STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|الحساب|كله|كلها) )?(?:هو )?(?:يعني |يصير |تصير |صير |يطلع |تطلع |المجموع |الحساب )'
                           r'(?:عليه |علي |كله |كلها |المجموع |الحساب )?(?:(?:مع|ويا|ويه) (?:ال)?توصيل )?(?:ب ?)?(\d{2,3})(?: ?الف)?'
                           r'(?: (?:مع|ويا|ويه) (?:ال)?توصيل)?'
-                          r'|يعني (?:و|مع |ويا |ويه |وي )(?:ال)?توصيل (?:ب ?)?(\d{2,3})(?: ?الف)?')
+                          r'|(?:يعني |اذا )(?:هي |هو |القطعه )?(?:و|مع |ويا |ويه |وي )(?:ال)?توصيل (?:ب ?)?(\d{2,3})(?: ?الف)?'
+                          r'(?: (?:اريد\w*|اخذ\w*)(?: وحد[هة]| قطع[هة])?)?')
 
 
 class Responses:
@@ -425,7 +426,7 @@ class Responses:
         total = quote['product_total'] + (delivery or 0)
         one = sum(line['quantity'] for line in lines) == 1
         stated = int(said[1] or said[2]) * 1000
-        if delivery and one and stated < total and checkout.normalized(current).strip().startswith('يعني'):
+        if delivery and one and stated < total and checkout.normalized(current).strip().startswith(('يعني', 'اذا')):
             # «يعني والتوصيل ١٥» when it is 17: say the real total, or the customer refuses at the door.
             return dict(type='text', text=f'المجموع مع التوصيل {customer_copy.chat_amount(total)}: القطعة '
                                           f'{customer_copy.chat_amount(total - delivery)} والتوصيل {customer_copy.chat_amount(delivery)} 🌷')
@@ -1115,6 +1116,8 @@ class Responses:
                     'وإذا ما عجبتج أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل '
                     '(علماً ماكو استبدال أو إرجاع بعد الاستلام).'
                 )
+            if 'delivery_time' in requested_fields(current) and policy.get('delivery_time'):
+                policy_line = f"{format_delivery_time(policy['delivery_time'])} {policy_line}"
             faq_parts = [dict(type='text', text=policy_line)]
             if focus_faq_prod and product_albums.stock_state(focus_faq_prod) == 'available':
                 nm_faq = customer_copy.fact(focus_faq_prod.get('product_name') or '') or 'الموديل'
@@ -2309,7 +2312,9 @@ class Responses:
                         if (not child_fit.has_cut_data(product)
                                 and child_fit.status(product, asked_age_m, child_size_index.product_age_range(product)) == 'near'):
                             body_q = child_fit.BODY_QUESTION_MALE if g_ao == 'male' else child_fit.BODY_QUESTION
-                            txt_ao = (f'لعمر {product_variants.age_text(asked_age_y)} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
+                            fabric = customer_copy.fact(product.get('fabric')) if 'fabric' in requested else ''
+                            lead = f'قماش {src_nm}: {fabric}. ' if fabric else ''
+                            txt_ao = lead + (f'لعمر {product_variants.age_text(asked_age_y)} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
                                       f'وإذا تريدين {src_nm} نفسه، {body_q}')
                             self._register_fit_question(scope, product, current)
                             written_alt = [dict(type='text', text=txt_ao, question_field='product', question_key='product',

@@ -8,6 +8,7 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import exchange_or_return_request, prepurchase_return_question, price_labels
+from account_app import sales_answers
 from account_app.sales_runtime import intent as intent_rules, negotiation
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
@@ -803,6 +804,34 @@ class ConversationTests(unittest.TestCase):
         text = self.text(self.send('اني من بغداد وحاليا بالبصرة فد ٣ ايام  وارجع واراسلكم', ad=False)[1])
         self.assertIn('راسلينا', text)
         self.assertFalse(self.entry.store.snapshot(self.scope)['data']['contact'].get('address'))
+
+    def test_return_worry_before_buying_is_answered(self):
+        button = 'هل يمكنني إرجاع القطعة إذا لم تناسبني؟'
+        for text in (f'ما هي المدة الزمنية للتوصيل إلى محافظتي؟\n{button}\n{button}', 'واذا طلعت كبيره',
+                     'زين اذا معجبني\nاعطي بس فلوس التوصيل\nوما اخذهن\nعادي؟؟'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.two_colour_tracksuit()
+                policy = self.entry.responses.policy_loader
+                self.entry.responses.policy_loader = lambda sid: {**policy(sid), 'delivery_time': 'خلال يومين'}
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('continue', result['action'])
+                self.assertIn('بدون ما تدفعين ولا دينار حتى أجور التوصيل', self.text(parts))
+                self.assertEqual('المدة' in text, 'خلال يومين' in self.text(parts))
+        for text in ('طلعت كبيره', 'وصلني الطلب واذا طلع كبير ارجعه', 'اريد ارجاع القطعة'):
+            self.assertTrue(exchange_or_return_request(text), text)
+            self.assertFalse(prepurchase_return_question(text), text)
+
+    def test_child_height_and_shop_place_topics(self):
+        self.assertNotIn('length', sales_answers.topics('ثلاث سنوات بس طوله الطفل ٩٦ سم ووزنه ١٧ كيلو'))
+        self.assertIn('length', sales_answers.topics('شكد طوله'))
+        self.assertIn('length', sales_answers.topics('الفستان طوله ٩٦ لو اقصر'))
+        for text in ('عنوانكم وين', 'وين مكانكم'):
+            self.assertIn('location', sales_answers.topics(text), text)
+        self.two_colour_tracksuit()
+        self.send('رصاصي عمر ٨ سنوات', ad=False)
+        self.assertIn('المجموع مع التوصيل 21 ألف', self.text(self.send('اذا هي والتوصيل ١٦ اريد وحده', ad=False)[1]))
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

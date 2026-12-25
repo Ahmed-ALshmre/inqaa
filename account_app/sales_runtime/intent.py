@@ -132,7 +132,7 @@ def exchange_or_return_request(text, *, has_order=False):
     # «طلعت كلش جبيرة»، «من ردت ابدلها»: a piece already in hand. «إذا طلعت» is only a worry.
     if (re.search(r'(?<!\w)(?:و)?طلع(?:ت|تلي|لي)?\s+(?:القياس\s+|كلش\s+|هواي[هة]\s+)?(?:جبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?!\w)'
                   r'|(?<!\w)و?ردت\s+(?:ابدل|ارجع)\w*', value.replace('چ', 'ج'))
-            and not re.search(r'(?<!\w)(?:اذا|لو|خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
+            and not re.search(r'(?<!\w)(?:و?اذا|و?لو|و?خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
         return True
     if not has_order and (color_correction(value) or photo_replaces_selection(value) or preferred_clothing_size(value)):
         if not re.search(r'استبدال|تبديل|استرجاع|ارجاع|ترجيع|ارجع(?:ه|ها|هم|هن)?|رجعيلي|رجعولي', value):
@@ -183,7 +183,14 @@ def prepurchase_return_question(text):
     different = re.search(
         r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:مو\s+(?:نفس|مثل)|غير\s+شكل|(?:ي|م)ختلف)(?!\w)'
         r'.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
-    return bool(policy or unsuitable or different)
+    # «هل يمكنني إرجاع القطعة إذا لم تناسبني؟»: Facebook's ready question puts the return first.
+    unsuited = r'(?<!\w)و?(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:لم\s+|ما\s*|م|مو\s+)(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*'
+    asked_first = re.search(r'(?<!\w)(?:يمكنن[يى]|اكدر|اقدر|ممكن|يصير)\s+(?:ارجاع|ترجيع|ارجع\w*)(?!\w).{0,25}?' + unsuited, value, re.S)
+    # «اذا معجبني اعطي بس فلوس التوصيل؟»: what refusing the piece at the door costs.
+    fee_only = re.search(unsuited + r'.{0,12}?(?<!\w)(?:ا|ن)(?:نطي|عطي|دفع)\w*\s+(?:بس|فقط)\s+(?:\w+\s+)?(?:ال)?توصيل(?!\w)', value, re.S)
+    turned_out = re.fullmatch(r'(?:زين\s+)?و?(?:اذا|لو|خاف)\s+(?:ا?طلع(?:ت)?|تطلع|يطلع)\s+(?:القياس\s+|كلش\s+|عليه\s+){0,2}'
+                              r'(?:جبير|چبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?:\s+عليه)?[\s؟?.،]*', value.strip())
+    return bool(policy or unsuitable or different or asked_first or fee_only or turned_out)
 
 
 def prepurchase_exchange_question(text):
