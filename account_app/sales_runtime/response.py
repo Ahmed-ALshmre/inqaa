@@ -25,7 +25,7 @@ from .known_facts import (
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
 from .second_item import (
-    build_second_item_offer_parts, is_garment, build_two_children_parts, coloured_ages,
+    build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
     declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -2839,6 +2839,17 @@ class Responses:
             if type(fee) is int:
                 amounts['delivery_fee'] = fee
         focus_outside_cart = bool(product and lines and focus not in {line['product_id'] for line in lines})
+        if (focus_outside_cart and len(lines) == 1 and not state.get('order_id') and not booked_order_amounts
+                and hybrid_playbook.is_total_with_delivery_question(current)
+                and (state.get('stated_child_age_months') or {}).get('product_id') == focus):
+            # «تمام شكد ويا التوصيل» after a second model: the total covers the piece already chosen too.
+            fees = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            fee = amounts.get('delivery_fee', next(iter(fees.values())) if len(set(fees.values())) == 1 else None)
+            both = cart_with_shown_piece(
+                self.store.db, scope.store, catalog, lines[0], product, state['stated_child_age_months'].get('age_months'),
+                delivery_fee=fee, gender=self._customer_gender(scope, current, messages))
+            if both:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [both])
         if focus_outside_cart and quote_turn and re.search(r'بـ?\s*\d{1,3}|سعر|بيش|شكد|كم\s+قطع', clean):
             quote_turn = False
             price_pending = False

@@ -139,6 +139,48 @@ def accepted_two_children(db, scope, text) -> list[dict]:
     return (json.loads(row[0]).get('two_children_lines') or []) if row else []
 
 
+def accepted_shown_piece(db, scope, text) -> list[dict]:
+    """«اي» after the total of the cart plus the piece on screen: that second piece."""
+    clean = checkout.normalized(text)
+    both = bool(_BOTH_RE.search(clean))
+    if not (both or checkout.is_confirmation(text)) or _ONE_PIECE_RE.search(clean):
+        return []
+    rows = db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted'
+        ORDER BY id DESC LIMIT 6""", (scope.key,)).fetchall()
+    parts = [json.loads(row[0]) for row in rows]
+    if not parts or not (parts[0].get('shown_piece_line') or (both and parts[0].get('two_children_check'))):
+        return []
+    line = next((part['shown_piece_line'] for part in parts if part.get('shown_piece_line')), None)
+    return [line] if line else []
+
+
+def cart_with_shown_piece(db, store_id, catalog, line, product, age_months, *, delivery_fee=None, gender='female'):
+    """One piece is in the cart and another is being discussed: total both, and ask before adding it."""
+    kept = catalog.products.get(line['product_id'])
+    palette = product_variants.colors(product.get('colors'))
+    size = line.get('size') or (product_variants.age_text(line['age_months'] / 12) if line.get('age_months') else '')
+    if (not kept or not size or not line.get('color') or line.get('quantity') != 1 or len(palette) != 1
+            or not age_months or product.get('variant_stock')
+            or not child_size_index.available_for_age(product, age_months, cm_map=child_size_index.load_cm_age_map(db, store_id))):
+        return None
+    try:
+        q = pricing.quote([dict(product_id=p['product_id'], quantity=1) for p in (kept, product)], [kept, product], delivery_fee)
+    except (ValueError, TypeError):
+        return None
+    amounts, label = quote_amounts(q), product_variants.age_text(age_months / 12)
+    total = amounts.get('total')
+    name = lambda p: customer_copy.fact(p.get('product_name') or '') or p['product_id']
+    items = [f'{name(kept)} {line["color"]} قياس {size}', f'{name(product)} {palette[0]} قياس {label}']
+    text = (f'{" و".join(items)}: مجموع القطعتين {customer_copy.chat_amount(q["product_total"])}'
+            + (f' ومع التوصيل يصير {customer_copy.chat_amount(total)}' if total is not None else '')
+            + ('. تحب أثبتلك القطعتين؟' if gender == 'male' else '. تحبين أثبتلج القطعتين؟'))
+    return dict(type='text', text=text, two_children_quote=True, two_children_items=items,
+                quoted_total=total if total is not None else q['product_total'], quoted_product_total=q['product_total'],
+                question_field='cart.quantity',
+                shown_piece_line=dict(product_id=product['product_id'], color=palette[0], quantity=1,
+                                      **(dict(age_months=age_months) if product.get('size_system') == 'age' else dict(size=label))))
+
+
 def missing_second_child(db, scope, state: dict) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 

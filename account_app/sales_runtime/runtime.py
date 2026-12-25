@@ -15,7 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
-from .second_item import SecondChildMissing, accepted_two_children, leaves_upsell, missing_second_child
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, leaves_upsell, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1835,7 +1835,9 @@ class Runtime:
             newly_rejected_colors = rejected_colors(text_now) if text_turn and not state.get('order_id') else []
             newly_rejected_cats = catalog_profile.excluded_types(text_now) if text_turn and not state.get('order_id') else []
             pair_lines = (accepted_two_children(self.store.db, scope, text_now)
-                          if text_turn and not state['cart'] and not state.get('order_id') else [])
+                          if text_turn and not state['cart'] and not state.get('order_id') else
+                          accepted_shown_piece(self.store.db, scope, text_now)
+                          if text_turn and len(state['cart']) == 1 and not state.get('order_id') else [])
             if album_ids:
                 raw = dict(intent='buy' if photo_orders.requests_two_photos(text_now) else 'continue', changes=album_changes)
             elif addon_values:
@@ -2011,7 +2013,7 @@ class Runtime:
                         reference.get('status') == 'multiple'
                         or (purchase_selected(text_now) and len(plan.get('changes', [])) >= 2)
                     )
-                    if separate_product and len(pair) < 2 and not multi_item_explicit_order:
+                    if separate_product and len(pair) < 2 and not multi_item_explicit_order and not pair_lines:
                         # A question about a second product does not authorize an edit
                         # or confirmation of a pending order for the first product.
                         changes = plan.get('changes', []) if purchase_selected(text_now) else []

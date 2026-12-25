@@ -1083,6 +1083,33 @@ class ConversationTests(unittest.TestCase):
         self.focus_on('J1')
         self.assertEqual('human', self.send('مارفضنة الطلب بس القياس كبييير ياريت قياس ازغر', ad=False)[0]['action'])
 
+    def test_total_covers_the_piece_in_the_cart_and_the_one_just_shown(self):
+        for replies, pieces in ((('اي', 'بغداد الكرادة قرب الساحة 07801234567'), 2),
+                                (('تمام', 'بغداد الكرادة قرب الساحة 07801234567'), 2),
+                                (('بغداد الكرادة قرب الساحة 07801234567', 'اي القطعتين'), 2),
+                                (('لا بس الاولى', 'بغداد الكرادة قرب الساحة 07801234567'), 1)):
+            with self.subTest(replies):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين.')]
+                self.brown_and_green_jackets()
+                self.send('عمر ٦ سنوات', ad=False)
+                self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                    product_id='J1', quantity=1, age_months=72))])
+                self.send('اي اريده وحدة', ad=False)
+                self.decide.return_value = dict(intent='continue')
+                self.entry.media = lambda *_: dict(status='matched', product_ids=['J2'], latest_match='J2', product_id='J2')
+                self.send('هاي ٥ سنوات', kind='image', refs=['b'], ad=False)
+                self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+                reply = self.text(self.send('تمام شكد ويا التوصيل', ad=False)[1])
+                self.assertIn('30 ألف ومع التوصيل يصير 35 ألف', reply)
+                self.assertNotIn('23 ألف', reply)
+                for text in replies:
+                    self.send(text, ad=False)
+                rows = self.db.execute('SELECT order_items FROM orders').fetchall()
+                self.assertEqual([pieces], [sum(i['quantity'] for i in json.loads(row[0])) for row in rows])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
