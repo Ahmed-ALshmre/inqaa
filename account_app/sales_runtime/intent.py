@@ -134,6 +134,13 @@ def exchange_or_return_request(text, *, has_order=False):
                   r'|(?<!\w)و?ردت\s+(?:ابدل|ارجع)\w*', value.replace('چ', 'ج'))
             and not re.search(r'(?<!\w)(?:و?اذا|و?لو|و?خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
         return True
+    # «ما رفضنا الطلب بس القياس كبير، ياريت ازغر»: the piece already sent has to be swapped by staff.
+    if (re.search(r'(?<!\w)(?:و?ما\s*|مو\s+)?رفض(?:ت|نا|ن[هة]|ي|ناه|ته)?(?!\w)', value)
+            and re.search(r'(?<!\w)(?:ال)?(?:كبي+ر|جبي+ر|صغي+ر|زغي+ر)[هة]?(?!\w)', value.replace('چ', 'ج'))
+            and re.search(r'(?<!\w)(?:ياريت|اريد|نريد|ممكن|دز\w*|بدل\w*).{0,25}(?<!\w)(?:ا[صز]غر|زغر|اكبر|اجبر|قياس|عمر)(?!\w)',
+                          value.replace('چ', 'ج'))
+            and not re.search(r'(?<!\w)(?:و?اذا|و?لو)(?!\w)', value)):
+        return True
     if not has_order and (color_correction(value) or photo_replaces_selection(value) or preferred_clothing_size(value)):
         if not re.search(r'استبدال|تبديل|استرجاع|ارجاع|ترجيع|ارجع(?:ه|ها|هم|هن)?|رجعيلي|رجعولي', value):
             return False

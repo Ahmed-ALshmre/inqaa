@@ -1072,6 +1072,17 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual('السليمانية', negotiation.destination('سليمانى رزكارى'))
         self.assertIn('سليمانى', checkout.PROVINCES['السليمانية'])
 
+    def test_another_size_for_the_refused_order_goes_to_staff(self):
+        for text in ('عليكم السلام \nمارفضنة الطلب \nبس القياس كبييير \nياريت قياس ازغر',
+                     'رفضته لان صغير، اريد قياس اكبر'):
+            self.assertTrue(exchange_or_return_request(text), text)
+        for text in ('القياس كبير، اريد عمر 8', 'سبب رفضي للطلب المقاس كان كبيرًا جدًا', 'اريد قياس ازغر',
+                     'اذا رفضت الطلب لان كبير ممكن قياس ثاني'):
+            self.assertFalse(exchange_or_return_request(text), text)
+        self.start()
+        self.focus_on('J1')
+        self.assertEqual('human', self.send('مارفضنة الطلب بس القياس كبييير ياريت قياس ازغر', ad=False)[0]['action'])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
