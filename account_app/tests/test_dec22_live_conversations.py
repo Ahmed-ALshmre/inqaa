@@ -9,7 +9,7 @@ from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import exchange_or_return_request, prepurchase_return_question, price_labels
 from account_app import sales_answers
-from account_app.sales_runtime import intent as intent_rules, negotiation
+from account_app.sales_runtime import contact as contact_rules, intent as intent_rules, negotiation
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME, Responses, refused_order_complaint
@@ -832,6 +832,22 @@ class ConversationTests(unittest.TestCase):
         self.two_colour_tracksuit()
         self.send('رصاصي عمر ٨ سنوات', ad=False)
         self.assertIn('المجموع مع التوصيل 21 ألف', self.text(self.send('اذا هي والتوصيل ١٦ اريد وحده', ad=False)[1]))
+
+    def test_wrong_mobile_number_is_named_not_promised_a_booking(self):
+        self.two_colour_tracksuit()
+        self.send('رصاصي عمر ٨ سنوات', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='صار، هسه أثبتلج الطلب ونجهزه إلج')]
+        for text in ('08912345678\nبغداد الكرادة قرب الساحة', 'دزيته', '،'):
+            reply = self.text(self.send(text, ad=False)[1])
+            self.assertIn('الرقم 08912345678 بيه غلط', reply, text)
+            self.assertNotIn('نجهزه', reply)
+        contact = self.entry.store.snapshot(self.scope)['data']['contact']
+        self.assertFalse(contact.get('phone'))
+        self.assertNotIn('0891', contact['address'])
+        self.assertEqual('booked', self.send('07801234567', ad=False)[0]['action'])
+        for text in ('07701234567', '7701234567', '+964 770 123 4567', 'سعره 18000', 'محلة 715 زقاق 12'):
+            self.assertEqual('', contact_rules.wrong_phone(text), text)
+        self.assertEqual('0770123456', contact_rules.wrong_phone('0770123456'))
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

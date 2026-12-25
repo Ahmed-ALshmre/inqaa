@@ -100,6 +100,26 @@ def _locality(line, province):
     return {}
 
 
+_NUMBER_RE = re.compile(r'(?<![\d+])0(?:[ \t-]?\d){7,12}(?!\d)|(?<![\d+])7[3-9](?:[ \t-]?\d){6,10}(?!\d)')
+_SENT_RE = re.compile(r'(?:والله\s+)?(?:اني\s+)?(?:دزيت\w*|دزيتلك\w*|ارسلت\w*|كتبت\w*|انطيت\w*)(?:\s+(?:ال)?(?:رقم|عنوان|موبايل))?(?:\s+(?:فوق|قبل\s+شوي\w*))?')
+
+
+def wrong_phone(text):
+    """A number written as a mobile that no Iraqi mobile matches («08912345678»), or ''."""
+    for line in re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', str(text or '')).translate(checkout.DIGITS).splitlines():
+        if checkout.PHONE.search(line) or LOCAL_MOBILE.fullmatch(checkout.normalized(line).strip(' .،,:')):
+            return ''
+        if hit := _NUMBER_RE.search(line):
+            return re.sub(r'\D', '', hit[0])
+    return ''
+
+
+def says_already_sent(text):
+    """«دزيته», or a lone «،»: the shopper adds nothing because they think the number arrived."""
+    value = checkout.normalized(text).strip(' .!؟?،,\n')
+    return not value or all(_SENT_RE.fullmatch(line.strip(' .!؟?،,')) for line in value.splitlines() if line.strip(' .!؟?،,'))
+
+
 def declarations(text, previous):
     # Messaging apps wrap pasted phone numbers in bidi formatting characters.
     text = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', text)
@@ -109,6 +129,8 @@ def declarations(text, previous):
     for line in address_text.splitlines():
         if will_return(line):
             continue  # «اني من بغداد وحاليا بالبصرة وارجع واراسلكم» is a goodbye, not a delivery address.
+        if wrong_phone(line):
+            line = _NUMBER_RE.sub(' ', line.translate(checkout.DIGITS)).strip()  # Never part of the address.
         current = {**previous, **fields}
         line = delivery_line(shipping_selection(line)[1])
         parsed = checkout.contact_fields(PHONE_LABEL.sub('', line.translate(checkout.DIGITS)), current)

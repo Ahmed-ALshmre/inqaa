@@ -1628,6 +1628,21 @@ class Responses:
         product_unresolved = not focus and not lines
         from .contact import declarations as _decl_contact
         has_contact_in_turn = bool(_decl_contact(current, state.get('contact') or {}))
+        from .contact import says_already_sent, wrong_phone
+        if (not photo_prefix and not state.get('order_id') and (focus or lines)
+                and not (state.get('contact') or {}).get('phone')):
+            bad = wrong_phone(current)
+            if not bad and current.strip() and says_already_sent(current):
+                bad = next(filter(None, (wrong_phone(m.get('text', '')) for m in reversed(messages[-8:])
+                                         if m.get('actor') == 'customer')), '')
+            if bad:
+                # Saying «أثبتلك الطلب» here loses the sale: the order can never be saved with this number.
+                rule = 'رقم الموبايل لازم 11 رقم ويبدي بـ07'
+                text = (f'أخي الرقم {bad} بيه غلط، {rule}. دزلي الرقم الصحيح حتى أثبتلك الحجز 🌷'
+                        if self._customer_gender(scope, current, messages) == 'male'
+                        else f'عيوني الرقم {bad} بيه غلط، {rule}. دزيلي الرقم الصحيح حتى أثبتلج الحجز 🌷')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=text, question_field='contact.phone', question_key='contact.phone')])
         if not photo_prefix and not state.get('order_id') and will_return(current):  # Never true beside a phone number.
             # Nothing after this goodbye: «دزيلي العنوان» here only pushes the customer away.
             text = ('تدلل أخي، براحتك. وقت ما ترجع راسلنا وبخدمتك 🌷'
