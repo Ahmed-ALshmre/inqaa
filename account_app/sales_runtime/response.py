@@ -5003,8 +5003,34 @@ class Responses:
             raise ValueError('reply.relevance: answer the current message beyond repeating the greeting')
         return kept
 
+    def _ask_unseen_phone(self, scope, turn_id, parts):
+        """«يلله ثبتي» or «على نفس الرقم» with no number written: without asking, the order waits for ever."""
+        from .contact import SAME_PHONE
+        event = self.store.evidence(scope, turn_id)
+        said = checkout.normalized(event['payload'].get('text') or '') if event else ''
+        same = bool(SAME_PHONE.search(said))
+        book = bool(re.fullmatch(r'(?:(?:تمام|اوكي?|زين|يل+[اه]+|اي|نعم|عيني|حبيبتي|حبي|اخي|بلا زحم[هة])[\s.،,!]*)*'
+                                 r'(?:ثبت(?:ي|يها|يه|ها|ه|لي|يلي)?|احجز(?:ي|يها|يه|ها|ه|لي|يلي)?)(?:\s+(?:عيني|حبيبتي|حبي|اخي))?[\s.،,!🌷❤]*', said))
+        if not (same or book):
+            return parts
+        state = self.store.snapshot(scope)['data']
+        if (state.get('order_id') or (state.get('contact') or {}).get('phone')
+                or not (state.get('cart') or state.get('focus_product_id'))
+                or re.search(r'رقم|موبايل', ' '.join(p.get('text') or '' for p in parts))):
+            return parts
+        male = self._customer_gender(scope, '', []) == 'male'
+        if not same:
+            if not state.get('cart') or re.search(r'[؟?]|عنوان', ' '.join(p.get('text') or '' for p in parts)):
+                return parts
+            from .light_turns import _missing_booking_prompt
+            ask, field = _missing_booking_prompt(state, self.catalog_loader(scope.store), gender='male' if male else 'female')
+            return parts + [dict(type='text', text=ask, question_field=field, question_key=field)]
+        ask = ('رقم الموبايل ما ظاهر عندي بالمحادثة، دزلي إياه حتى أثبتلك الحجز 🌷' if male else
+               'رقم الموبايل ما ظاهر عندي بالمحادثة، دزيلي إياه حتى أثبتلج الحجز 🌷')
+        return parts + [dict(type='text', text=ask, question_field='contact.phone', question_key='contact.phone')]
+
     def save(self, scope, key, reply_key, turn_id, version, parts):
-        parts = self._consistent(scope, turn_id, parts)
+        parts = self._ask_unseen_phone(scope, turn_id, self._consistent(scope, turn_id, parts))
         # Deterministic replies skip the writer, so the honest fit line is attached here too.
         parts = self._with_fit_note(parts, self._saved_fit_context(scope, turn_id))
         cleaned_parts = []

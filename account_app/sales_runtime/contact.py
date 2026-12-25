@@ -114,6 +114,9 @@ def wrong_phone(text):
     return ''
 
 
+SAME_PHONE = re.compile(r'(?<!\w)(?:و?(?:على|عل[هة]|علي|ع)\s+)?نفس\s+(?:ال)?(?:رقم|موبايل|تلفون)(?:ي|\s+(?:هذ[اهي]|هاي|مالتي|مالي|القديم|الاول))?(?!\w)')
+
+
 def says_already_sent(text):
     """«دزيته», or a lone «،»: the shopper adds nothing because they think the number arrived."""
     value = checkout.normalized(text).strip(' .!؟?،,\n')
@@ -129,6 +132,8 @@ def declarations(text, previous):
     for line in address_text.splitlines():
         if will_return(line):
             continue  # «اني من بغداد وحاليا بالبصرة وارجع واراسلكم» is a goodbye, not a delivery address.
+        if SAME_PHONE.search(checkout.normalized(line)):
+            line = SAME_PHONE.sub(' ', checkout.normalized(line)).strip()  # «النجف حي المكرمة عله نفس الرقم هذه»
         if wrong_phone(line):
             line = _NUMBER_RE.sub(' ', line.translate(checkout.DIGITS)).strip()  # Never part of the address.
         current = {**previous, **fields}

@@ -939,6 +939,39 @@ class ConversationTests(unittest.TestCase):
         self.start()
         self.assertEqual('continue', self.send('الوو', ad=False)[0]['action'])
 
+    def test_address_on_the_same_number_asks_for_the_unseen_phone(self):
+        self.start()
+        self.two_colour_tracksuit()
+        self.send('متوفر 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='T3', quantity=1, size='8 سنوات', size_system='legacy', color='أسود'))])
+        self.send('ثبتي الاسود 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        reply = self.text(self.send('بغداد الكرادة قرب الساحة عله نفس الرقم هذه\nشگد تصير ويه التوصيل', ad=False)[1])
+        self.assertIn('رقم الموبايل', reply)
+        self.assertIn('ألف', reply)
+        self.assertNotIn('نفس', self.entry.store.snapshot(self.scope)['data']['contact'].get('address', ''))
+
+    def test_go_ahead_and_book_is_asked_for_the_delivery_details(self):
+        self.start()
+        self.two_colour_tracksuit()
+        self.send('متوفر 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='T3', quantity=1, size='8 سنوات', size_system='legacy', color='أسود'))])
+        self.send('اريد الاسود 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني، كل الهلا بيج 🌷')]
+        self.assertRegex(self.text(self.send('تمام\nيلله ثبتي', ad=False)[1]), 'رقم الموبايل|العنوان')
+
+    def test_wrong_piece_received_and_formal_late_order_reach_staff(self):
+        for text in ('للاسف ماجاني نفس الصورة\nجاني لون بنفسجي', 'اشون تجيني بنفسجي', 'جتني مو مثل الصورة'):
+            self.assertTrue(intent_rules.exchange_or_return_request(text), text)
+        for text in ('اخاف يجيني مو مثل الصورة', 'يجيني نفس الصورة؟', 'اذا ما يجيني نفس اللون ارفضه', 'شلون يوصلني الطلب',
+                     'القمصلة جاهزة لون ازرق'):
+            self.assertFalse(intent_rules.exchange_or_return_request(text), text)
+        self.assertTrue(late_delivery_complaint('ارجوا الاجابه\nاين الطلب لم يصل\nماهو السبب'))
+        self.assertFalse(late_delivery_complaint('اذا الطلب لم يصل شنو اسوي'))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
