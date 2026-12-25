@@ -25,9 +25,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 try:
-    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
+    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages
 except ImportError:
-    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit
+    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages
 try:
     from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant, video_frames
     from .media import extract_media, media_type, message_media, known_sticker
@@ -716,7 +716,7 @@ DEFAULT_APP_SETTINGS = {
 # ── HTTP request/response logging ─────────────────────────────────────────────
 
 def _safe_headers_for_log(headers):
-    hidden = {"authorization", "x-api-key", "cookie"}
+    hidden = {"authorization", "x-api-key", "x-menger-key", "cookie"}
     return {
         key: ("***" if key.lower() in hidden else value)
         for key, value in headers.items()
@@ -727,7 +727,7 @@ def _safe_body_for_log():
     if request.is_json:
         def redact(value):
             if isinstance(value, dict):
-                return {key: ("***" if key.lower() == "api_key" else redact(item))
+                return {key: ("***" if key.lower() in {"api_key", "image_base64"} else redact(item))
                         for key, item in value.items()}
             if isinstance(value, list):
                 return [redact(item) for item in value]
@@ -21863,6 +21863,7 @@ def api_product_question_answer(identity):
 chatwoot.install(sys.modules[__name__])
 zernio.install(sys.modules[__name__])
 live_access.install(sys.modules[__name__])
+menger_messages.install(sys.modules[__name__])
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 
