@@ -972,6 +972,39 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(late_delivery_complaint('ارجوا الاجابه\nاين الطلب لم يصل\nماهو السبب'))
         self.assertFalse(late_delivery_complaint('اذا الطلب لم يصل شنو اسوي'))
 
+    def test_end_of_the_month_is_not_a_child_age(self):
+        from account_app import product_variants
+        for text in ('جعب شهر', 'لا والله مو هسه\nجعب شهر\nشنو السعر', 'اخر الشهر اطلب', 'نهاية الشهر'):
+            self.assertEqual((None, []), (product_variants.child_age(text), product_variants.child_ages(text)), text)
+        self.assertAlmostEqual(1 / 12, product_variants.child_age('عمره شهر'))
+        self.assertEqual([1.25], product_variants.child_ages('عمره سنة و3 اشهر'))
+        self.assertTrue(intent_rules.will_return('لا والله مو هسه\nجعب شهر'))
+
+    def test_promised_follow_up_is_recorded_for_staff(self):
+        for words, count in (('راح نرجع نرتب ويه المندوب حتى يوصل الطلب.', 1),
+                             ('حولت المشكلة هسة لقسم المتابعة حتى يتواصلون وياك.', 1),
+                             ('المندوب راح يتصل بيك قبل لا يوصل.', 0)):
+            with self.subTest(words):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.entry.responses.writer = lambda _, w=words: [dict(type='text', text=w)]
+                self.assertEqual('continue', self.send('صار عندي ظرف واني بالمستشفى', ad=False)[0]['action'])
+                self.assertEqual((count, 'active'), (self.pending(), self.mode()))
+        self.assertTrue(late_delivery_complaint('العفو كان عندي ظرف اني ما رفضت الطلب'))
+
+    def test_delivery_time_with_the_phone_still_missing_asks_for_it(self):
+        self.start()
+        self.two_colour_tracksuit()
+        self.send('متوفر 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='T3', quantity=1, size='8 سنوات', size_system='legacy', color='أسود'))])
+        self.send('ثبتي الاسود 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        self.send('بغداد الكرادة قرب الساحة', ad=False)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='التوصيل خلال 24 ساعة إلى يومين بالكثير.')]
+        self.assertIn('رقم الموبايل', self.text(self.send('تمام\nشوكت توصل', ad=False)[1]))
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')

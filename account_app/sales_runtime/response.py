@@ -107,6 +107,12 @@ STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|ا�
                           r'(?: (?:اريد\w*|اخذ\w*)(?: وحد[هة]| قطع[هة])?)?')
 
 
+_FOLLOW_UP_PROMISE_RE = re.compile(
+    r'(?<!\w)(?:حولت|حولنا|بلغت|بلغنا|رفعت)\s.{0,30}(?:متابع[هة]|ادار[هة]|القسم|لقسم|المختص|المندوب|التوصيل)'
+    r'|(?<!\w)و?راح\s+(?:نرجع\s+)?(?:نرتب|نتابع|نبلغ|نحجي|نتواصل|نتصل)\w*\s.{0,20}(?:مندوب|شرك[هة]|ادار[هة]|القسم|متابع[هة])'
+    r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]')
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -5011,7 +5017,9 @@ class Responses:
         same = bool(SAME_PHONE.search(said))
         book = bool(re.fullmatch(r'(?:(?:تمام|اوكي?|زين|يل+[اه]+|اي|نعم|عيني|حبيبتي|حبي|اخي|بلا زحم[هة])[\s.،,!]*)*'
                                  r'(?:ثبت(?:ي|يها|يه|ها|ه|لي|يلي)?|احجز(?:ي|يها|يه|ها|ه|لي|يلي)?)(?:\s+(?:عيني|حبيبتي|حبي|اخي))?[\s.،,!🌷❤]*', said))
-        if not (same or book):
+        # «شوكت توصل» after giving the address: they believe it is booked, yet the number is missing.
+        eta = bool(re.fullmatch(r'(?:(?:تمام|اوكي?|زين|عيني|حبيبتي)[\s.،,!]*)*(?:شوكت|اشوكت|يمت[هى]|متى)\s+(?:راح\s+)?[يت]وصل\w*(?:\s+الطلب)?[\s.؟?!]*', said))
+        if not (same or book or eta):
             return parts
         state = self.store.snapshot(scope)['data']
         if (state.get('order_id') or (state.get('contact') or {}).get('phone')
@@ -5020,6 +5028,8 @@ class Responses:
             return parts
         male = self._customer_gender(scope, '', []) == 'male'
         if not same:
+            if eta and not (state.get('contact') or {}).get('address'):
+                return parts
             if not state.get('cart') or re.search(r'[؟?]|عنوان', ' '.join(p.get('text') or '' for p in parts)):
                 return parts
             from .light_turns import _missing_booking_prompt
@@ -5044,7 +5054,19 @@ class Responses:
             for lead in bubbles[:-1]:
                 cleaned_parts.append(dict(type='text', text=lead))
             cleaned_parts.append(dict(part, text=bubbles[-1]))
+        promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
+            ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
         def persist(state):
+            if promised and not self.store.db.execute(
+                    "SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending' LIMIT 1",
+                    (scope.sender, scope.store)).fetchone():
+                # The words promise that someone will follow up: staff must see it, and the bot keeps answering.
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                    VALUES(?,?,?,?,'pending',?)''', (scope.sender, scope.store,
+                    self.store.evidence(scope, turn_id)['payload'].get('text', ''),
+                    'خدمة مطلوبة: order_follow_up', datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
             if reply_key.startswith('cancellation:'):
                 if not self.store.db.execute("""SELECT 1 FROM orders WHERE id=? AND store_id=?
                         AND sender_id=? AND status='cancelled'""", (state.get('order_id'), scope.store, scope.sender)).fetchone():

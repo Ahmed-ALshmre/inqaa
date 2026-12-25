@@ -181,6 +181,8 @@ def normalize_age_words(value):
 def age_choice_text(value):
     """Remove only a rejected age, retaining every other child's declaration."""
     text = normalize_age_words(value)
+    # «مو هسه، جعب شهر»: they pay at the month's end; nobody is one month old.
+    text = re.sub(r'(?<!\w)(?:ب|ل)?(?:جعب|كعب|نهاي[هة]|اخر|راس|هذا)\s*(?:ال)?شهر(?!\w)', ' ', text)
     # «١٣ عمره»: the number written before the word, alone on its line.
     text = re.sub(r'(?m)^([ \t]*(?:هو|هي)?[ \t]*)(\d{1,2})[ \t]+عمر(?:ه|ها|ة)[ \t]*$', r'\1عمره \2', text)
     future = re.search(r'(?:بعدل[هة]|باقيل[هة]|بعد)\s*(شهرين|شهر|\d{1,2}\s*(?:اشهر|شهور|شهر))'
