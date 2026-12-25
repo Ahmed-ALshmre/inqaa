@@ -31,7 +31,7 @@ from .second_item import (
 from .settings import get_store_setting, store_flag_enabled
 from .orders import verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
-from .intent import constraint, direct_clothing_size, direct_color, prepurchase_exchange_question, prepurchase_return_question, purchase_selected
+from .intent import constraint, direct_clothing_size, direct_color, prepurchase_exchange_question, prepurchase_return_question, purchase_selected, will_return
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
 from .recovery import catalog_photo_request, clothing_size_label, skirt_length_request, split_color_photo_request, weight_fit
 from .wording import checkout_question, fact_recovery_parts, format_delivery_time, mentions_free_size, natural_weight_wording, next_options, quote_amounts, render_amounts, validate_next_step
@@ -1618,6 +1618,12 @@ class Responses:
         product_unresolved = not focus and not lines
         from .contact import declarations as _decl_contact
         has_contact_in_turn = bool(_decl_contact(current, state.get('contact') or {}))
+        if not photo_prefix and not state.get('order_id') and not has_contact_in_turn and will_return(current):
+            # Nothing after this goodbye: «دزيلي العنوان» here only pushes the customer away.
+            text = ('تدلل أخي، براحتك. وقت ما ترجع راسلنا وبخدمتك 🌷'
+                    if self._customer_gender(scope, current, messages) == 'male'
+                    else 'تدللين عيوني، براحتج. وقت ما ترجعين راسلينا وبخدمتج 🌷')
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
         if product and not photo_prefix and not state.get('order_id') and not catalog_photo_request(current):
             gone = self._color_gone(scope, product, current, self._customer_gender(scope, current, messages) == 'male')
             if gone:

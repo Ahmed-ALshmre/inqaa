@@ -300,6 +300,21 @@ def is_just_browsing(text):
     ))
 
 
+_WILL_RETURN_RE = re.compile(
+    r'(?<!\w)(?:(?:خل(?:ي|يني)?\s+)?ا?شاور|اسال\s+(?:زوجي|رجلي|اهلي|امي|ابو\w*|ال?بيت)|'
+    r'[وف]?(?:ارجع|ارد)\s*ل(?:ج|چ|ك|كم)|[وف]?ا?راسل(?:ج|چ|ك|كم)|[وف]?انطي(?:ج|چ|ك|كم)\s+خبر|'
+    r'[وف]?اك[لو]+(?:ج|چ|ك|كم)\s+اذا)(?!\w)')
+
+
+def will_return(text):
+    """«أشاور الأهل وأرجعلج»: the customer closes for now; no question, price or booking left open."""
+    value = normalized(text)
+    if re.search(r'[؟?]|شكد|بيش|شنو|شلون|شوكت|وين|متوفر|اكو|ثبت|احجز|دز|طلع|وصل|غلط|كبير|جبير|صغير|تبديل|\d{7}', value):
+        return False
+    lines = [line for line in value.split('\n') if line.strip()]
+    return bool(lines and _WILL_RETURN_RE.search(lines[-1]))
+
+
 def is_scope_closed(text):
     """Customer explicitly closes the scope of their order (stop all extra suggestions/upsells)."""
     value = normalized(text).strip(' .!؟?،🌷🌹❤')

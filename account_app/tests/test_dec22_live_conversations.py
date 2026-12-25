@@ -8,6 +8,7 @@ from account_app.sales_runtime import consistency, live
 from account_app.sales_runtime.backup import BackupFailed
 from account_app.sales_runtime.contracts import DecisionRejected
 from account_app.sales_runtime.intent import exchange_or_return_request, prepurchase_return_question, price_labels
+from account_app.sales_runtime import intent as intent_rules
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME, Responses, refused_order_complaint
@@ -740,6 +741,41 @@ class ConversationTests(unittest.TestCase):
         with patch.object(Responses, 'options_for_need', lambda *a, **k: ([], True)):
             result = self.entry._continue_after_unresolved_photo(self.scope, event)
         self.assertEqual(('human', 'booked_cart_requires_order_change_service'), (result['action'], result['reason']))
+
+    def two_colour_tracksuit(self):
+        self.start()
+        self.products[:] = [dict(CATALOG[3], product_id='T3', product_name='تراك 3 قطع', product_type='tracksuits',
+                                 colors='رصاصي، اسود', sizes='من 6 الى 14 سنة', price='16000')]
+        self.focus_on('T3')
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+
+    def test_colour_given_per_child_is_not_asked_again(self):
+        self.two_colour_tracksuit()
+        text = self.text(self.send('الأسود قياس ١٢ سنه\nالأبيض قياس ٧ سنوات', ad=False)[1])
+        self.assertIn('أبيض لعمر 7 سنوات ما متوفر', text)
+        text = self.text(self.send('الرصاصي عمر ٧ سنوات\nالأسود عمر ١٢ سنه', ad=False)[1])
+        self.assertNotIn('يا ألوان', text)
+        self.assertIn('رصاصي لعمر 7 سنوات وأسود لعمر 12 سنة، تحبين أثبتلج القطعتين؟', text)
+        self.send('اي', ad=False)
+        self.assertEqual('booked', self.send('بغداد حي الجامعة قرب المركز 07801234567', ad=False)[0]['action'])
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        self.assertEqual({('رصاصي', '7 سنوات'), ('أسود', '12 سنة')}, {(l['color'], l['size']) for l in cart})
+
+    def test_customer_who_will_come_back_is_not_pushed(self):
+        for text in ('لا اريد تراك فقط\nماشي بس أشاور الأهل و ارجعلج جواب', 'إني بالدوام\nخلي أنزل للبيت وراسلكم',
+                     'خلي ارسل موديل للبيت وانطيك خبر'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.two_colour_tracksuit()
+                self.send('عمر ٨ سنوات', ad=False)
+                self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين. دزّيلي العنوان الكامل ورقم الموبايل؟')]
+                reply = self.text(self.send(text, ad=False)[1])
+                self.assertIn('راسلينا', reply)
+                self.assertNotIn('العنوان', reply)
+                self.assertNotIn('؟', reply)
+        for text in ('اذا ما عجبتني ارجعها', 'المندوب ما وصل ارجعلكم', 'أشاور الأهل، بس شكد التوصيل', 'ثبتيها وارجعلج'):
+            self.assertFalse(intent_rules.will_return(text), text)
 
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()

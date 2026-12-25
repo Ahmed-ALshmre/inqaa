@@ -189,6 +189,16 @@ def is_garment(product, kinds):
                               *catalog_profile.query_types(product.get('product_name') or '')})
 
 
+def colours_per_age(text) -> dict:
+    """The colour written beside each child's age, one child per line."""
+    said = {}
+    for line in str(text or '').split('\n'):
+        ages, colors = product_variants.child_ages(line), product_variants.requested(line)['colors']
+        if len(ages) == len(colors) == 1:
+            said[ages[0]] = colors[0]
+    return said
+
+
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
                              gender: str = 'female', wanted=()) -> list[dict] | None:
@@ -253,16 +263,35 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         total_phrase = f'مجموع القطعتين {subtotal_txt}'
     male = gender == 'male'
     ask = 'يا ألوان تختار لكل طفل؟' if male else 'يا ألوان تختارين لكل طفل؟'
-    palettes = [product_variants.colors(prod.get('colors')) for _, prod in chosen_products]
+    def palette_for(months, prod):
+        size = variant_inventory.size_key(prod, age_months=months) if prod.get('variant_stock') else ''
+        left = [row['color'] for row in variant_inventory.choices(prod, size=size) if row.get('color')] if size else []
+        return list(dict.fromkeys(left)) or product_variants.colors(prod.get('colors'))
+
+    palettes = [palette_for(months, prod) for months, prod in chosen_products]
+    said = colours_per_age(text)
+    if all(said.get(age) for age in ages):
+        # «الرصاصي عمر ٧ / الأسود عمر ١٢»: already chosen, so never ask the colours again.
+        missing = [f'{said[age]} لعمر {lbl}' for age, lbl, palette in zip(ages, age_labels, palettes)
+                   if palette and said[age] not in palette]
+        if not missing:
+            palettes = [[said[age]] for age in ages]
+    else:
+        missing = []
     if all(len(palette) == 1 for palette in palettes):
         # One colour each: nothing to choose, so ask only whether to book both.
-        shade = f'اللون المتوفر {palettes[0][0]}، ' if palettes[0] == palettes[1] else ''
+        shade = (f'{palettes[0][0]} لعمر {age_labels[0]} و{palettes[1][0]} لعمر {age_labels[1]}، '
+                 if all(said.get(age) for age in ages) and not missing
+                 else f'اللون المتوفر {palettes[0][0]}، ' if palettes[0] == palettes[1] else '')
         ask = shade + ('تحب أثبتلك القطعتين؟' if male else 'تحبين أثبتلج القطعتين؟')
         field = 'cart.quantity'
         accepted = [dict(product_id=prod['product_id'], size=lbl, color=palette[0], quantity=1)
                     for lbl, (_, prod), palette in zip(age_labels, chosen_products, palettes)]
     else:
         field, accepted = 'cart.new.color', []
+        if missing:
+            options = list(dict.fromkeys(color for palette in palettes for color in palette))
+            ask = f'{" و".join(missing)} ما متوفر، والألوان الموجودة: {"، ".join(options)}. {ask}'
     reply = f'متوفر لكل طفل: {item_desc}، {total_phrase}. {ask}'
     photos = []
     if product_photos:
