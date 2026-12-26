@@ -25,6 +25,16 @@ from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
 from .. import checkout, child_size_index, product_albums, product_variants, variant_inventory
 
 
+def courier_took_it_back(clean):
+    """«المندوب رجع الطلب بدون ما اشوفه» or «دزوا الطلب مرة ثانية»: a delivery already failed."""
+    if re.search(r'(?<!\w)(?:اذا|اذه|لو|هل|يكدر|اكدر|ممكن|بلكي)(?!\w)', clean):
+        return False
+    return bool(re.search(
+        r'(?<!\w)(?:ال)?(?:مندوب|سايق)\s+(?:\w+\s+)?(?:رجع|مرجع)(?:ه|ها|هن|هم)?(?:\s+(?:ال)?(?:طلب|حجز|قمصل|بدل|قطع|تراك)\w*|\s+(?:بدون|بلا|من\s+كيف)|\s*$)'
+        r'|(?<!\w)(?:ال)?(?:طلب|طلبي|حجز|حجزي)\s+(?:\w+\s+)?(?:دز|ارسل|رسل|بعث|رجع)(?:ي|و|وا)?(?:ه|ها|هن)?\s+مر[هة]\s+(?:ال)?(?:ثاني|لخ|اخرى)', clean))
+
+
+
 class Entrypoint:
     def __init__(self, db, load_products, delivery_fee, decide, confirmation=CONFIRMATION,
                  media=None, writer=None,policy_loader=None,backup=None,allow_write=None,on_booking=None,
@@ -259,6 +269,8 @@ class Entrypoint:
         )
         if media_kind == 'text' and waiting_nudge(text) and self._promised_follow_up(scope):
             return self.handoff_service(scope, event['id'], 'order_follow_up')  # Staff owe this answer; never sell here.
+        if courier_took_it_back(clean):
+            return self.handoff_service(scope, event['id'], 'exchange_or_return')  # Only staff can send it again.
         if exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq:
             return self.handoff_service(scope, event['id'], 'exchange_or_return')
         prior_order = bool(re.search(

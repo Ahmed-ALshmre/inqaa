@@ -1330,6 +1330,30 @@ class ConversationTests(unittest.TestCase):
         self.assertFalse(purchase_declined('لا اريد ١٢ سنة'))
         self.assertTrue(purchase_declined('لا اريد'))
 
+    def test_an_order_the_courier_took_back_goes_to_staff_without_promises(self):
+        from account_app.sales_runtime.entrypoint import courier_took_it_back
+        for text in ('حبي المندوب مرجع الطلب بدون مااستلمه', 'اريد الطلب دزيه مرة ثانيه'):
+            self.assertTrue(courier_took_it_back(text), text)
+        self.start()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني 🌷')]
+        result, parts = self.send('السلام عليكم\nهذا المندوب رجع الطلب بدون مااشوفه', ad=False)
+        self.assertEqual('exchange_or_return', result.get('reason'), result)
+        self.assertFalse(parts)
+        self.assertEqual('human', self.mode())
+
+    def test_return_policy_question_is_still_answered(self):
+        from account_app.sales_runtime.entrypoint import courier_took_it_back
+        for text in ('اذا ما عجبني المندوب يرجع الطلب', 'المندوب يرجعه بدون فلوس', 'هل المندوب رجع الطلب مجانا',
+                     'دزيلي صورته مرة ثانية'):
+            self.assertFalse(courier_took_it_back(text), text)
+
+    def test_second_delivery_is_never_claimed(self):
+        from account_app.sales_runtime.copy_guard import validate_copy
+        for text in ('صار تدللين ثبتت إعادتها بنفس بياناتج', 'سجلت يمي يجيج مندوب ثاني',
+                     'هسة نتابع الموضوع ونرجع ندزلج الطلب من جديد'):
+            with self.assertRaisesRegex(ValueError, 'second delivery'):
+                validate_copy([dict(type='text', text=text)], None, dict(order_saved=True))
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]

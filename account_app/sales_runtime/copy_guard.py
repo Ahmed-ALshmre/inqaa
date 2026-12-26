@@ -170,6 +170,9 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.fit: do not guarantee an inferred fit')
     if re.search(r'تم\s*(?:الغاء|تعديل)|الغيت|غيرنا\s*الطلب',text) and not proof.get('order_changed'):
         raise ValueError('reply.action: order change requires a committed operation')
+    if re.search(r'(?:ثبتت|سجلت|رتبت|صار(?:ت)?)\s+(?:ا)?عادت(?:ه|ها)|(?:يجي|يوصل|ندز|ادز|راح\s+يجي)\w*\s+مندوب\s+ثاني'
+                 r'|(?:نرجع|ارجع)\s+(?:ندز|ادز|نرسل)\w*\s+(?:ال)?طلب', text):
+        raise ValueError('reply.action: nobody arranged a second delivery or another courier; staff must do it')
     if re.search(r'خصمتلج|نزلتلج.{0,24}خصم|بعد\s+(?:ال)?خصم', text) and not proof.get('discount_allowed'):
         raise ValueError('reply.discount: no negotiated discount was applied')
     if re.search(r'(?:انا|اني).{0,45}(?:انسان[هة]?|بشر|بنفسي|من\s*المحل)',text):
