@@ -93,7 +93,7 @@ SHOW_ME = re.compile(r'(?:(?:اي|نعم|انت|انتي|زين|طيب|بس|هم
 
 
 # «ممكن دزيه صوره» / «ممكن صورة التراك»: a picture request and nothing else.
-NAMED_PHOTO = re.compile(r'(?=.*صور)(?:(?:ممكن|اريد|بس|اي|نعم|زين|عيني|حبيبتي|دزي?(?:ه|ها|لي|يلي)?|ارسلي?(?:ه|ها|لي)?|اشوف(?:ه|ها)?'
+NAMED_PHOTO = re.compile(r'(?=.*(?:صور|اشوف(?:ه|ها)(?!\w)|وين(?:ه|ها)(?!\w)))(?:(?:ممكن|وين(?:ه|ها)|اريد|بس|اي|نعم|زين|عيني|حبيبتي|دزي?(?:ه|ها|لي|يلي)?|ارسلي?(?:ه|ها|لي)?|اشوف(?:ه|ها)?'
                          r'|(?:ال)?صور(?:[هة]|ته|تها)?|(?:ال)?(?:تراك|قمصل[هة]|فستان|طقم|جاكيت|بدل[هة]|موديل))(?:\s+|$))+')
 
 
@@ -173,8 +173,13 @@ class Responses:
 
     def _just_named_model(self, catalog, focus, current, messages, accepted):
         """The one other model our last reply named, when the customer asks for its picture."""
-        words = re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(current)).strip()
-        if not NAMED_PHOTO.fullmatch(words):
+        # «ممكن اشوفه» then «وكم قطعة وشنو قماشه» on the next line is still about the model we named.
+        whole = checkout.normalized(current).strip()
+        first, _, more = whole.partition('\n')
+        words = next((w for w in (re.sub(r'[\s،,.؟?!]+', ' ', text).strip() for text in (
+            whole, first if requested_fields(more) and not catalog_profile.query_types(more) else ''))
+            if NAMED_PHOTO.fullmatch(w)), '')
+        if not words:
             return None
         turn = []
         for message in reversed(messages):
@@ -1246,7 +1251,7 @@ class Responses:
                 return dict(action='skipped')
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('browsing_photos') and self.product_photos:
-            parts = self.browsing_photos(catalog, outcome['browsing_photos'],
+            parts = self.browsing_photos(catalog, self._browse_request(scope, outcome['browsing_photos']),
                                          self._customer_gender(scope, current, messages))
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts)
         if outcome.get('clearance_unavailable'):
@@ -1881,6 +1886,9 @@ class Responses:
                 ages = self._known_ages(scope)
                 step = (self._age_step(named, ages, 'male' if male_n else 'female') if ages
                         else 'شكد عمر الطفل أخي؟' if male_n else 'شكد عمر الطفل حياتي؟')
+                fabric = customer_copy.fact(named.get('fabric') or '') if 'fabric' in requested_fields(current) else ''
+                if fabric:
+                    step = f'قماشه {fabric}. {step}'
                 return self.save(scope, key, reply_key, turn_id, snap['version'], shots + [dict(
                     type='text', text=f"هذا هو {customer_copy.fact(named['product_name'])}، سعره "
                                       f'{customer_copy.chat_amount(pricing.terms(named)[1])}. {step} 🌷',
@@ -3509,6 +3517,22 @@ class Responses:
     def no_photo(colors, label=''):
         what = f'لـ{label}' if label else 'لهاللون' if colors else 'لهالموديل'
         return dict(type='text', text=f'هسه ما عدنا صور {what} حتى أدزها.')
+
+    def _browse_request(self, scope, request):
+        """Carry the age and the refused garments the customer already stated into a new list of models."""
+        texts = [json.loads(row[0]).get('text') or '' for row in self.store.db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+               ORDER BY id DESC LIMIT 12""", (scope.key,))]
+        age = request.get('age_years')
+        if age is None:
+            age = next((a for a in map(product_variants.child_age, texts) if a is not None), None)
+        refused = set()
+        for said in reversed(texts):
+            now = set(catalog_profile.excluded_types(said))
+            refused = (refused - set(catalog_profile.query_types(said))) | now
+        wanted = set(request.get('categories') or ()) | {request.get('category')}
+        return dict(request, age_years=age,
+                    excluded_categories=sorted(set(request.get('excluded_categories') or ()) | refused - wanted))
 
     def browsing_photos(self, catalog, request, gender='female'):
         requested_cats = list(dict.fromkeys(request.get('categories') or ([request['category']] if request.get('category') else [])))

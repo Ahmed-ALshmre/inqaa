@@ -253,6 +253,10 @@ def constraint(text):
 
 def _iraqi_affirmative_la_arid(value):
     """In Iraqi chat without a comma, 'لا اريد القمصله النيليه' means 'No [to other], I WANT the navy jacket!'."""
+    # «لا اريدهم باجر يوصلن، محتاجتهم»: no to the slower date, still buying.
+    if (re.match(r'^لا\s+اريد(?:ه|ها|هم|هن)?\s+(?:باجر|باچر|اليوم|بسرع[هة]|قبل|يوصل|توصل)', value)
+            and not re.search(r'(?<!\w)(?:الغ|بطلت|كافي|خلص|ما\s*اريد|ماريد)', value)):
+        return True
     return bool(re.match(
         r'^لا\s+اريد\s+(?:ال)?(?:قمصل|قنصلي|تراك|سوت|طقم|فستان|دشداش|روب|كيلوت|تنور|حذاء|جاكيت|كوت|'
         r'اسود|نيلي|وردي|احمر|بني|بيج|رصاصي|ابيض|جوزي|اخضر|ماروني|كريمي|سمائي|اصفر|بنفسجي|'

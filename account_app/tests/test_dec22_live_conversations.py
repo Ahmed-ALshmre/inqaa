@@ -1230,6 +1230,38 @@ class ConversationTests(unittest.TestCase):
         self.send('لا خلص اريد الكاروهات', ad=False)
         self.assertIn('J3', shown())
 
+    def test_no_i_want_them_tomorrow_is_not_a_refusal(self):
+        from account_app.sales_runtime.intent import purchase_declined
+        for text in ('لا اريدهم باجر\nيوصلن\nمحتاجتهم', 'لا اريدها توصل اليوم'):
+            self.assertFalse(purchase_declined(text), text)
+        for text in ('لا اريدهم', 'لا اريد', 'ما اريدهم باجر', 'لا اريدهم باجر خلص بطلت'):
+            self.assertTrue(purchase_declined(text), text)
+
+    def test_new_list_keeps_the_stated_age_and_refused_garments(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.send('ما اريد قمصلة', ad=False)
+        self.send('عمرها ٧ سنوات', ad=False)
+        request = self.entry.responses._browse_request(self.scope, dict(category='sets', categories=['sets']))
+        self.assertEqual((7, ['outerwear']), (request['age_years'], request['excluded_categories']))
+        request = self.entry.responses._browse_request(self.scope, dict(category='outerwear', categories=['outerwear'], age_years=5))
+        self.assertEqual((5, []), (request['age_years'], request['excluded_categories']))
+        self.send('زين اريد قمصلة', ad=False)
+        self.assertEqual([], self.entry.responses._browse_request(self.scope, {})['excluded_categories'])
+
+    def test_can_i_see_it_with_a_fabric_question_shows_the_named_model(self):
+        self.start()
+        self.brown_and_green_jackets()
+        named = next(p for p in self.products if p['product_id'] == 'J2')
+        catalog = self.entry.load_catalog(self.scope.store)
+        said = [dict(actor='assistant', text=f"تدللين، {named['product_name']} متوفر لعمر 7 سنوات")]
+        find = lambda text: (self.entry.responses._just_named_model(
+            catalog, 'J1', text, said + [dict(actor='customer', text=text)], []) or {}).get('product_id')
+        for text in ('ممكن اشوفه\nوكم قطعة وشنو قماشه', 'ممكن اشوفه', 'وينه'):
+            self.assertEqual('J2', find(text), text)
+        for text in ('ممكن اشوفه\nواريد فستان', 'شكد سعره'):
+            self.assertIsNone(find(text), text)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
