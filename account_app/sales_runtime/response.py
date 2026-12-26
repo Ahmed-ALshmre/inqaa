@@ -113,6 +113,10 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
     r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]')
 
 
+_MODELS_NOW_RE = re.compile(r'(?:هس[هةا]|الحين|الان)\s+(?:اشوف|ادز|ارسل|جهز|اجهز|ادور)\w*.{0,20}(?:موديلات|بدائل|خيارات)'
+                            r'|(?<!\w)جهزت(?:لك|لج)\s+(?:ال)?(?:موديلات|بدائل|خيارات|صور)')
+
+
 def age_is_sold(product, years, cmap=None):
     """The booking rule: «من 8 إلى 13» takes age 12 even when only the neighbouring sizes are counted."""
     months = round(years * 12)
@@ -264,6 +268,45 @@ class Responses:
         return [*photos, dict(type='text', question_field='product',
                               text='تدللين، هاي موديلات بغير هاللون 🌷 يا موديل عجبج منهم؟')]
 
+    def declined_models(self, scope, catalog):
+        """Models refused by name («ماريد الكاروهات»), until the customer names them again."""
+        words = {}
+        for pid, product in catalog.products.items():
+            for word in set(re.findall(r'\w{4,}', checkout.normalized(product.get('product_name') or ''))):
+                words.setdefault(word, set()).add(pid)
+        names = {word: next(iter(pids)) for word, pids in words.items() if len(pids) == 1}
+        declined = set()
+        for row in reversed(self.store.db.execute("""SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer'
+                AND kind='message' ORDER BY id DESC LIMIT 40""", (scope.key,)).fetchall()):
+            for clause in re.split(r'[.\n؟?!،]', checkout.normalized(json.loads(row[0]).get('text') or '')):
+                # «ماريد الكاروهات اريد الخضره»: only the words up to the next wish are refused.
+                refused = re.search(r'(?<!\w)(?:ما\s*(?:اريد|رايد)\w*|ماريد\w*|لا\s+اريد)(?!\w)(.*?)(?=(?<!\w)(?:اريد|رايد)|$)', clause)
+                named = lambda text: {names[w] for token in re.findall(r'\w+', text)
+                                      for w in (token, token.removeprefix('ال')) if w in names}
+                gone = named(refused[1]) if refused and not re.search(r'(?<!\w)(?:بس|غير|الا)(?!\w)', clause) else set()
+                declined = (declined - named(clause)) | gone
+        return declined
+
+    def _keep_model_promise(self, scope, turn_id, parts):
+        """«هسه جهزتلج الموديلات» with no picture is an empty promise: show what fits, or say nothing does."""
+        said = checkout.normalized(' '.join(p.get('text') or '' for p in parts))
+        if (not self.product_photos or any(p.get('type') != 'text' for p in parts) or re.search(r'[؟?]', said)
+                or not _MODELS_NOW_RE.search(said) or self.store.snapshot(scope)['data'].get('order_id')):
+            return parts
+        row = self.store.db.execute('SELECT payload FROM sales_v2_events WHERE scope=? AND id=?',
+                                    (scope.key, turn_id)).fetchone()
+        current = (json.loads(row[0]).get('text') or '') if row else ''
+        rows, known = self.options_for_need(scope, self.catalog_loader(scope.store), current)
+        rows = [(p, ph) for p, ph in rows if ph]
+        male = self._customer_gender(scope, current) == 'male'
+        if rows:
+            return self._offer_rows(rows, male)
+        if not known:
+            return parts
+        return [dict(type='text', question_field='product', question_stage='nothing-fits',
+                     text='حالياً ما عندي موديل متوفر يناسب طلب' + ('ك أخي، تحب أشوفلك نوع ثاني لنفس العمر؟' if male
+                                                                   else 'ج عيوني، تحبين أشوفلج نوع ثاني لنفس العمر؟'))]
+
     def options_for_need(self, scope, catalog, text, *, limit=3):
         """Available models for what this customer asked for: garment, child, age and colours.
 
@@ -289,10 +332,12 @@ class Responses:
         months = round(float(age) * 12) if age else (children[-1].get('age_months') if children else None)
         if not (families or audience or months):
             return [], False
+        declined = self.declined_models(scope, catalog)
+        wanted = {pid: p for pid, p in catalog.products.items() if pid not in declined}
         rows, seen = [], set()
         for family in families or ['']:
             for product in child_size_index.rank_alternatives(
-                    self.store.db, scope.store, catalog.products, known_facts=facts, age_months=months,
+                    self.store.db, scope.store, wanted, known_facts=facts, age_months=months,
                     audience=audience, requested_category=family, strict_category=bool(family),
                     excluded_categories=refused, limit=limit):
                 photo = (self.product_photos(product, [])[:1] or [None])[0] if self.product_photos else None
@@ -2336,9 +2381,12 @@ class Responses:
                 if age_out or wrong_gender:
                     mandatory_alt = store_flag_enabled(self.store.db, scope.store, 'sales_mandatory_alternatives_enabled', default=True)
                     age_fb = dict(product_id=focus, field='age_months', requested=asked_age_m)
+                    declined_now = self.declined_models(scope, catalog)
                     ranked_alt = (
                         child_size_index.rank_alternatives(
-                            self.store.db, scope.store, catalog.products, known_facts=snap['data'].get('known_facts'),
+                            self.store.db, scope.store,
+                            {pid: p for pid, p in catalog.products.items() if pid not in declined_now},
+                            known_facts=snap['data'].get('known_facts'),
                             source_product=product, age_months=asked_age_m, limit=3,
                         )
                         if mandatory_alt else []
@@ -5128,6 +5176,7 @@ class Responses:
         return parts + [dict(type='text', text=ask, question_field='contact.phone', question_key='contact.phone')]
 
     def save(self, scope, key, reply_key, turn_id, version, parts):
+        parts = self._keep_model_promise(scope, turn_id, parts)
         parts = self._ask_unseen_phone(scope, turn_id, self._consistent(scope, turn_id, parts))
         # Deterministic replies skip the writer, so the honest fit line is attached here too.
         parts = self._with_fit_note(parts, self._saved_fit_context(scope, turn_id))

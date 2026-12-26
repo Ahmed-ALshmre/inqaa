@@ -797,8 +797,10 @@ class Entrypoint:
         male = bool(self.responses and self.responses._customer_gender(scope, ev_text) == 'male')
         # Without any stated need a menu of unrelated models is noise: ask instead.
         if not candidates and not need_known and (age is not None or re.search(r'شنو\s+(?:عدكم|عندكم)|موديلات|المتوفر', checkout.normalized(ev_text))):
+            declined = self.responses.declined_models(scope, catalog) if self.responses else set()
             for prod in catalog.products.values():
-                if prod.get('status', 'active') != 'active' or product_albums.stock_state(prod) != 'available':
+                if (prod.get('status', 'active') != 'active' or product_albums.stock_state(prod) != 'available'
+                        or prod['product_id'] in declined):
                     continue
                 if age is not None and prod.get('selection_mode') == 'age':
                     age_label = f'{int(age) if float(age).is_integer() else age} سنوات'

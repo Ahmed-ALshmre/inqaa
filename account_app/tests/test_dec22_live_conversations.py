@@ -1196,6 +1196,40 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual('continue' if number < 2 else 'human', result['action'], (number, result))
         self.assertEqual(1, self.pending())
 
+    def test_promise_of_models_is_replaced_by_the_models(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين هسة جهزتلج الموديلات المناسبة لعمره 🌸')]
+        self.send('اريد قمصلة عمر 5 سنوات', ad=False)
+        parts = self.entry.responses._keep_model_promise(self.scope, 1, self.entry.responses.writer({}))
+        self.assertTrue(any(p.get('type') != 'text' for p in parts), parts)
+        self.assertIn('قمصلة', parts[-1]['text'])
+        for text in ('صار هسه اشوفلج شنو يعجبج؟', 'تدللين عيوني'):
+            kept = [dict(type='text', text=text)]
+            self.assertEqual(kept, self.entry.responses._keep_model_promise(self.scope, 1, kept))
+        self.products[:] = [dict(p, stock='نفذ') for p in self.products]
+        parts = self.entry.responses._keep_model_promise(self.scope, 1, self.entry.responses.writer({}))
+        self.assertIn('ما عندي موديل متوفر', parts[-1]['text'])
+
+    def test_model_refused_by_name_is_not_offered_again(self):
+        self.start()
+        self.brown_and_green_jackets()
+        next(p for p in self.products if p['product_id'] == 'J3')['product_name'] = 'قمصلة كاروهات'
+        self.entry.responses.product_photos = lambda p, colors: [dict(type='image', url=f"https://images.test/{p['product_id']}")]
+        self.send('اريد قمصلة عمر 6 سنوات', ad=False)
+        shown = lambda: {p['product_id'] for p, _ in self.entry.responses.options_for_need(
+            self.scope, self.entry.load_catalog(self.scope.store), 'اريد قمصلة عمر 6 سنوات', limit=8)[0]}
+        self.assertIn('J3', shown())
+        self.send('حبيبتي ماريد الكاروهات', ad=False)
+        self.assertNotIn('J3', shown())
+        self.assertTrue(shown())
+        self.send('ماريد البنية اريد الكاروهات', ad=False)
+        self.assertIn('J3', shown())
+        self.send('ماريد كاروهات', ad=False)
+        self.assertNotIn('J3', shown())
+        self.send('لا خلص اريد الكاروهات', ad=False)
+        self.assertIn('J3', shown())
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
