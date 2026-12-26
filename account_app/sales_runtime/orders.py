@@ -109,6 +109,8 @@ class Orders:
         event = self.store.evidence(scope, event_id)
         text = event['payload']['text']
         if not is_confirmation(text):
+            # «عيني اريد احمر وازرق»: the address before the answer is not part of it.
+            text = re.sub(r'^\s*(?:(?:عيني|عيوني|حبيبتي|حبيبي|حياتي|خيتي|اختي|أختي|خوية|اخي|أخي)[\s،,]+)+', '', text)
             # «ازرق واحمر» alone: one of each, returned as «أزرق|أحمر»; complete_color checks the count.
             named = product_variants.requested(text)['colors']
             if len(named) > 1 and len(named) == len(set(named)) and re.fullmatch(

@@ -1354,6 +1354,57 @@ class ConversationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'second delivery'):
                 validate_copy([dict(type='text', text=text)], None, dict(order_saved=True))
 
+    def test_one_child_between_two_sizes_is_one_child(self):
+        from account_app import product_variants
+        for text in ('عمره 6 سنه وبين 7 سنه', 'عمره بين 6 و 7 سنوات'):
+            self.assertEqual(product_variants.child_ages(text), [], text)
+        for text in ('يعني راح يدخل ل7 سنه', 'ل7 سنوات', 'لعمر7سنوات'):
+            self.assertEqual(product_variants.child_ages(text), [7.0], text)
+        for text in ('عمره 6 وعمرها 7 سنوات', 'واحد ل6 سنوات وواحد ل7 سنوات'):
+            self.assertEqual(product_variants.child_ages(text), [6.0, 7.0], text)
+
+    def test_draft_never_confirms_an_age_the_model_does_not_have(self):
+        from types import SimpleNamespace
+        from account_app.sales_runtime.response import deny_unsold_age
+        coat = model('A', 'قمصلة z', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000)
+        plaid = model('B', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', 12000)
+        catalog = SimpleNamespace(products=dict(A=coat, B=plaid))
+        context = dict(mode='continue', state=dict(focus_product_id='A', cart=[]))
+        def said(*texts, **extra):
+            parts = deny_unsold_age([dict(type='text', text=t) for t in texts], dict(context, **extra), catalog)
+            return ' '.join(p['text'] for p in parts)
+        for texts in (('إي نعم متوفر لعمر 11 سنة.',),
+                      ('إي نعم القمصلة الخضرة متوفرة لعمر 11 سنة.', 'ترهم ولادي وبناتي، وتدللين بالقطعتين.')):
+            reply = said(*texts)
+            self.assertIn('ما متوفر لعمر 11 سنة', reply)
+            self.assertIn('من 4 الى 9', reply)
+            self.assertNotIn('تدللين', reply)
+        self.assertIn('18 ألف', said('سعرها 18 ألف.', 'متوفرة لعمر 11 سنة.'))
+        for text in ('متوفر لعمر 7 سنوات.', 'ما متوفر لعمر 11 سنة.', 'قمصلة كاروهات متوفرة لعمر 11 سنة.',
+                     'تقصدين متوفر لعمر 11 سنة؟'):
+            self.assertEqual(said(text), text)
+        text = 'متوفر لعمر 11 سنة.'
+        self.assertEqual(said(text, attached_alternative_products=[plaid]), text)
+        # Sold out inside its own range is another matter: never deny it with a range that contains it.
+        coat['stock'] = 'نفذ'
+        self.assertEqual(said('متوفر لعمر 7 سنوات.'), 'متوفر لعمر 7 سنوات.')
+
+    def test_two_colours_after_a_friendly_word_complete_the_held_pair(self):
+        import json
+        self.start()
+        self.products.append(model('P044', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', 12000,
+                                   colors='أزرق، أحمر'))
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='P044', quantity=2, size='12 سنة', size_system='legacy'))])
+        self.send('اريد كاروهات عدد 2 لعمر 12 سنة بغداد الشعب حي التجار 07801234567', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        result, _ = self.send('عيني اريد احمر وازرق', ad=False)
+        self.assertEqual(result.get('action'), 'booked', result)
+        status, items = self.db.execute('SELECT status,order_items FROM orders').fetchone()
+        self.assertEqual(status, 'new')
+        self.assertEqual([(i['color'], i['quantity']) for i in json.loads(items)], [('أحمر', 1), ('أزرق', 1)])
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]

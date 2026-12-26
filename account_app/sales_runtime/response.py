@@ -129,6 +129,41 @@ def age_is_sold(product, years, cmap=None):
                 and not product_variants.order_choice_error(product, 'size', product_variants.age_text(years)))
 
 
+def deny_unsold_age(parts, context, catalog, cmap=None):
+    """The draft says this model exists for an age outside its sizes: state the real sizes instead."""
+    state = context.get('state') or {}
+    pid = state.get('focus_product_id')
+    product = catalog.products.get(pid) if pid and catalog else None
+    if (not product or context.get('mode') != 'continue' or context.get('attached_alternative_products')
+            or product.get('selection_mode', 'age') != 'age' or not product_variants.size_data(product.get('sizes'))['years']
+            or any(line['product_id'] != pid for line in state.get('cart') or ())
+            or any(not isinstance(p, dict) or p.get('type') != 'text' or not isinstance(p.get('text'), str) for p in parts)):
+        return parts
+    bounds = child_size_index.product_age_range(product, cm_map=cmap or child_size_index.DEFAULT_CHILD_CM_AGE_MAP)
+    if not bounds:
+        return parts
+    own = set(checkout.normalized(product['product_name']).split())
+    others = {word for other in catalog.products.values() if other['product_id'] != pid
+              for word in checkout.normalized(other['product_name']).split() if len(word) > 2} - own
+    for index, part in enumerate(parts):
+        for sentence in re.findall(r'[^.!؟?\n]+[.!؟?]*', part['text']):
+            clean = checkout.normalized(sentence)
+            words = {re.sub(r'^(?:وال|بال|لل|ال)(?=.{2})', '', word) for word in re.findall(r'\w+', clean)}
+            ages = product_variants.child_ages(sentence)
+            if (len(ages) != 1 or re.search(r'[؟?]', sentence) or words & others
+                    or not re.search(r'(?<!\w)(?:متوفر|موجود)[هة]?(?!\w)', clean)
+                    or re.search(r'(?<!\w)(?:ما|مو|غير|ماكو|لو|اذا|بس|ثاني\w*|بديل\w*|بدائل|موديلات|الي|لحد)(?!\w)', clean)
+                    or bounds[0] <= round(ages[0] * 12) <= bounds[1] or age_is_sold(product, ages[0], cmap)):
+                continue
+            prices = [p for p in parts[:index] + parts[index + 1:]
+                      if re.search(r'\d\s*(?:الف|الاف)', checkout.normalized(p['text']))
+                      and not product_variants.child_ages(p['text'])]
+            sizes = str(product['sizes'])
+            return [dict(type='text', text=f'للأسف هالموديل ما متوفر لعمر {product_variants.age_text(ages[0])}، '
+                                           f'قياساته {sizes}.')] + prices
+    return parts
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -4955,6 +4990,8 @@ class Responses:
             parts = [dict(p, text=re.sub(
                 r'\s*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?(?!\w)', '', p['text']))
                 if isinstance(p, dict) and isinstance(p.get('text'), str) else p for p in parts]
+        parts = deny_unsold_age(parts, context, catalog,
+                                child_size_index.load_cm_age_map(store_db, store_for_guard) if store_db is not None else None)
         copy_guard_enabled = os.getenv('SALES_VALIDATE_COPY', '1') != '0'
         validate_fulfillment(parts, context['action_results'])
         feedback = context.get('business_feedback') or {}
