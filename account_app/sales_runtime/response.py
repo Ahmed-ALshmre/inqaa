@@ -113,6 +113,7 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
     r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]')
 
 
+_BOOKING_NOW_RE = re.compile(r'(?<!\w)هس[هةا]\s+(?:راح\s+)?(?:ا|ن)ثبت\w*\s+(?:ال)?(?:طلب|حجز)\w*(?![^.؟?\n]*[؟?])')
 _MODELS_NOW_RE = re.compile(r'(?:هس[هةا]|الحين|الان)\s+(?:اشوف|ادز|ارسل|جهز|اجهز|ادور)\w*.{0,20}(?:موديلات|بدائل|خيارات)'
                             r'|(?<!\w)جهزت(?:لك|لج)\s+(?:ال)?(?:موديلات|بدائل|خيارات|صور)')
 
@@ -5226,8 +5227,10 @@ class Responses:
                     said, delivery_fee=fee))
         promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
             ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
+        booking_now = bool(_BOOKING_NOW_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))
         def persist(state):
-            if promised and not self.store.db.execute(
+            # «هسه أثبت الطلب» with nothing saved: the customer now waits for an order that does not exist.
+            if (promised or booking_now and not state.get('order_id')) and not self.store.db.execute(
                     "SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending' LIMIT 1",
                     (scope.sender, scope.store)).fetchone():
                 # The words promise that someone will follow up: staff must see it, and the bot keeps answering.

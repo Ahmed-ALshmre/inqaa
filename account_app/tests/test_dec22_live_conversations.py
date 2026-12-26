@@ -1262,6 +1262,26 @@ class ConversationTests(unittest.TestCase):
         for text in ('ممكن اشوفه\nواريد فستان', 'شكد سعره'):
             self.assertIsNone(find(text), text)
 
+    def test_address_that_starts_with_to_basra_is_kept(self):
+        from account_app.sales_runtime.contact import declarations
+        self.assertEqual(dict(province='البصرة', address='البصرة التحسينيه'), declarations('للبصرة التحسينيه', {}))
+        self.assertEqual('بابل', declarations('للحلة', {}).get('province'))
+        for text in ('للبصرة شكد التوصيل', 'للبصرة؟', 'للبنات'):
+            self.assertEqual({}, declarations(text, {}), text)
+
+    def test_saying_the_order_is_being_booked_without_one_alerts_staff(self):
+        for reply, alerts in (('حقج عيوني هسه أثبت الطلب وتوصلج بأقرب وقت', 1), ('هسه أثبت الطلب باسمج؟', 0)):
+            with self.subTest(reply):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.brown_and_green_jackets()
+                self.send('شكد سعر القمصلة', ad=False)
+                version = self.entry.store.snapshot(self.scope)['version']
+                event = self.db.execute('SELECT MAX(id) FROM sales_v2_events').fetchone()[0]
+                self.entry.responses.save(self.scope, 'k', 'r', event, version, [dict(type='text', text=reply)])
+                self.assertEqual(alerts, self.pending())
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]

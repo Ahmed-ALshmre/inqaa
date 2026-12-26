@@ -123,6 +123,11 @@ def says_already_sent(text):
     return not value or all(_SENT_RE.fullmatch(line.strip(' .!؟?،,')) for line in value.splitlines() if line.strip(' .!؟?،,'))
 
 
+TO_PROVINCE = re.compile(r'^\s*لل(?=(?:' + '|'.join(sorted({
+    re.escape(name[2:]).replace('ة', '[ةه]') for names in checkout.PROVINCES.values() for name in names
+    if name.startswith('ال')}, key=len, reverse=True)) + r')(?!\w)(?!.*(?:[؟?]|شكد|بشكد|شوكت|يوصل|توصيل|سعر)))')
+
+
 def declarations(text, previous):
     # Messaging apps wrap pasted phone numbers in bidi formatting characters.
     text = re.sub(r'[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]', '', text)
@@ -138,6 +143,7 @@ def declarations(text, previous):
             line = _NUMBER_RE.sub(' ', line.translate(checkout.DIGITS)).strip()  # Never part of the address.
         current = {**previous, **fields}
         line = delivery_line(shipping_selection(line)[1])
+        line = TO_PROVINCE.sub('ال', line)  # «للبصرة التحسينيه» is an address as much as «البصرة التحسينية».
         parsed = checkout.contact_fields(PHONE_LABEL.sub('', line.translate(checkout.DIGITS)), current)
         parsed.update(_locality(checkout.PHONE.sub('', line.translate(checkout.DIGITS)), current.get('province')))
         # A standalone Iraqi mobile can arrive without its initial zero.
