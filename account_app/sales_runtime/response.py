@@ -139,6 +139,38 @@ class Responses:
         self.history_loader = history_loader
         self.allow_write = allow_write
 
+    def asked_size_is_missing(self, scope, product, text):
+        ages = product_variants.child_ages(text)
+        if not ages and product.get('selection_mode', 'age') == 'age':
+            numbers = re.findall(r'(?:قياس|مقاس|سايز|رقم)\s*(\d{1,2})(?!\d)', checkout.normalized(text).translate(checkout.DIGITS))
+            ages = [int(n) for n in numbers if 1 <= int(n) <= 16]
+        if len(ages) != 1 or not product.get('sizes') or product.get('selection_mode', 'age') != 'age':
+            return False
+        return not age_is_sold(product, ages[0], child_size_index.load_cm_age_map(self.store.db, scope.store))
+
+    def booked_total_part(self, scope, state, event):
+        """«بس الطلب الي ب 25 ثبتي» after booking names the saved order; answer with it, not with a piece price."""
+        text = checkout.normalized(event.get('text') or '')
+        if event.get('media_kind', 'text') != 'text' or not re.search(r'ثبت|طلب|حجز|توصيل', text) or re.search(
+                r'[؟?]|(?<!\w)(?:شكد|بيش|كم|غير|بدل|الغ|لغي|ضيف|زيد|قطع[هة]\s+ثاني)', text):
+            return None
+        order = verified_order(self.store.db, scope, state['order_id'])
+        row = order and self.store.db.execute('SELECT total_amount,order_items FROM orders WHERE id=? AND store_id=?',
+                                              (state['order_id'], scope.store)).fetchone()
+        if not row or type(row[0]) is not int:
+            return None
+        named = {int(n) for n in re.findall(r'(?<!\d)(\d{2,3})(?!\d)', text.translate(checkout.DIGITS))}
+        if row[0] % 1000 or named != {row[0] // 1000}:
+            return None
+        pieces = '، '.join(
+            ' '.join(str(bit) for bit in (item.get('product_name') or 'القطعة', item.get('color') or '',
+                                          f"قياس {item['size']}" if item.get('size') else '',
+                                          f"عدد {item['quantity']}" if (item.get('quantity') or 1) > 1 else '') if bit)
+            for item in json.loads(row[1]))
+        male = self._customer_gender(scope, event.get('text') or '') == 'male'
+        return dict(type='text', text=f"{'طلبك مثبت أخي' if male else 'طلبج مثبت عيوني'}: {pieces}، "
+                                      f"المجموع {row[0] // 1000} ألف مع التوصيل 🌷")
+
     def _customer_gender(self, scope, current, messages=()):
         """Resolve addressing gender from explicit state, messages, or profile name (never persists)."""
         name, explicit = '', ''
@@ -869,6 +901,11 @@ class Responses:
         snap = self.store.snapshot(scope)
         if snap['version'] != outcome['state_version']:
             raise Conflict('response_superseded')
+        if mode == 'continue' and snap['data'].get('order_id'):
+            said = self.store.evidence(scope, turn_id)['payload']
+            kept = self.booked_total_part(scope, snap['data'], said)
+            if kept:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [kept])
         if mode == 'continue' and outcome.get('two_children_missing'):
             said = self.store.evidence(scope, turn_id)['payload'].get('text', '')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [two_children_check_part(
@@ -2825,6 +2862,9 @@ class Responses:
             wanted = [f for f in ('contact.phone', 'contact.address') if not (state.get('contact') or {}).get(f[8:])]
             question = 'contact.details' if len(wanted) == 2 else wanted[0] if wanted else None
             stage = 'contact-cue'
+        if ((question or '').startswith('contact.') or question == 'purchase_intent') and not state.get('order_id') \
+                and not lines and product and self.asked_size_is_missing(scope, product, current):
+            question = None  # «اريد قياس ١٢» on a model without it: an address is no answer.
         recap = bool(not feedback and (purchase_turn or selected or repeat_selection)
                      and set(requested) <= {'colors', 'sizes'})
         available_fields = set(requested) if requested or contact_turn or acknowledgment else set(FACT_FIELDS)

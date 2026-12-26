@@ -111,6 +111,34 @@ def allocated_color_changes(lines, product, allocation):
     return changes
 
 
+def photographed_colors(plan, state, product, event_id, text):
+    """Two pictures of one model and «دزيلي اثنين رقم 4»: one piece in each pictured colour.
+
+    When the pictures do not settle the colours, a colour the customer never wrote is dropped
+    so that it is asked for instead of being guessed onto every piece.
+    """
+    changes = [change for change in plan.get('changes') or [] if not change.get('remove')]
+    pid = (product or {}).get('product_id')
+    if state.get('order_id') or not pid or len(changes) != 1:
+        return []
+    values = changes[0].get('values') or {}
+    shots = [p for p in ((state.get('media_observations') or {}).get(str(event_id)) or {}).get('positions') or []
+             if not p.get('sticker') and not p.get('contact_image')]
+    quantity = values.get('quantity') or 0
+    palette = product_variants.colors(product.get('colors'))
+    if (values.get('product_id') not in (None, pid) or len(shots) < 2 or quantity != len(shots) or len(palette) < 2
+            or any(p.get('product_id') != pid for p in shots) or product_variants.requested(text)['colors']):
+        return []
+    colors = [p.get('color') if p.get('color') in palette else None for p in shots]
+    if None in colors:
+        values.pop('color', None)
+        return []
+    if len(set(colors)) != len(colors):
+        return []
+    shared = {key: value for key, value in values.items() if key not in {'product_id', 'color', 'quantity'}}
+    return [dict(shared, color=color, quantity=1) for color in colors]
+
+
 def question_before_album(store, scope, event_id):
     from .response import question_before_photo
     recent = store.db.execute(
@@ -2138,6 +2166,9 @@ class Runtime:
                                 plan.setdefault('changes', []).append(
                                     dict(line_ref=c_line['line_id'], values=dict(color=req_cols[0]))
                                 )
+                    pictured = photographed_colors(plan, state, focus_product, event_id, text_now)
+                    if pictured and not allocation and single_product_cart and not business_feedback:
+                        allocation = pictured
                     if allocation and not business_feedback and not state.get('order_id'):
                         plan['changes'] = allocated_color_changes(state['cart'], focus_product, allocation)
                     # Never pollute the active cart with a brand-new line for a completely SOLD-OUT product

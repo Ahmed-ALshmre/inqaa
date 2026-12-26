@@ -1282,6 +1282,54 @@ class ConversationTests(unittest.TestCase):
                 self.entry.responses.save(self.scope, 'k', 'r', event, version, [dict(type='text', text=reply)])
                 self.assertEqual(alerts, self.pending())
 
+    def checkered_pair(self, colors, chosen):
+        self.start()
+        self.products[:] = [dict(product_id='K1', store_id=self.products[0]['store_id'], product_name='قمصلة كاروهات',
+                                 sizes='من 4 الى 12 سنة', colors='ازرق احمر', price='12000 قطعتين ب 20000',
+                                 stock='متوفر', status='active', ad_ids=[])]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني 🌷')]
+        self.decide.return_value = dict(intent='continue')
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['K1'], product_id='K1')
+        self.send('هاي متوفره قياس 4', kind='image', refs=['k0'])
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['K1'], product_id='K1',
+                                           positions=[dict(product_id='K1', color=color) for color in colors])
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='K1', quantity=2, size='4', color=chosen, size_system='legacy'))])
+        self.send('دزيلي اثنين رقم 4', kind='image', refs=['k1', 'k2'])
+        cart = self.entry.store.snapshot(self.scope)['data']['cart']
+        return sorted((line.get('color') or '', line['quantity']) for line in cart)
+
+    def test_two_pictures_in_two_colours_are_one_piece_of_each(self):
+        self.assertEqual([('أحمر', 1), ('أزرق', 1)], self.checkered_pair(['أزرق', 'أحمر'], 'أزرق'))
+        # The booked total is repeated from the saved order, not from one piece's price.
+        self.decide.return_value = dict(intent='buy', changes=[], contact={})
+        self.send('07801234567 تكريت / القادسيه / حي الجامعه')
+        self.decide.return_value = dict(intent='continue')
+        _, parts = self.send('بس الطلب الي ب 25\nثبتي')
+        self.assertIn('المجموع 25 ألف مع التوصيل', self.text(parts))
+        self.assertIn('أحمر', self.text(parts))
+
+    def test_unread_picture_colours_are_not_guessed(self):
+        self.assertEqual([('', 2)], self.checkered_pair([None, None], 'أزرق'))
+
+    def test_missing_size_is_not_followed_by_an_address_request(self):
+        self.start()
+        self.products[:] = [dict(product_id='K8', store_id=self.products[0]['store_id'], product_name='قمصلة وردي',
+                                 sizes='8 سنوات', colors='وردي', price='18000', stock='متوفر', status='active', ad_ids=[])]
+        asked = []
+        self.entry.responses.writer = lambda x: asked.append(x.get('question_field')) or [
+            dict(type='text', text='القياسات المتوفرة 8 سنوات عيوني 🌷')]
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['K8'], product_id='K8')
+        self.decide.return_value = dict(intent='continue')
+        _, parts = self.send('السلام عليكم\nهذة موجوده\nاريد قياس ١٢', kind='image', refs=['k8'])
+        self.assertNotIn('العنوان', self.text(parts))
+        self.assertFalse([field for field in asked if str(field).startswith('contact.')])
+
+    def test_no_i_want_twelve_years_is_not_a_refusal(self):
+        from account_app.sales_runtime.intent import purchase_declined
+        self.assertFalse(purchase_declined('لا اريد ١٢ سنة'))
+        self.assertTrue(purchase_declined('لا اريد'))
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
