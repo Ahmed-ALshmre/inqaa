@@ -47,7 +47,11 @@ def refused_order_complaint(messages):
     else:
         return False
     text = checkout.normalized('\n'.join(reversed(said))).replace('چ', 'ج')
-    return bool('رفضتوا الطلب' in checkout.normalized(message.get('text') or '')
+    asked = 'رفضتوا الطلب' in checkout.normalized(message.get('text') or '')
+    # «القياس» alone names the reason; it does not ask which sizes we have.
+    if asked and re.fullmatch(r'\s*(?:و?عليكم\s+السلام\s+)?(?:(?:ب?سبب|من)\s+)?(?:ال)?(?:قياس|مقاس|حجم|قماش|نوعي[هة]|خام[هة])(?:ه|ها)?[\s.،]*', text):
+        return True
+    return bool(asked
                 and re.search(r'(?<!\w)(?:ال)?(?:كبير|جبير|صغير|زغير)(?:[هة]|ا)?(?!\w)', text)
                 and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|ممكن|شكد|شنو|شوكت|احجز\w*|ثبت\w*|ابدل\w*|دز\w*|عندكم|عدكم)(?!\w)', text))
 

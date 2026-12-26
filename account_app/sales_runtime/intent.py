@@ -134,6 +134,11 @@ def exchange_or_return_request(text, *, has_order=False):
                   r'|(?<!\w)و?ردت\s+(?:ابدل|ارجع)\w*', value.replace('چ', 'ج'))
             and not re.search(r'(?<!\w)(?:و?اذا|و?لو|و?خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
         return True
+    # «كلش كبيره اجتني» / «كلش جبيره، رجعناه بيد المندوب»: the size is named before the delivery.
+    if (re.search(r'(?<!\w)(?:جبير|كبير|صغير|زغير)[هة]?\s+(?:علي\w*\s+)?(?:ا?جتني|ا?جاني|وصلت?ني|ا?جتنا|ا?جانا)(?!\w)'
+                  r'|(?<!\w)رجعنا(?:ه|ها)?\s+(?:ب(?:يد|ايد)|ويا|مع|ل)\s*(?:ال)?مندوب', value.replace('چ', 'ج'))
+            and not re.search(r'(?<!\w)(?:و?اذا|و?لو|و?خاف|اخاف|بلكي|يمكن)(?!\w)', value)):
+        return True
     # «ما رفضنا الطلب بس القياس كبير، ياريت ازغر»: the piece already sent has to be swapped by staff.
     if (re.search(r'(?<!\w)(?:و?ما\s*|مو\s+)?رفض(?:ت|نا|ن[هة]|ي|ناه|ته)?(?!\w)', value)
             and re.search(r'(?<!\w)(?:ال)?(?:كبي+ر|جبي+ر|صغي+ر|زغي+ر)[هة]?(?!\w)', value.replace('چ', 'ج'))

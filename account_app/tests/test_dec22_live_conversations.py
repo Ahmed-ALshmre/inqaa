@@ -1444,6 +1444,22 @@ class ConversationTests(unittest.TestCase):
         for text in ('صار يومين وما جبتوا الحجز ليش', 'حجزت وماجه'):
             self.assertTrue(late_delivery_complaint(text), text)
 
+    def test_bare_reason_after_the_refusal_question_is_not_a_size_question(self):
+        follow_up = dict(actor='store', text='معاكم قسم المتابعة\nبلغونا رفضتوا الطلب ممكن اعرف السبب وشنو الخلل؟')
+        self.start()
+        self.focus_on('J1')
+        self.entry.responses.history_loader = lambda *_: [follow_up]
+        _, parts = self.send('القياس', ad=False)
+        self.assertIn('سجلت ملاحظتج', self.text(parts))
+        self.assertNotIn('المتوفرة', self.text(parts))
+        self.assertFalse(refused_order_complaint([follow_up, dict(actor='customer', text='القياسات المتوفرة؟')]))
+        self.assertFalse(refused_order_complaint([dict(actor='store', text='هلا'), dict(actor='customer', text='القياس')]))
+        for text in ('اني متفقه وياكم ٧ سنوات\nكلش كبيره اجتني', 'قمصله كلش جبيره\nرجعناه بيد المندوب'):
+            self.assertTrue(exchange_or_return_request(text), text)
+        for text in ('اذا كبيره اجتني شلون', 'اريد كبيره'):
+            self.assertFalse(exchange_or_return_request(text), text)
+        self.assertEqual('human', self.send('كلش كبيره اجتني', ad=False)[0]['action'])
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
