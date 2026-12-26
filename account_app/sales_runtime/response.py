@@ -2604,6 +2604,12 @@ class Responses:
                         source_product=product, age_months=req_age_m,
                         requested_color=missing_cols[0], limit=3,
                     )
+                    # «لون احمر» and another model has it: name that one first instead of a flat "not available".
+                    wanted_key = variant_inventory.color_key(missing_cols[0])
+                    has_it = [cand for cand in alt_cands if wanted_key in {
+                        variant_inventory.color_key(c) for c in ([r['color'] for r in cand['variant_stock'] if int(r.get('quantity') or 0) > 0 and r.get('color')]
+                                                                 if cand.get('variant_stock') else product_variants.colors(cand.get('colors') or ''))}]
+                    alt_cands = has_it or alt_cands
                     alt_photos = []
                     alt_bits = []
                     alt_ids = []
@@ -2624,12 +2630,16 @@ class Responses:
                     src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
                     same_col_bit = f' بس متوفر من نفس الموديل لون {" و".join(stocked_cols[:3])}' if stocked_cols else ''
                     alt_bit = f' وعندنا بدائل متوفرة: {"، ".join(alt_bits)}' if alt_bits else ''
+                    if has_it:
+                        same_col_bit, alt_bit = '', f' بس متوفر بـ{"، وبـ".join(alt_bits)}'
                     if same_col_bit or alt_bit:
                         q_co = 'ياهو يعجبك أكثر؟' if g_co == 'male' else 'ياهو يعجبج أكثر؟'
+                        if len(has_it) == 1:
+                            q_co = 'يعجبك؟' if g_co == 'male' else 'يعجبج؟'
                         txt_co = f'لون {" و".join(missing_cols[:3])} غير متوفر حالياً في {src_nm}،{same_col_bit}{alt_bit} 🌷 {q_co}'
                         part_co = dict(
                             type='text', text=txt_co,
-                            question_field=f'product.{focus}.color' if stocked_cols else 'product',
+                            question_field=f'product.{focus}.color' if stocked_cols and not has_it else 'product',
                             shown_alternatives=alt_ids, offered_match_ids=alt_ids,
                         )
                         return self.save(scope, key, reply_key, turn_id, snap['version'], [*alt_photos[:3], part_co][:5])

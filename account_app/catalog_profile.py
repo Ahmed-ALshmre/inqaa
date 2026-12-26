@@ -76,6 +76,9 @@ def _negated(text, hit):
     # «لا، قماصل بناتي اريد»: the «لا» answers our question; the garment is wanted.
     line = text[text.rfind('\n', 0, hit.start()) + 1:hit.start()]
     after = text[hit.end():].split('\n', 1)[0]
+    # «لا القمصله الخضرة وبيضة»: a described item corrects us, it is not a refusal.
+    if re.fullmatch(r'\s*لا[\s،,]+ال', line) and re.match(r'\s+ال(?:خضر|بيض|سود|حمر|زرگ|زرق|وردي|رصاصي|بني|جوزي)', after):
+        return bool(re.search(r'(?<!\w)(?:ما\s*(?:اريد|احب|نريد)|ماريد|ماحب)', after))
     return not (re.fullmatch(r'\s*لا[\s،,]+(?:ال)?', line) and re.search(r'(?<!ما )(?<!لا )(?<!\w)اريد(?!\w)', after))
 
 

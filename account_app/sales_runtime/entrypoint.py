@@ -12,7 +12,7 @@ from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
-from .known_facts import detect_post_sale_intent, late_delivery_complaint, waiting_nudge, is_kurdish, kurdish_instruction, update_known_facts
+from .known_facts import detect_post_sale_intent, late_delivery_complaint, asks_for_our_answer, waiting_nudge, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
@@ -27,9 +27,12 @@ from .. import checkout, child_size_index, product_albums, product_variants, var
 
 def courier_took_it_back(clean):
     """«المندوب رجع الطلب بدون ما اشوفه» or «دزوا الطلب مرة ثانية»: a delivery already failed."""
-    if re.search(r'(?<!\w)(?:اذا|اذه|لو|هل|يكدر|اكدر|ممكن|بلكي)(?!\w)', clean):
-        return False
+    # «ممكن دزولياه» on one line does not make «المندوب كال رجعته للشركة» on the next one a question.
+    clean = '\n'.join(line for line in clean.splitlines()
+                      if not re.search(r'(?<!\w)(?:اذا|اذه|لو|هل|يكدر|اكدر|ممكن|بلكي)(?!\w)', line))
     return bool(re.search(
+        r'(?<!\w)(?:ال)?(?:مندوب|سايق)\s+(?:\w+\s+)?(?:رجعت|مرجع|رجع)(?:ه|ها)\s+(?:لل|ال[ىي]\s+ال|لا)?(?:شرك[هة]|مخزن|مكتب)'
+        r'|'
         r'(?<!\w)(?:ال)?(?:مندوب|سايق)\s+(?:\w+\s+)?(?:رجع|مرجع)(?:ه|ها|هن|هم)?(?:\s+(?:ال)?(?:طلب|حجز|قمصل|بدل|قطع|تراك)\w*|\s+(?:بدون|بلا|من\s+كيف)|\s*$)'
         r'|(?<!\w)(?:ال)?(?:طلب|طلبي|حجز|حجزي)\s+(?:\w+\s+)?(?:دز|ارسل|رسل|بعث|رجع)(?:ي|و|وا)?(?:ه|ها|هن)?\s+مر[هة]\s+(?:ال)?(?:ثاني|لخ|اخرى)', clean))
 
@@ -267,7 +270,7 @@ class Entrypoint:
                 )
             )
         )
-        if media_kind == 'text' and waiting_nudge(text) and self._promised_follow_up(scope):
+        if (media_kind == 'text' and (waiting_nudge(text) or asks_for_our_answer(text)) and self._promised_follow_up(scope)):
             return self.handoff_service(scope, event['id'], 'order_follow_up')  # Staff owe this answer; never sell here.
         if courier_took_it_back(clean):
             return self.handoff_service(scope, event['id'], 'exchange_or_return')  # Only staff can send it again.

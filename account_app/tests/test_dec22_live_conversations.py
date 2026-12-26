@@ -1405,6 +1405,45 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(status, 'new')
         self.assertEqual([(i['color'], i['quantity']) for i in json.loads(items)], [('أحمر', 1), ('أزرق', 1)])
 
+    def test_missing_colour_names_the_model_that_has_it(self):
+        self.start()
+        self.products[:] = [model('B1', 'قمصلة', 'other', 'children', 'من 6 الى 7 سنة', 12000, colors='بني'),
+                            model('G1', 'قمصلة خضراء', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000, colors='اخضر'),
+                            model('P1', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', 12000, colors='ازرق احمر')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('B1')
+        text = self.text(self.send('لون احمر قطعه وحده عمر 7 سنوات', ad=False)[1])
+        self.assertIn('بس متوفر بـقمصلة كاروهات', text)
+        self.assertNotIn('قمصلة خضراء', text)
+
+    def test_described_garment_after_no_is_a_correction(self):
+        from account_app import catalog_profile
+        self.assertEqual(catalog_profile.excluded_types('لا القمصله الخضرة وبيضة وسودة'), [])
+        for text in ('لا قمصلة', 'لا القمصله', 'ما اريد القمصلة الخضرة', 'لا القمصله الخضرة ماريدها'):
+            self.assertEqual(catalog_profile.excluded_types(text), ['outerwear'], text)
+
+    def test_courier_returned_it_to_the_company_goes_to_staff(self):
+        self.start()
+        result, parts = self.send('عفيه طلبي المندوب ممكن دزولياه\nالمندوب كال رجعته للشركة', ad=False)
+        self.assertEqual(('human', 'exchange_or_return'), (result['action'], result['reason']))
+        self.assertFalse(parts)
+        from account_app.sales_runtime.entrypoint import courier_took_it_back
+        for text in ('اذا المندوب رجعه للشركة شنو يصير', 'ممكن المندوب يرجعه للشركة'):
+            self.assertFalse(courier_took_it_back(text), text)
+
+    def test_waiting_for_the_promised_answer_is_left_to_staff(self):
+        for text in ('رجعولنه جواب اذا ماكو بلغونه', 'انتظر الجواب'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.assertEqual('order_tracking', self.send('لهسه ماوصل الطلب', ad=False)[0]['reason'])
+                result, parts = self.send(text, ad=False)
+                self.assertEqual('order_follow_up', result.get('reason'), result)
+                self.assertFalse(parts)
+        for text in ('صار يومين وما جبتوا الحجز ليش', 'حجزت وماجه'):
+            self.assertTrue(late_delivery_complaint(text), text)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
