@@ -778,6 +778,14 @@ class Entrypoint:
         from .. import customer_copy, pricing, product_albums, product_variants
         catalog = self.load_catalog(scope.store)
         snap = self.store.snapshot(scope)
+        menus = self.store.db.execute('''SELECT COUNT(DISTINCT r.reply_key) FROM sales_v2_outbox r
+            JOIN sales_v2_events old ON old.scope=r.scope AND r.reply_key='photo-text-reply:'||old.id
+            JOIN sales_v2_events cur ON cur.scope=r.scope AND cur.id=?
+            WHERE r.scope=? AND old.id<cur.id AND cur.received_at-old.received_at<3600''',
+                                      (event_id, scope.key)).fetchone()[0]
+        if menus >= 2:
+            # Two general menus did not find the pictured model; a third one only repeats itself.
+            return self.handoff_service(scope, event_id, 'product_image_unresolved')
         ev_text = self.store.evidence(scope, event_id)['payload'].get('text', '')
         age = product_variants.child_age(ev_text)
         candidates, need_known = self.responses.options_for_need(scope, catalog, ev_text) if self.responses else ([], False)

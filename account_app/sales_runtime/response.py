@@ -29,7 +29,7 @@ from .second_item import (
     declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
 )
 from .settings import get_store_setting, store_flag_enabled
-from .orders import verified_order
+from .orders import only_color_missing, verified_order
 from .facts import resolve as resolve_fact,requested_fields,POLICY_FIELDS,alternatives,choice_alternatives,only_same_day_question,quoted_offer_quantity,weight_limit_question
 from .intent import constraint, direct_clothing_size, direct_color, prepurchase_exchange_question, prepurchase_return_question, purchase_selected, will_return
 from .negotiation import destination, offer_signature, price_disclosure, pushback, quantity_pushback, request as price_request
@@ -844,6 +844,19 @@ class Responses:
                                       held_color_offer=dict(turn=turn_id, color=allowed[0], order_id=snap['data']['order_id']))
                     return self.save(scope, key, reply_key, turn_id, snap['version'], photos[:4] + [prompt])
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=ask)])
+        if mode == 'continue' and (outcome.get('readiness') or {}).get('missing_fields') and only_color_missing(outcome['readiness']):
+            event = self.store.evidence(scope, turn_id)['payload']
+            fields = outcome['readiness']['missing_fields']
+            line = next((l for l in snap['data']['cart'] if fields == [f"cart.{l['line_id']}.color"]), None)
+            prod = self.catalog_loader(scope.store).products.get(line['product_id']) if line else None
+            colors = product_variants.colors(prod.get('colors')) if prod else []
+            if event.get('media_kind') == 'image' and not (event.get('text') or '').strip() and len(colors) > 1:
+                # Only the colour is left and the answer was a picture: «وصلت، تدللين» closed the talk with no order.
+                male = self._customer_gender(scope, '', []) == 'male'
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', question_field=fields[0], question_key=fields[0], text=(
+                        f"وصلت الصورة عيوني، حتى أثبت{'لك' if male else 'لج'} الحجز صح "
+                        f"{'اكتبلي' if male else 'اكتبيلي'} اللون: {' لو '.join(colors[:4])}؟"))])
         if booking_eta or post_upsell_parts:
             booked_parts = ([dict(type='text', text=booking_eta)] if booking_eta else []) + post_upsell_parts
             return self.save(scope, key, reply_key, turn_id, snap['version'], booked_parts[:5])

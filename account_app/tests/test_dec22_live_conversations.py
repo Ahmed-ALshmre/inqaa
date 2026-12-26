@@ -1171,6 +1171,31 @@ class ConversationTests(unittest.TestCase):
         result, _ = self.send('اني اريدهاي قياس 6 سنه. اني من دهوك منطقه مالطا 07801234567', ad=False)
         self.assertEqual(('human', 1), (result['action'], self.pending()), result)
 
+    def test_picture_answer_to_the_colour_question_asks_for_the_name(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='وصلت عيوني، تدللين.')]
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='J3', quantity=1, size='12 سنة', size_system='legacy'))])
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['J3'], latest_match='J3', product_id='J3')
+        self.send('اريد هاي عمر ١٢ سنة', kind='image', refs=['a'], ad=False)
+        self.decide.return_value = dict(intent='continue')
+        self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
+        _, parts = self.send('', kind='image', refs=['b'], ad=False)
+        self.assertRegex(self.text(parts), 'اكتبيلي اللون.*لو.*؟')
+        self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+        self.assertEqual('booked', self.send('الاحمر', ad=False)[0]['action'])
+
+    def test_third_general_menu_goes_to_staff(self):
+        self.start()
+        self.brown_and_green_jackets()
+        for number in range(3):
+            self.send('شنو المتوفر', ad=False)
+            event = self.db.execute('SELECT MAX(id) FROM sales_v2_events').fetchone()[0]
+            result = self.entry._continue_after_unresolved_photo(self.scope, event)
+            self.assertEqual('continue' if number < 2 else 'human', result['action'], (number, result))
+        self.assertEqual(1, self.pending())
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
