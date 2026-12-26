@@ -270,7 +270,9 @@ class Entrypoint:
                 )
             )
         )
-        if (media_kind == 'text' and (waiting_nudge(text) or asks_for_our_answer(text)) and self._promised_follow_up(scope)):
+        if (media_kind == 'text' and (
+                waiting_nudge(text) and self._promised_follow_up(scope)
+                or asks_for_our_answer(text) and self._promised_follow_up(scope, last=8))):
             return self.handoff_service(scope, event['id'], 'order_follow_up')  # Staff owe this answer; never sell here.
         if courier_took_it_back(clean):
             return self.handoff_service(scope, event['id'], 'exchange_or_return')  # Only staff can send it again.
@@ -924,11 +926,12 @@ class Entrypoint:
             res = dict(res, reply=dict(action='queued', parts=1))
         return res
 
-    def _promised_follow_up(self, scope):
-        """Whether our last words, within a day, promised to follow up a late order."""
-        row = self.store.db.execute('SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? ORDER BY id DESC LIMIT 1',
-                                    (scope.key,)).fetchone()
-        if not row or not row[0].startswith('service-reassure:') or '"order_tracking"' not in row[1]:
+    def _promised_follow_up(self, scope, last=1):
+        """Whether our last few words, within a day, promised to follow up a late order."""
+        row = next((row for row in self.store.db.execute(
+            'SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? ORDER BY id DESC LIMIT ?', (scope.key, last)).fetchall()
+            if row[0].startswith('service-reassure:') and '"order_tracking"' in row[1]), None)
+        if not row:
             return False
         return self.store.db.execute('SELECT 1 FROM sales_v2_events WHERE scope=? AND id=? AND received_at>=?',
                                      (scope.key, row[0].split(':', 1)[1], time.time() - 86400)).fetchone() is not None

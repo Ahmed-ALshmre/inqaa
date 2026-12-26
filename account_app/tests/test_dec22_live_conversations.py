@@ -1460,6 +1460,32 @@ class ConversationTests(unittest.TestCase):
             self.assertFalse(exchange_or_return_request(text), text)
         self.assertEqual('human', self.send('كلش كبيره اجتني', ad=False)[0]['action'])
 
+    def test_invented_calls_to_the_courier_become_a_note_for_staff(self):
+        from account_app.sales_runtime.response import honest_follow_up
+        for words in ('وهسة رفعت إشعار استعجال مباشر لشركة الشحن حتى يتصل بيج المندوب.', 'دقايق ونتواصل وياج برقمج مباشرة.',
+                      'ودا أتواصل هسة مباشرة ويا إدارة الشحن.', 'وإن شاء الله نتصل بيج بأقرب وقت.',
+                      'المندوب راح يعاود الاتصال بيكم.'):
+            with self.subTest(words):
+                self.tearDown()
+                self.setUp()
+                self.start()
+                self.entry.responses.writer = lambda _, w=words: [dict(type='text', text='حقج علينا. ' + w)]
+                _, parts = self.send('صار عندي ظرف واني بالمستشفى', ad=False)
+                self.assertEqual('حقج علينا. ملاحظتج وصلت للموظفين حتى يتابعون طلبج ويا شركة التوصيل 🌷', self.text(parts))
+                self.assertEqual((1, 'active'), (self.pending(), self.mode()))
+        for words in ('المندوب يتصل بيج قبل لا يوصل.', 'التوصيل خلال 24 ساعة ويا شركة التوصيل.', 'دقايق وأثبتلج الحجز.'):
+            parts = [dict(type='text', text=words)]
+            self.assertEqual(parts, honest_follow_up(parts, dict(mode='continue')))
+
+    def test_waiting_customer_stays_with_staff_after_the_bot_spoke_again(self):
+        self.start()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.assertEqual('order_tracking', self.send('لهسه ماوصل الطلب', ad=False)[0]['reason'])
+        self.send('خوش', ad=False)
+        result, parts = self.send('وين الجواب\nووين المندوب', ad=False)
+        self.assertEqual('order_follow_up', result.get('reason'), result)
+        self.assertFalse(parts)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]

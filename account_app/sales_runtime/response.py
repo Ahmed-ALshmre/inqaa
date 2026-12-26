@@ -114,7 +114,12 @@ STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|ا�
 _FOLLOW_UP_PROMISE_RE = re.compile(
     r'(?<!\w)(?:حولت|حولنا|بلغت|بلغنا|رفعت)\s.{0,30}(?:متابع[هة]|ادار[هة]|القسم|لقسم|المختص|المندوب|التوصيل)'
     r'|(?<!\w)و?راح\s+(?:نرجع\s+)?(?:نرتب|نتابع|نبلغ|نحجي|نتواصل|نتصل)\w*\s.{0,20}(?:مندوب|شرك[هة]|ادار[هة]|القسم|متابع[هة])'
-    r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]')
+    r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]|(?<!\w)ملاحظت(?:ج|ك)\s+وصلت\s+للموظفين')
+# The bot cannot call a customer or the courier company: these acts never happened.
+_INVENTED_CONTACT_RE = re.compile(
+    r'(?<!\w)رفع(?:ت|نا)\w*\s.{0,25}(?:اشعار|استعجال|بلاغ)|(?<!\w)(?:دقايق|دقائق)(?!\w).{0,25}(?:(?:ا|ن)رجعل|(?:ا|ن)تواصل|(?:ا|ن)تصل)'
+    r'|(?<!\w)(?:د|دا|راح\s+)?\s*(?:ا|ن)(?:ستعجل|تواصل|تصل)\s.{0,30}(?:شحن|توصيل|شرك[هة])|(?<!\w)(?:ن|ا)تصل\s+بي(?:ج|ك)(?!\w)'
+    r'|(?<!\w)(?:ال)?مندوب\s+راح\s+يعاود')
 
 
 _BOOKING_NOW_RE = re.compile(r'(?<!\w)هس[هةا]\s+(?:راح\s+)?(?:ا|ن)ثبت\w*\s+(?:ال)?(?:طلب|حجز)\w*(?![^.؟?\n]*[؟?])')
@@ -131,6 +136,27 @@ def age_is_sold(product, years, cmap=None):
     return bool(product.get('variant_stock') and bounds and bounds[0] <= months <= bounds[1]
                 and str(product.get('sizes') or '').startswith('من ')
                 and not product_variants.order_choice_error(product, 'size', product_variants.age_text(years)))
+
+
+def honest_follow_up(parts, context):
+    """«رفعت إشعار لشركة الشحن، دقايق ونتصل بيج»: say what really happens, staff get the note."""
+    if context.get('mode') != 'continue':
+        return parts
+    end, result, told = 'ك' if context.get('customer_gender') == 'male' else 'ج', [], False
+    for part in parts:
+        if not isinstance(part, dict) or part.get('type') != 'text' or not isinstance(part.get('text'), str):
+            result.append(part)
+            continue
+        kept = []
+        for sentence in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', part['text']) or [part['text']]:
+            if not _INVENTED_CONTACT_RE.search(checkout.normalized(sentence)):
+                kept.append(sentence.strip())
+            elif not told:
+                told = True
+                kept.append(f'ملاحظت{end} وصلت للموظفين حتى يتابعون طلب{end} ويا شركة التوصيل 🌷')
+        if kept:
+            result.append(dict(part, text=' '.join(kept)) if told else part)
+    return result
 
 
 def deny_unsold_age(parts, context, catalog, cmap=None):
@@ -5004,6 +5030,7 @@ class Responses:
             parts = [dict(p, text=re.sub(
                 r'\s*قبل\s+(?:ال)?نفاذ(?:\s+(?:القطع|الكمي[هة]|الموديل|العرض))?(?!\w)', '', p['text']))
                 if isinstance(p, dict) and isinstance(p.get('text'), str) else p for p in parts]
+        parts = honest_follow_up(parts, context)
         parts = deny_unsold_age(parts, context, catalog,
                                 child_size_index.load_cm_age_map(store_db, store_for_guard) if store_db is not None else None)
         copy_guard_enabled = os.getenv('SALES_VALIDATE_COPY', '1') != '0'
