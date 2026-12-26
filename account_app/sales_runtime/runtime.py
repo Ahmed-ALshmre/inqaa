@@ -1148,7 +1148,14 @@ class Runtime:
                 snap = self.accept_photo_focus(scope, event_id, snap, catalog.get(reference['product_id']), text_now,
                                                source=reference.get('source', 'image'))
                 state = snap['data']
-            try:initial_readiness=cart.readiness(scope)
+            wanted_pid = reference.get('product_id') if reference.get('status') == 'known' else state.get('focus_product_id')
+            if (state.get('order_id') and wanted_pid and checkout.PHONE.search(checkout.normalized(text_now))
+                    and re.search(r'(?<!\w)و?(?:اريد|رايد|احجز|ثبت)', checkout.normalized(text_now))
+                    and not checkout.is_existing_order_followup(text_now)
+                    and all(line['product_id'] != wanted_pid for line in state['cart'])):
+                # A whole second order in one message («اريد هاي قياس 6، دهوك 07…»): staff must open it.
+                raise ServiceRequired('booked_cart_requires_order_change_service')
+            try:initial_readiness=cart.readiness(scope, keep_booked=True)
             except Conflict as exc:
                 if isinstance(exc,BusinessChoice) or str(exc)=='product_not_available_in_store':
                     switched_product = bool(
@@ -1215,6 +1222,12 @@ class Runtime:
                     if pu.get('post_booking_upsell_done_order_id') == state.get('order_id'):
                         active_upsell = None
                         break
+                offered_at = re.search(r':(\d+)', upsell_key or '')
+                if active_upsell and offered_at and self.store.db.execute(
+                        '''SELECT 1 FROM sales_v2_events old JOIN sales_v2_events cur ON old.scope=cur.scope
+                           WHERE cur.scope=? AND cur.id=? AND old.id=? AND cur.received_at-old.received_at>?''',
+                        (scope.key, event_id, int(offered_at[1]), 2 * 86400)).fetchone():
+                    active_upsell = None  # Back after days, «اريد هاي» is a new piece, never last week's add-on.
                 # A picture of a third model came after our offer: «ثبتيها» is about that picture.
                 pictured_other = bool(
                     active_upsell and state.get('focus_source') == 'image' and state.get('focus_product_id')
@@ -2303,7 +2316,7 @@ class Runtime:
                         raw,used_backup=self.recover_decision(scope,event_id,snap['version'],context,failure,raw,str(exc))
                         recovered=True
             version = saved['state_version']
-        try:ready = cart.readiness(scope)
+        try:ready = cart.readiness(scope, keep_booked=True)
         except BusinessChoice as exc:
             ready=dict(ready=False,missing_fields=[f'product.{exc.feedback["product_id"]}.{exc.feedback["field"]}'],conditions=[],version=version)
             saved['business_feedback']=exc.feedback

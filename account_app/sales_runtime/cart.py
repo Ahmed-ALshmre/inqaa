@@ -223,14 +223,20 @@ class CartService:
             return dict(contact=deepcopy(state['contact']), invalid_fields=errors)
         return self.store.apply(scope, key, version, command, handle)
 
-    def readiness(self, scope):
+    def readiness(self, scope, *, keep_booked=False):
+        """keep_booked: a saved order stays as it was sold even after its product card changes."""
         self._scope(scope)
         snap = self.store.snapshot(scope)
         state, missing = snap['data'], []
         if not state['cart']:
             missing.append('cart')
         for line in state['cart']:
-            product = self.catalog.validate(line)
+            try:
+                product = self.catalog.validate(line)
+            except BusinessChoice:
+                if keep_booked and state.get('order_id'):
+                    continue
+                raise
             if product.get('colors') and not line.get('color'):
                 missing.append(f"cart.{line['line_id']}.color")
             system = line['size_system']

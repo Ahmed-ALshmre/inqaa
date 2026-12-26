@@ -1304,7 +1304,7 @@ class Responses:
                 if len(cand_ids) == 1:
                     parts[-1]['offered_single_product'] = cand_ids[0]
             return self.save(scope, key, reply_key, turn_id, snap['version'], [*photos, *parts][:5])
-        readiness = CartService(self.store,catalog).readiness(scope)
+        readiness = CartService(self.store,catalog).readiness(scope, keep_booked=True)
         plan = outcome.get('answer_plan', {})
         question = plan.get('question_field')
         # A writer cannot request a field that is already known.
@@ -3902,6 +3902,25 @@ class Responses:
                        policies=policy, requested_fields=fields, amounts={}, copy_budget=360,
                        album_followup=items, question_field=ask,
                        next_step=dict(field=ask, options=[p['name'] for p in items if p['stock']=='available']))
+        asked_ages = product_variants.child_ages(current)
+        if len(asked_ages) == 1 and set(fields) <= {'price', 'sizes'} and not accessory:
+            # «عمر ٤ سنه» about the pictures: «متوفر» alone promised an age some of them do not come in.
+            label, cmap = product_variants.age_text(asked_ages[0]), child_size_index.load_cm_age_map(self.store.db, scope.store)
+            answers = []
+            for number, item in enumerate(items, 1):
+                p, answer = catalog.products[item['product_id']], {}
+                if item['stock'] == 'available' and item['sizes'] and p.get('selection_mode', 'age') == 'age':
+                    fits = child_size_index.available_for_age(p, round(asked_ages[0] * 12), cm_map=cmap)
+                    answer = dict(age_answer=f'متوفر لعمر {label}' if fits else
+                                  f"ما متوفر لعمر {label}، قياساته {item['sizes']}")
+                answers.append(dict(item, photo_number=number, price_summary=item.get('price', ''), **answer))
+            if answers and all(a.get('age_answer') or a['stock'] == 'out' for a in answers) and any(a.get('age_answer') for a in answers):
+                parts = fact_recovery_parts(dict(context, photo_clarification=dict(
+                    matched_products=answers, per_model_photos=True, requested_fields=[])))
+                parts[-1].update(question_field='product', question_key='product', question_stage='album-discussion')
+                if outcome.get('shown_alternatives'):
+                    parts[-1]['shown_alternatives'] = ids
+                return parts
         if accessory:
             context['clarify_accessory'] = 'استوضحي بسؤال قصير هل الكلاو مال القمصلة لو قبعة منفصلة، بدون افتراض توفر أو نفاد.'
         if 'delivery_fee' in fields:

@@ -1135,6 +1135,54 @@ class ConversationTests(unittest.TestCase):
                 rows = self.db.execute('SELECT order_items FROM orders').fetchall()
                 self.assertEqual([['J1', 'J2']], [[i['product_id'] for i in json.loads(row[0])] for row in rows])
 
+    def test_booked_customer_is_answered_after_the_product_card_changed(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين.')]
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='J2', quantity=1, size='5 سنوات', size_system='legacy'))])
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['J2'], latest_match='J2', product_id='J2')
+        self.send('اريد هاي عمر ٥ سنوات', kind='image', refs=['b'], ad=False)
+        self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+        self.decide.return_value = dict(intent='continue')
+        self.assertEqual('booked', self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)[0]['action'])
+        # Eleven days later the card starts at seven years, and last week's add-on is not what «هاي» means.
+        self.db.execute('UPDATE sales_v2_events SET received_at=received_at-?', (11 * 86400,))
+        self.db.commit()
+        next(p for p in self.products if p['product_id'] == 'J2').update(sizes='من 7 الى 9 سنة', age_min_months=84)
+        result, parts = self.send('هلو اريد هاي قياس 6 سنه', ad=False)
+        self.assertEqual('continue', result['action'], result)
+        self.assertNotIn('إضافة', self.text(parts))
+        self.assertEqual('active', self.mode())
+
+    def test_second_order_in_one_message_reaches_staff(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين.')]
+        for pid, text in (('J2', 'اريد هاي عمر ٥ سنوات'), ('J3', 'شكد هاي')):
+            self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                product_id='J2', quantity=1, size='5 سنوات', size_system='legacy'))]) if pid == 'J2' else dict(intent='continue')
+            self.entry.media = lambda *_, p=pid: dict(status='matched', product_ids=[p], latest_match=p, product_id=p)
+            self.send(text, kind='image', refs=[pid], ad=False)
+            self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+            self.decide.return_value = dict(intent='continue')
+            if pid == 'J2':
+                self.assertEqual('booked', self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)[0]['action'])
+        result, _ = self.send('اني اريدهاي قياس 6 سنه. اني من دهوك منطقه مالطا 07801234567', ad=False)
+        self.assertEqual(('human', 1), (result['action'], self.pending()), result)
+
+    def test_discussed_pictures_answer_the_age_for_each_model(self):
+        self.start()
+        self.brown_and_green_jackets()
+        self.entry.responses.writer = lambda _: [dict(type='text', text='قمصلة متوفر، قمصلة خضراء متوفر')]
+        parts = self.entry.responses.album_followup(
+            self.scope, 1, dict(state_version=1), self.entry.load_catalog(self.scope.store),
+            self.entry.policy_loader(self.scope.store), 'لعد ياهو ٤ سنه', [dict(actor='customer', text='لعد ياهو ٤ سنه')],
+            [], dict(omit_welcome=True, omit_return_salam=True), ['J1', 'J2'])
+        self.assertIn('ما متوفر لعمر 4 سنوات', parts[0]['text'])
+        self.assertIn('متوفر لعمر 4 سنوات', parts[1]['text'])
+        self.assertNotIn('ما متوفر', parts[1]['text'])
+
     def test_booked_customer_is_not_asked_the_addon_colour_again(self):
         self.start()
         self.products[2].update(colors='رصاصي، اسود', sizes='من 1 الى 9 سنوات')
