@@ -1012,7 +1012,7 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
         review_id = None
         if incoming_id > row['handled_id']:
             review_id = _record_ai_disabled_review(module, db, scope, latest, global_off=True)
-        return dict(ok=True, reason='ai_disabled', human_review_id=review_id)
+        return dict(ok=True, reason='ai_disabled', human_review_id=review_id, store_ai_off=True)
     if not module.is_customer_ai_enabled(db, scope.sender):
         snap_data = Store(db).snapshot(scope)['data']
         resume_signal = can_auto_resume(

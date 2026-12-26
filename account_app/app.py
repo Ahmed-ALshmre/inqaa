@@ -56,7 +56,7 @@ from flask import Flask, g, has_app_context, has_request_context, jsonify, redir
 # Gunicorn also supports launching app:app from inside account_app.
 if not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from account_app import sales_intelligence, variant_inventory, warehouse_sync
+from account_app import sales_intelligence, variant_inventory, warehouse_sync, staff_sale
 from account_app import catalog_photo_match, image_match_cache
 from account_app.sales_runtime import live as sales_runtime_live
 from account_app.sales_runtime.facts import only_same_day_question
@@ -17361,6 +17361,9 @@ def run_ai_job(job, payload):
                         signed_channel=tuple(backup_signed_channel) if backup_signed_channel else None,
                         is_runtime_job=False,
                     )
+                handled = staff_sale.guard(sys.modules[__name__], db, job['store_id'], job['sender_id'], payload.get('saved_id'))
+                if handled:
+                    return handled
                 return _finish_customer_webhook_async(**payload) or {'ok': True}
             locked = acquire_sender_lock(get_db(), job['sender_id'], wait_seconds=1)
             if not locked:
@@ -17377,6 +17380,9 @@ def run_ai_job(job, payload):
                 row = sales_runtime_live.route(db, job['sender_id'])
                 if not row or row['store_id'] != job['store_id']:
                     return {'ok': False, 'error': 'تعيين محرك البيع لهذه المحادثة غير متاح.'}
+                handled = staff_sale.guard(sys.modules[__name__], db, job['store_id'], job['sender_id'], payload['incoming_id'])
+                if handled:
+                    return handled
                 return sales_runtime_live.process(
                     sys.modules[__name__], db, row, payload['incoming_id'],
                     retry_attempt=int(payload.get('retry_attempt') or 0),
