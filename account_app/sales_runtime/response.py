@@ -113,6 +113,17 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
     r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]')
 
 
+def age_is_sold(product, years, cmap=None):
+    """The booking rule: «من 8 إلى 13» takes age 12 even when only the neighbouring sizes are counted."""
+    months = round(years * 12)
+    if child_size_index.available_for_age(product, months, cm_map=cmap):
+        return True
+    bounds = child_size_index.product_age_range(product, cm_map=cmap or child_size_index.DEFAULT_CHILD_CM_AGE_MAP)
+    return bool(product.get('variant_stock') and bounds and bounds[0] <= months <= bounds[1]
+                and str(product.get('sizes') or '').startswith('من ')
+                and not product_variants.order_choice_error(product, 'size', product_variants.age_text(years)))
+
+
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
                  history_loader=None, allow_write=None):
@@ -3910,7 +3921,7 @@ class Responses:
             for number, item in enumerate(items, 1):
                 p, answer = catalog.products[item['product_id']], {}
                 if item['stock'] == 'available' and item['sizes'] and p.get('selection_mode', 'age') == 'age':
-                    fits = child_size_index.available_for_age(p, round(asked_ages[0] * 12), cm_map=cmap)
+                    fits = age_is_sold(p, asked_ages[0], cmap)
                     answer = dict(age_answer=f'متوفر لعمر {label}' if fits else
                                   f"ما متوفر لعمر {label}، قياساته {item['sizes']}")
                 answers.append(dict(item, photo_number=number, price_summary=item.get('price', ''), **answer))
@@ -4115,7 +4126,7 @@ class Responses:
                 # «الموديلات اكو عمر ٣؟»: «متوفر» alone would promise an age this model does not come in.
                 label_age = product_variants.age_text(album_ages[0])
                 matched_products[-1]['age_answer'] = (
-                    f'متوفر لعمر {label_age}' if child_size_index.available_for_age(prod, round(album_ages[0] * 12)) else
+                    f'متوفر لعمر {label_age}' if age_is_sold(prod, album_ages[0]) else
                     f"ما متوفر لعمر {label_age}، قياساته {matched_products[-1]['sizes']}")
         per_model_photos = bool(self.product_photos and len(matched_products) >= 2)
         all_sold_out = bool(matched_products) and all(item.get('stock') != 'available' for item in matched_products)

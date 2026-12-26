@@ -1171,6 +1171,14 @@ class ConversationTests(unittest.TestCase):
         result, _ = self.send('اني اريدهاي قياس 6 سنه. اني من دهوك منطقه مالطا 07801234567', ad=False)
         self.assertEqual(('human', 1), (result['action'], self.pending()), result)
 
+    def test_age_inside_the_written_range_is_not_refused(self):
+        from account_app.sales_runtime.response import age_is_sold
+        rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
+        product = dict(product_id='X', stock='متوفر', sizes='من 8 سنوات إلى 13 سنة', variant_stock=rows)
+        self.assertEqual([False, True, True, True, False], [age_is_sold(product, a) for a in (6, 8, 12, 13, 15)])
+        gap = dict(product, sizes='سنة، 5 سنوات', variant_stock=[dict(rows[0], size='12 شهر'), dict(rows[0], size='60 شهر')])
+        self.assertFalse(age_is_sold(gap, 3))
+
     def test_discussed_pictures_answer_the_age_for_each_model(self):
         self.start()
         self.brown_and_green_jackets()
