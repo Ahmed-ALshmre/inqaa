@@ -1567,6 +1567,17 @@ class ConversationTests(unittest.TestCase):
         self.focus_on('G9')
         return self.text(self.send('اريد احجز عمر 10', ad=False)[1])
 
+    def test_days_waited_are_a_late_order(self):
+        for text in ('بس اني صالي 3ايام\nمن طالبته', 'من طالبته', 'صار اربع ايام', 'صارلي خمسة ايام'):
+            self.assertTrue(late_delivery_complaint(text), text)
+        for text in ('صارلي 3 ايام ادور على قمصلة', 'عمره 3 ايام', 'من طلبت سعره چان 12', 'صار عمره اربع سنوات'):
+            self.assertFalse(late_delivery_complaint(text), text)
+        self.start()
+        self.focus_on('J1')
+        self.assertIn('شركة التوصيل', self.text(self.send('بس اني صالي 3ايام\nمن طالبته', ad=False)[1]))
+        self.send('شنو هسه', ad=False)
+        self.assertTrue(any('order_follow_up' in reason for reason in self.reasons()))
+
     def test_shown_alternatives_are_not_denied_next_time(self):
         self.assertIn('قمصلة صوف', self.ask_ages())
         self.assertNotIn('ما متوفر بديل', self.text(self.send('هاي اريدها عمر 10 سنوات', ad=False)[1]))
