@@ -857,6 +857,8 @@ class Entrypoint:
         else:
             text = ('ما گدرت أعرف الموديل من الصورة. گلّي شنو تريد ولأي عمر حتى أشوفلك المتوفر وسعره؟' if male
                     else 'ما گدرت أعرف الموديل من الصورة. گليلي شنو تريدين ولأي عمر حتى أشوفلج المتوفر وسعره؟')
+            if catalog.products and all(prod.get('audience') == 'women' for prod in catalog.products.values()):
+                text = text.replace(' ولأي عمر', '')  # A women's shop has no ages to ask about.
         parts.append(dict(type='text', text=text, question_field='product',
                           offered_match_ids=[p['product_id'] for p, _ in candidates]))
 

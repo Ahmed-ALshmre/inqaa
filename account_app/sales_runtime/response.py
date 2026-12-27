@@ -4787,6 +4787,12 @@ class Responses:
                 rec_txt = (f'حبيبي القياس المطلوب ما متوفر بهالموديل، بس أرفقتلك هالموديلات المتوفرة: {summary} 🌷 يا موديل عجبك أكثر من هذني؟'
                            if g_rec == 'male'
                            else f'حبيبتي القياس المطلوب ما متوفر بهالموديل، بس أرفقتلج هالموديلات المتوفرة: {summary} 🌷 يا موديل عجبج أكثر من هذني؟')
+            said = context.get('customer_message') or ''
+            if (not (context.get('state') or {}).get('focus_product_id') and product_variants.child_age(said) is None
+                    and not product_variants.requested(said)['sizes'] and not product_variants.weight_answer(said)):
+                # «اكو قياس خاص» with no model and no size: nothing was checked, so nothing is «ما متوفر».
+                rec_txt = (f'هذا المتوفر عدنا هسه: {summary} 🌷 يا موديل عجبك وشكد القياس اللي تريده؟' if g_rec == 'male'
+                           else f'هذا المتوفر عدنا هسه: {summary} 🌷 يا موديل عجبج وشكد القياس اللي تريدينه؟')
             try:
                 return self.validate_parts([dict(type='text', text=rec_txt)], context, catalog, strict)
             except ValueError:

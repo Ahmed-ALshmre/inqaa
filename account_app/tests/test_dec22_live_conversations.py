@@ -1638,6 +1638,36 @@ class ConversationTests(unittest.TestCase):
                 self.send(text, kind=kind, refs=refs, ad=False)
             self.assertEqual(not mapped, any('photo_colour_unmapped' in reason for reason in self.reasons()))
 
+    def test_womens_shop_is_never_asked_for_a_childs_age(self):
+        for audience, asked in (('women', False), ('boys', True)):
+            self.tearDown()
+            self.setUp()
+            self.women(1, 1)
+            self.products[0]['audience'] = audience
+            self.send('هل يمكنني شراء قطعة واحدة؟', ad=False)
+            event = self.db.execute('SELECT MAX(id) FROM sales_v2_events').fetchone()[0]
+            self.entry._continue_after_unresolved_photo(self.scope, event)
+            said = self.entry.store.claim_reply(self.scope)
+            texts = []
+            while said:
+                texts.append(said['payload'].get('text') or '')
+                self.entry.store.settle_reply(self.scope, said['id'], 'accepted', f'r-{said["id"]}')
+                said = self.entry.store.claim_reply(self.scope)
+            last = texts[-1]
+            self.assertIn('ما گدرت أعرف الموديل', last)
+            self.assertEqual(asked, 'عمر' in last, last)
+
+    def test_no_size_is_refused_before_a_model_or_size_was_named(self):
+        self.women(1, 1)
+        catalog = self.entry.load_catalog('khuyoot')
+        for text, focus, refused in (('اكو قياس خاص', None, False), ('اكو قياس 5xl', None, True), ('اكو قياس خاص', 'W1', True)):
+            context = dict(mode='continue', customer_message=text, state=dict(focus_product_id=focus), customer_gender='female',
+                           attached_alternative_products=[dict(name='دشداشة', price='12 ألف'), dict(name='سوت', price='15 ألف')])
+            with patch.object(self.entry.responses, 'validate_parts', side_effect=lambda parts, *_: parts):
+                said = ' '.join(p['text'] for p in self.entry.responses.recover_wording(context, catalog, False))
+            self.assertEqual(refused, 'ما متوفر' in said, said)
+            self.assertIn('دشداشة (12 ألف)', said)
+
     def test_asking_to_see_the_pieces_shows_them(self):
         for text, shown in (('اكدر اشوف القطع', True), ('اكدر اشوف الصور\nحته اكلج', True), ('دزلي صور', True),
                             ('صور مالتهن بلا زحمه', True), ('اريد اشوف كلشي اول.', True), ('اريد اشوف الجودة بعيني', False)):
