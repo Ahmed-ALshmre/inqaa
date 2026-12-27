@@ -125,6 +125,10 @@ def profile(product):
     general_quantity = str(product.get('stock_quantity') or '')
     remaining = sum(row['quantity'] for row in rows) if rows else (
         int(general_quantity) if general_quantity.isdecimal() else None)
+    if rows and remaining == 1:
+        # One counted piece left: no pair to sell, so no pair price and no free delivery for a pair.
+        offers = []
+        free_at = free_at if free_at == 1 else None
     is_warehouse = bool((product.get('_warehouse_live') or {}).get('enabled'))
     is_clearance = bool(product.get('clearance') is True or is_warehouse)
     addon_disc = pricing.clearance_addon_discount(product)
@@ -144,14 +148,15 @@ def profile(product):
 
 def catalog_memory(db, catalog):
     row = db.execute('SELECT revision,products FROM sales_catalog_memory WHERE store_id=?', (catalog.store,)).fetchone()
-    if row and row[0] == catalog.revision:
+    revision = f'{catalog.revision}:2'  # Raise when profile() changes, so saved profiles are rebuilt.
+    if row and row[0] == revision:
         return json.loads(row[1])
     data = {p['product_id']: p for item in catalog.products.values() if (p := profile(item))}
     # Some isolated tools call this inside an existing transaction. Let their
     # caller own the commit, and never commit an unrelated order or cart write.
     in_transaction = db.in_transaction
     db.execute('''INSERT INTO sales_catalog_memory VALUES(?,?,?) ON CONFLICT(store_id) DO UPDATE
-        SET revision=excluded.revision,products=excluded.products''', (catalog.store, catalog.revision, encode(data)))
+        SET revision=excluded.revision,products=excluded.products''', (catalog.store, revision, encode(data)))
     if not in_transaction:
         db.commit()
     return data

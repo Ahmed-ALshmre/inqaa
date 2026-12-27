@@ -1,6 +1,7 @@
 """Second-item real-offer pitch (max once per conversation) and multi-child pricing via pricing.py."""
 import json
 import re
+from copy import copy
 
 from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_variants, variant_inventory
 from .intent import is_scope_closed
@@ -43,6 +44,36 @@ def real_two_piece_offer(product: dict) -> dict | None:
         'savings': 2 * unit_price - q['product_total'],
         'quote': q,
     }
+
+
+def without_unfillable_bundles(catalog, state):
+    """The reply's view of the catalog: no «قطعتين ب 25» for a model whose counted stock is one piece."""
+    if state.get('order_id'):
+        return catalog  # A saved order keeps the terms it was sold on.
+    held = {line.get('product_id') for line in state.get('cart') or [] if int(line.get('quantity') or 1) > 1}
+    changed = {}
+    for pid, product in catalog.products.items():
+        rows = product.get('variant_stock') or []
+        if pid in held or not rows or sum(int(row.get('quantity') or 0) for row in rows) != 1:
+            continue
+        try:
+            pieces, price, _ = pricing.base_terms(product)
+            if pieces != 1 or not pricing.offer_tiers(product):
+                continue
+        except (TypeError, ValueError):
+            continue
+        view = dict(product, price=str(price), offer='', bundle_contents='', sale_unit='', notes='')
+        try:
+            if (pricing.delivery_terms(product)[0] or 1) > 1:
+                view['delivery'] = ''
+        except (TypeError, ValueError):
+            pass
+        changed[pid] = view
+    if not changed:
+        return catalog
+    shown = copy(catalog)
+    shown.products = {**catalog.products, **changed}
+    return shown
 
 
 def second_item_already_offered(accepted_replies, state: dict | None = None) -> bool:

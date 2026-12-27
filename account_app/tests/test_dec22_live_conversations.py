@@ -1,6 +1,7 @@
 """Synthetic replays of the conversations that failed on 22 December (no customer data)."""
 import os
 import json
+import re
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -1589,6 +1590,69 @@ class ConversationTests(unittest.TestCase):
         from account_app.sales_runtime.response import _INVENTED_CONTACT_RE
         self.assertTrue(_INVENTED_CONTACT_RE.search('هسة دا اشوف مسار الشحنة وابلغج بالتفاصيل'))
         self.assertFalse(_INVENTED_CONTACT_RE.search('دا اشوف المتوفر لعمر 4 سنوات'))
+
+    def women(self, *counts):
+        self.replay(store='khuyoot')
+        rows = [dict(color=color, size='3XL', quantity=n) for color, n in zip(('أسود', 'جوزي'), counts)]
+        self.products[:] = [dict(model('W1', 'تراك فرو', 'tracksuits', 'women', 'قياسات من وزن 60 كيلو إلى 130 كيلو.', 15000, variant_stock=rows,
+                                       offer='عرض خاص سعر القطعة ب 15 قطعتين ب 25 الف', delivery='توصيل مجاني لي القطعتين',
+                                       colors='أسود جوزي', size_system='legacy'), store_id='khuyoot')]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+
+    def test_one_piece_left_is_never_offered_as_a_pair(self):
+        from account_app import pricing
+        from account_app.sales_runtime.second_item import real_two_piece_offer, without_unfillable_bundles
+        for counts, offered in (((1, 0), False), ((1, 1), True)):
+            self.tearDown()
+            self.setUp()
+            self.women(*counts)
+            catalog = self.entry.load_catalog('khuyoot')
+            shown = without_unfillable_bundles(catalog, {}).products['W1']
+            self.assertEqual(offered, bool(real_two_piece_offer(shown)))
+            self.assertEqual(15000, pricing.terms(shown)[1])
+            self.assertEqual([(2, 25000)], pricing.offer_tiers(catalog.products['W1']))
+            self.assertTrue(real_two_piece_offer(without_unfillable_bundles(catalog, dict(order_id=1)).products['W1']))
+            seen = []
+            self.entry.responses.writer = lambda context: seen.append(context) or [dict(type='text', text='سعر القطعة 15 ألف.')]
+            self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+            text = self.text(self.send('شكد السعر', kind='image', refs=['a'], ad=False)[1])
+            said = text + json.dumps(seen, ensure_ascii=False, default=str)
+            self.assertEqual(offered, bool(re.search('25 ألف|25000|offer_total', said)), said[:900])
+
+    def test_no_i_want_that_colour_is_not_a_refusal(self):
+        self.women(1, 1)
+        seen = []
+        self.entry.responses.writer = lambda context: seen.append(context) or [dict(type='text', text='تدللين عيوني.')]
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+        self.send('قصدج هذا', kind='image', refs=['a'], ad=False)
+        seen.clear()
+        self.send('لا اريد ذاك الون خلصان مو', ad=False)
+        self.assertNotIn('withdrawn', [context.get('mode') for context in seen])
+        self.assertFalse(intent_rules.purchase_selected('ما اريد ذاك اللون'))
+
+    def test_return_question_asked_again_is_confirmed_once(self):
+        self.women(1, 1)
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+        self.send('هاي بيش', kind='image', refs=['a'], ad=False)
+        self.send('متوفر قياس وزن 85', ad=False)
+        first = self.text(self.send('اذا مو على القياس نرجعه بيد المندوب وما ندفع', ad=False)[1])
+        self.assertIn('شرط عالفحص', first)
+        self.assertNotIn('شنو القياس', first)
+        again = self.text(self.send('يعني اذا صغير نرجعه بيد المندوب وما ندفع توصيل مو صحيح', ad=False)[1])
+        self.assertIn('صحيح', again)
+        self.assertNotIn('شرط عالفحص', again)
+        self.assertNotIn('شنو القياس', again)
+
+    def test_pressing_the_delivery_office_is_an_invented_contact(self):
+        parts = [dict(type='text', text='حقج علينا، هسه دا أضغط مباشرة على إدارة التوصيل حتى يحرك المندوب طلبج اليوم.')]
+        text = honest_follow_up(parts, dict(mode='continue', customer_gender='female'))[0]['text']
+        self.assertNotIn('أضغط', text)
+        self.assertNotIn('اليوم', text)
+        self.assertIn('وصلت للموظفين', text)
+        kept = [dict(type='text', text='اضغطي على الصورة حتى تشوفين اللون.')]
+        self.assertEqual(kept, honest_follow_up(kept, dict(mode='continue', customer_gender='female')))
 
     def test_shown_alternatives_are_not_denied_next_time(self):
         self.assertIn('قمصلة صوف', self.ask_ages())

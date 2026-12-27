@@ -26,7 +26,7 @@ from .known_facts import (
 )
 from .second_item import (
     agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
-    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour,
+    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, without_unfillable_bundles,
 )
 from .settings import get_store_setting, store_flag_enabled
 from .orders import only_color_missing, verified_order
@@ -123,7 +123,9 @@ _INVENTED_CONTACT_RE = re.compile(
     # «هسة خابرت مسؤول الشحن مباشرة وبنفسي دا اشوف شحنتج».
     r'|(?<!\w)(?:و|ف)?(?:خابر|كلم|راجع|اتصل|تواصل)(?:ت|نا)\s.{0,20}(?:مسؤول|شحن|توصيل|مندوب|شرك[هة]|قسم)'
     r'|(?<!\w)(?:دا?|راح)\s*(?:ا|ن)شوف\s+(?:وين\s+)?(?:شحنت|طلب)(?:ج|ك)'
-    r'|(?<!\w)(?:دا?|راح)\s*(?:ا|ن)شوف\s+(?:مسار|وضع|حال[هة])\s+(?:ال)?(?:شحن|طلب)')
+    r'|(?<!\w)(?:دا?|راح)\s*(?:ا|ن)شوف\s+(?:مسار|وضع|حال[هة])\s+(?:ال)?(?:شحن|طلب)'
+    # «هسه دا أضغط مباشرة على إدارة التوصيل حتى يحرك المندوب طلبج اليوم».
+    r'|(?<!\w)(?:دا?|راح)?\s*(?:ا|ن)(?:ضغط|لح)\s.{0,20}(?:ادار[هة]|توصيل|شحن|مندوب|شرك[هة])')
 
 
 _BOOKING_NOW_RE = re.compile(r'(?<!\w)هس[هةا]\s+(?:راح\s+)?(?:ا|ن)ثبت\w*\s+(?:ال)?(?:طلب|حجز)\w*(?![^.؟?\n]*[؟?])')
@@ -275,6 +277,13 @@ class Responses:
     def _known_ages(self, scope):
         return consistency.known_ages(self.store.snapshot(scope)['data'].get('known_facts'),
                                       consistency.customer_texts(self.store.db, scope.key, 12))
+
+    def _size_is_told(self, scope, state, pid):
+        """The cart holds a size for this model, or the customer already wrote a weight."""
+        return any(line.get('product_id') == pid and (line.get('size') or line.get('weight_kg'))
+                   for line in state.get('cart') or []) or any(
+            (product_variants.weight_answer(text) or {}).get('value')
+            for text in consistency.customer_texts(self.store.db, scope.key, 12))
 
     @staticmethod
     def _generic_name(catalog, pid):
@@ -1241,7 +1250,7 @@ class Responses:
                     )
                     reply_txt = thanks_pool[hash(f'{scope.key}:{turn_id}') % len(thanks_pool)]
                     return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=reply_txt)])
-        catalog = self.catalog_loader(scope.store)
+        catalog = without_unfillable_bundles(self.catalog_loader(scope.store), snap['data'])
         policy=self.policy_loader(scope.store)
         recent=self.store.db.execute("SELECT actor,payload FROM sales_v2_events WHERE scope=? AND kind='message' ORDER BY id DESC LIMIT 12",
                                      (scope.key,)).fetchall()
@@ -1316,6 +1325,11 @@ class Responses:
                     'وإذا ما عجبتج أو ما ناسب القياس ترجع ويه المندوب بدون ما تدفعين ولا دينار حتى أجور التوصيل '
                     '(علماً ماكو استبدال أو إرجاع بعد الاستلام).'
                 )
+            if any(part.get('policy_stage') == 'door-return' for part in accepted):
+                # Asked again to be sure: confirm it, never paste the same paragraph.
+                policy_line = ('إي أخي صحيح، تفحصها كدام المندوب وإذا ما ناسبتك ترجع وياه وما تدفع شي، حتى التوصيل 🌷'
+                               if g_faq == 'male' else
+                               'إي عيوني صحيح، تفحصيها كدام المندوب وإذا ما ناسبتج ترجع وياه وما تدفعين شي، حتى التوصيل 🌷')
             if 'delivery_time' in requested_fields(current) and policy.get('delivery_time'):
                 policy_line = f"{format_delivery_time(policy['delivery_time'])} {policy_line}"
             # The advert's ready questions arrive together: answer the fee and the fabric as well.
@@ -1326,7 +1340,7 @@ class Responses:
                 fabric_faq = re.sub(r'^(?:ال)?(?:قماش|خام[هة])\s+', '', customer_copy.fact(focus_faq_prod.get('fabric') or ''))
                 if fabric_faq:
                     policy_line += f'\nالقماش {fabric_faq}.'
-            faq_parts = [dict(type='text', text=policy_line)]
+            faq_parts = [dict(type='text', text=policy_line, policy_stage='door-return')]
             if focus_faq_prod and product_albums.stock_state(focus_faq_prod) == 'available':
                 nm_faq = customer_copy.fact(focus_faq_prod.get('product_name') or '') or 'الموديل'
                 try:
@@ -1347,7 +1361,7 @@ class Responses:
                     q_txt = (f'{price_bit}{self._age_step(focus_faq_prod, faq_ages, g_faq)}' if faq_ages
                              else f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟')
                     q_f = 'purchase_intent' if faq_ages else f'product.{focus_faq_id}.size'
-                elif focus_faq_prod.get('size_system') != 'none':
+                elif focus_faq_prod.get('size_system') != 'none' and not self._size_is_told(scope, snap['data'], focus_faq_id):
                     q_txt = f'{price_bit}شنو القياس اللي يناسب{"ك أخي" if g_faq == "male" else "ج حياتي"}؟'
                     q_f = f'product.{focus_faq_id}.size'
                 else:
