@@ -93,6 +93,9 @@ def parse_age_range(text: str, *, cm_map: dict | None = None) -> tuple[int, int]
         return None
     clean = checkout.normalized(raw).replace('–', '-').replace('—', '-').replace('−', '-')
     clean = re.sub(r'\b(?:الى|إلى|لحد|لغاية|حتى|to)\b', ' - ', clean)
+    # "وزن 90" / "وزني 80 الى 100": a body weight is never a child's height code.
+    clean = re.sub(r'(?<!\w)(?:ال|ب|ل|و)?وزن(?:ي|ه|ها|ك|ج|كم)?\s+(?:تقريبا\s+|حوالي\s+|من\s+)?\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?'
+                   r'(?![\d.])(?!\s*(?:سن|شهر|اشهر|شهور|عام|اعوام|سم|cm))', ' ', clean)
     clean = re.sub(r'(?<!\w)(?:عمر|اعمار|أعمار|من|لعمر|يلبس|تلبس|مقاس|قياس|قياسات|مقاسات)\s+', ' ', clean)
     clean = re.sub(r'\s+', ' ', clean).strip()
     cmap = cm_map or DEFAULT_CHILD_CM_AGE_MAP

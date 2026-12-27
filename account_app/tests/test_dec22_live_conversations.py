@@ -1683,6 +1683,13 @@ class ConversationTests(unittest.TestCase):
             urls = [part.get('url') for part in parts if part.get('type') == 'image']
             self.assertEqual(['https://catalog.test/W1.jpg'] if shown else [], urls, text)
 
+    def test_weight_before_any_model_is_not_answered_with_an_age(self):
+        self.women(1, 1)
+        self.entry.responses.product_photos = lambda product, *_, **__: []
+        self.entry.responses.writer = lambda _: [dict(type='text', text='يا موديل تقصدين حتى أكلج قياساته؟')]
+        _, parts = self.send('يلبس وزن 90', ad=False)
+        self.assertNotIn('لهالعمر', ' '.join(part.get('text', '') for part in parts))
+
     def test_refused_drafts_still_state_the_counted_stock(self):
         self.women(1, 0)
         product = self.entry.load_catalog('khuyoot')
@@ -2141,6 +2148,14 @@ class AgeTests(unittest.TestCase):
         self.assertIn('قمصلة خضراء', reply['reply'])
         self.assertIn('لعمر 9 سنوات مو ضمن قياساته',
                       child_availability.reply(source, [source], 'متوفر عمر 9 سنوات')['reply'])
+
+    def test_a_body_weight_is_not_a_child_height(self):
+        for text in ('يلبس وزن 90', 'وزني ٩٠', 'الوزن 80 الى 100', 'وزن من 80 الى 100', 'وزنها تقريبا 110'):
+            self.assertIsNone(child_size_index.parse_age_range(text), text)
+        for text in ('قياس 120', '80, 90, 100', 'عمر 6 سنوات', 'من 2 الى 6 سنوات'):
+            self.assertEqual(child_size_index.parse_age_range(text),
+                             child_size_index.parse_age_range(text + ' وزنه 90'), text)
+            self.assertIsNotNone(child_size_index.parse_age_range(text), text)
 
 
 class EnrollTests(unittest.TestCase):
