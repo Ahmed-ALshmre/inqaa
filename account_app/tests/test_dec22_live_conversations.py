@@ -14,7 +14,7 @@ from account_app import sales_answers
 from account_app.sales_runtime import contact as contact_rules, intent as intent_rules, negotiation
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
-from account_app.sales_runtime.response import SHOW_ME, Responses, refused_order_complaint
+from account_app.sales_runtime.response import SHOW_ME, Responses, honest_follow_up, refused_order_complaint
 from account_app.sales_runtime.second_item import _SINGLE_RE, leaves_upsell
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
@@ -1537,6 +1537,69 @@ class ConversationTests(unittest.TestCase):
         text = self.text(self.send('شكد السعر والتوصيل للحله عمر عشر سنوات', ad=False)[1])
         for words in ('18 ألف', 'التوصيل 5 آلاف', 'قمصلة صوف'):
             self.assertIn(words, text)
+
+    def test_both_colours_named_end_the_clearer_picture_request(self):
+        self.start()
+        self.products[:] = [model('K1', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', 12000, colors='ازرق احمر')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدلل أخي.')]
+        self.entry.media = lambda *_: dict(status='ambiguous', product_ids=['K1'], latest_match='K1', positions=[
+            {}, dict(product_id='K1', color='أحمر', fingerprint='B')])
+        self.send('اريد ذني القطعتين عمر 4', kind='image', refs=['a', 'b'], ad=False)
+        for color, mark in (('أزرق', 'A'), ('أحمر', 'B')):
+            self.entry.media = lambda *_, found=dict(product_id='K1', color=color, fingerprint=mark): dict(
+                status='matched', product_ids=['K1'], latest_match='K1', positions=[found])
+            self.send('', kind='image', refs=[mark], ad=False)
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='K1', quantity=1, size='4 سنوات', color=color, size_system='legacy')) for color in ('أزرق', 'أحمر')])
+        self.send('اريد اللونين', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        result, _ = self.send('بغداد الكرادة قرب الساحة 07801234567', ad=False)
+        state = self.entry.store.snapshot(self.scope)['data']
+        self.assertEqual('booked', result['action'], (result, state['cart'], state['conditions']))
+
+    def ask_ages(self):
+        self.start()
+        self.products[:] = [model('G9', 'قمصلة مطر', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000),
+                            model('W9', 'قمصلة صوف', 'outerwear', 'children', 'من 8 الى 14 سنة', 16000)]
+        self.entry.responses.product_photos = lambda p, colors, **_: [dict(
+            type='image', url=p['image_url'], product_id=p['product_id'])]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('G9')
+        return self.text(self.send('اريد احجز عمر 10', ad=False)[1])
+
+    def test_shown_alternatives_are_not_denied_next_time(self):
+        self.assertIn('قمصلة صوف', self.ask_ages())
+        self.assertNotIn('ما متوفر بديل', self.text(self.send('هاي اريدها عمر 10 سنوات', ad=False)[1]))
+
+    def test_missing_pictures_are_sent_again_not_tracked(self):
+        self.ask_ages()
+        self.send('اريد الصور حتى احجز', ad=False)
+        result, parts = self.send('خل اشوف لسه ماوصلن', ad=False)
+        self.assertTrue(any(part['type'] == 'image' for part in parts), parts)
+        self.assertNotIn('شركة التوصيل', self.text(parts))
+
+    def test_missing_order_is_still_tracked(self):
+        self.ask_ages()
+        for text in ('طلبي ماوصل', 'لهسه ماوصلت الطلبية'):
+            self.assertIn('شركة التوصيل', self.text(self.send(text, ad=False)[1]))
+
+    def test_same_unknown_picture_with_new_words_reaches_staff(self):
+        self.start()
+        self.entry.media = lambda *_: dict(status='unknown', product_ids=[])
+        self.send('اريد هذا الطقم', kind='image', refs=['same'], ad=False)
+        self.send('عزيزتي رايده هذا عمر سنتين', kind='image', refs=['same'], ad=False)
+        self.assertTrue(any('product_image_unresolved' in reason for reason in self.reasons()))
+
+    def test_calling_the_shipping_manager_is_an_invented_contact(self):
+        for text in ('هسة خابرت مسؤول الشحن مباشرة وبنفسي دا اشوف شحنتج وين وصلت.', 'كلمت المندوب حتى يستعجل.'):
+            kept = honest_follow_up([dict(type='text', text=text)], dict(mode='continue', customer_gender='female'))
+            self.assertIn('وصلت للموظفين', kept[0]['text'])
+            self.assertNotRegex(kept[0]['text'], 'خابرت|كلمت|اشوف')
+        for text in ('التوصيل 5 آلاف لكل المحافظات.', 'دا أشوف الموديلات الي تناسبها.'):
+            self.assertEqual(text, honest_follow_up([dict(type='text', text=text)], dict(mode='continue'))[0]['text'])
+
+    def reasons(self):
+        return [row[0] for row in self.db.execute('SELECT reason FROM human_reviews')]
 
     def test_no_empty_offer_beside_a_held_piece(self):
         self.start()

@@ -882,6 +882,18 @@ class Runtime:
                 reminds_choices = photo_orders.refers_to_sent_choices(text_now)
                 labeled_batch = sum(bool(label) for label in evidence['payload'].get('photo_sizes', ())) >= 2
                 pending_order = next((c for c in state['conditions'] if c.get('kind') == 'photo_selection'), None)
+                if (pending_order and not wants_pair and pending_order.get('cart_key') != digest(state['cart'])
+                        and sum(line.get('quantity') or 1 for line in state['cart']) >= len(pending_order['choices'])
+                        and {c['product_id'] for c in pending_order['choices'] if c.get('product_id')}
+                        <= {line['product_id'] for line in state['cart']}
+                        and not any(field.startswith('cart.') for field in cart.readiness(scope)['missing_fields'])):
+                    # «اريد اللونين» named both pieces after we asked for a clearer picture: that request is over,
+                    # and it must not hold the booking once the address arrives.
+                    self.store.apply(scope, f'photo-selection-done:{event_id}', snap['version'], dict(event_id=event_id),
+                                     lambda values: values.update(conditions=[
+                                         c for c in values['conditions'] if c['kind'] != 'photo_selection']) or dict(done=True))
+                    snap = self.store.snapshot(scope)
+                    state, pending_order = snap['data'], None
                 if wants_pair or reminds_choices or labeled_batch or pending_order:
                     photos = photo_orders.recent_choices(self.store, scope, event_id, state, catalog)
                     replace_cart = False

@@ -220,6 +220,8 @@ class Entrypoint:
                 state = self.store.snapshot(scope)['data']
             except Conflict:
                 state = self.store.snapshot(scope)['data']
+        if media_kind == 'text' and (resent := self._photos_not_received(scope, event['id'], state, text)):
+            return resent
         # Task 5.3: Post-sale complaint/tracking detector BEFORE any sales/age logic.
         if text.strip() and media_kind == 'text':
             has_prior_order = bool(state.get('order_id'))
@@ -514,6 +516,11 @@ class Entrypoint:
                 cur_refs = list(dict.fromkeys(media_ref or ())) if isinstance(media_ref, list) else []
                 if (asked_refs and cur_refs and asked_refs == cur_refs
                         and store_flag_enabled(self.store.db, store_id, 'sales_image_unresolved_continue', default=True)):
+                    before = self.store.evidence(scope, previous_image)['payload'].get('text', '')
+                    if (text.strip() and checkout.normalized(text) != checkout.normalized(before)
+                            and not checkout.is_confirmation(text)):
+                        # The same picture again with «عزيزتي رايده هذا»: our models were not it, so staff look.
+                        return self.handoff_service(scope, event['id'], 'product_image_unresolved')
                     return dict(action='skipped', event_id=event['id'])
                 if asked and not matched_ids:
                     if asked_stage == 'product-detail':
@@ -925,6 +932,29 @@ class Entrypoint:
             self.store.enqueue_reply(scope, f'missing-fact-reply:{event_id}', res['state_version'], parts)
             res = dict(res, reply=dict(action='queued', parts=1))
         return res
+
+    def _photos_not_received(self, scope, event_id, state, text):
+        """«خل اشوف لسه ماوصلن / صور اقصد ماوصلن» is about our pictures, never the courier: send the last ones again."""
+        clean = checkout.normalized(text)
+        if (not self.responses or not re.search(r'(?<!\w)(?:ما\s*|م)وصل(?:ت|ن|ني|تني|نا|و|وا)?(?!\w)', clean)
+                or re.search(r'طلب|حجز|مندوب|توصيل|بريد|شحن|ايام|يومين|اسبوع', clean)):
+            return None
+        ordered = bool(state.get('order_id')) or self.store.db.execute(
+            'SELECT 1 FROM orders WHERE store_id=? AND sender_id=? LIMIT 1', (scope.store, scope.sender)).fetchone()
+        if 'صور' not in clean and (ordered or not any('صور' in checkout.normalized(json.loads(row[0]).get('text') or '')
+                for row in self.store.db.execute("""SELECT payload FROM sales_v2_events WHERE scope=? AND id<?
+                    AND kind='message' AND actor='customer' ORDER BY id DESC LIMIT 3""", (scope.key, event_id)))):
+            return None
+        sent = [(key, json.loads(raw)) for key, raw in self.store.db.execute(
+            """SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? AND status='accepted'
+               ORDER BY id DESC LIMIT 30""", (scope.key,))]
+        latest = next((key for key, part in sent if part.get('type') == 'image'), None)
+        if latest is None or latest.startswith('photo-resend:'):
+            return self.handoff_service(scope, event_id, 'photos_not_received')  # Staff send them by hand.
+        photos = [part for key, part in reversed(sent) if key == latest and part.get('type') == 'image']
+        self.store.enqueue_reply(scope, f'photo-resend:{event_id}', self.store.snapshot(scope)['version'],
+                                 [*photos[:4], dict(type='text', text='هاي الصور مرة ثانية، وصلن هسه؟ 🌷')])
+        return dict(action='continue', event_id=event_id, reply=dict(action='queued', parts=len(photos[:4]) + 1))
 
     def _promised_follow_up(self, scope, last=1):
         """Whether our last few words, within a day, promised to follow up a late order."""

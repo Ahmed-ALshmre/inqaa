@@ -119,7 +119,10 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
 _INVENTED_CONTACT_RE = re.compile(
     r'(?<!\w)رفع(?:ت|نا)\w*\s.{0,25}(?:اشعار|استعجال|بلاغ)|(?<!\w)(?:دقايق|دقائق)(?!\w).{0,25}(?:(?:ا|ن)رجعل|(?:ا|ن)تواصل|(?:ا|ن)تصل)'
     r'|(?<!\w)(?:د|دا|راح\s+)?\s*(?:ا|ن)(?:ستعجل|تواصل|تصل)\s.{0,30}(?:شحن|توصيل|شرك[هة])|(?<!\w)(?:ن|ا)تصل\s+بي(?:ج|ك)(?!\w)'
-    r'|(?<!\w)(?:ال)?مندوب\s+راح\s+يعاود')
+    r'|(?<!\w)(?:ال)?مندوب\s+راح\s+يعاود'
+    # «هسة خابرت مسؤول الشحن مباشرة وبنفسي دا اشوف شحنتج».
+    r'|(?<!\w)(?:و|ف)?(?:خابر|كلم|راجع|اتصل|تواصل)(?:ت|نا)\s.{0,20}(?:مسؤول|شحن|توصيل|مندوب|شرك[هة]|قسم)'
+    r'|(?<!\w)(?:دا?|راح)\s*(?:ا|ن)شوف\s+(?:وين\s+)?(?:شحنت|طلب)(?:ج|ك)')
 
 
 _BOOKING_NOW_RE = re.compile(r'(?<!\w)هس[هةا]\s+(?:راح\s+)?(?:ا|ن)ثبت\w*\s+(?:ال)?(?:طلب|حجز)\w*(?![^.؟?\n]*[؟?])')
@@ -2528,6 +2531,7 @@ class Responses:
                     )
                     if ranked_alt and any(p.get('shown_alternatives') == [c['product_id'] for c in ranked_alt] for p in accepted[-6:]):
                         ranked_alt = []  # The same list again answers nothing; let the writer read what they said.
+                        mandatory_alt = False  # They exist and were shown: «ما متوفر بديل» would be false.
                     if ranked_alt and self.product_photos:
                         alt_photos = []
                         alt_bits = []
