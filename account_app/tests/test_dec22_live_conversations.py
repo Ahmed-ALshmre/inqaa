@@ -1620,6 +1620,22 @@ class ConversationTests(unittest.TestCase):
             said = text + json.dumps(seen, ensure_ascii=False, default=str)
             self.assertEqual(offered, bool(re.search('25 ألف|25000|offer_total', said)), said[:900])
 
+    def test_asking_for_the_sold_out_pair_gets_the_truth(self):
+        for counts, gone in (((1, 0), True), ((1, 1), False)):
+            self.tearDown()
+            self.setUp()
+            self.women(*counts)
+            self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+            self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+            first = self.text(self.send('هذا العرض بعده متوفر اثنين ب25 لو خلص', kind='image', refs=['a'], ad=False)[1])
+            again = self.text(self.send('ذاكرين قطعتين 25\nوتوصيل مجاني مو', ad=False)[1])
+            for said in (first, again):
+                self.assertEqual(gone, 'باقية قطعة وحدة' in said, said)
+                self.assertNotIn('30 ألف', said)
+            if gone:
+                self.assertIn('15 ألف', again)
+                self.assertIn('3XL', again)
+
     def test_no_i_want_that_colour_is_not_a_refusal(self):
         self.women(1, 1)
         seen = []

@@ -62,7 +62,7 @@ def without_unfillable_bundles(catalog, state):
                 continue
         except (TypeError, ValueError):
             continue
-        view = dict(product, price=str(price), offer='', bundle_contents='', sale_unit='', notes='')
+        view = dict(product, price=str(price), offer='', bundle_contents='', sale_unit='', notes='', pair_sold_out=True)
         try:
             if (pricing.delivery_terms(product)[0] or 1) > 1:
                 view['delivery'] = ''
@@ -74,6 +74,25 @@ def without_unfillable_bundles(catalog, state):
     shown = copy(catalog)
     shown.products = {**catalog.products, **changed}
     return shown
+
+
+_PAIR_ASKED = re.compile(r'(?<!\w)(?:ال)?(?:قطعتين|قطعتان|اثنين|ثنين|ثنتين|2\s*قطع[هة]?)(?!\w)')
+
+
+def pair_sold_out_part(product, text, state, *, gender='female', delivery_fee=None):
+    """«ذاكرين قطعتين 25» about a model with one counted piece: say so, never price an invented pair."""
+    if (not product or not product.get('pair_sold_out') or state.get('order_id') or checkout.phone_number(text)
+            or not _PAIR_ASKED.search(checkout.normalized(text)) or declined_second_item(text)):
+        return None
+    row = next((r for r in product['variant_stock'] if int(r.get('quantity') or 0) > 0), {})
+    detail = '، '.join(bit for bit in (
+        row.get('color') and f'لون {row["color"]}', row.get('size') and f'قياس {str(row["size"]).upper()}') if bit)
+    price = customer_copy.chat_amount(pricing.terms(product)[1])
+    fee = f' والتوصيل {customer_copy.chat_amount(delivery_fee)}' if delivery_fee else ''
+    male = gender == 'male'
+    return dict(type='text', question_field='purchase_intent', question_stage='pair-sold-out', text=(
+        f'{"أخي" if male else "عيوني"}، عرض القطعتين خلص لأن باقية قطعة وحدة بس من هالموديل'
+        f'{": " + detail if detail else ""}، بـ{price}{fee}. {"تحب أثبتلك" if male else "تحبين أثبتلج"} إياها؟'))
 
 
 def second_item_already_offered(accepted_replies, state: dict | None = None) -> bool:

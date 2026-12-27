@@ -26,7 +26,8 @@ from .known_facts import (
 )
 from .second_item import (
     agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
-    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, without_unfillable_bundles,
+    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
+    without_unfillable_bundles,
 )
 from .settings import get_store_setting, store_flag_enabled
 from .orders import only_color_missing, verified_order
@@ -1287,6 +1288,14 @@ class Responses:
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=(
                 'حقك علينا أخي ونعتذر منك، سجلت ملاحظتك عن القياس 🌸 وإذا تحب قياس أصغر أو أكبر گلي العمر.' if g_ref == 'male' else
                 'حقج علينا عيوني ونعتذر منج، سجلت ملاحظتج عن القياس 🌸 وإذا تحبين قياس أصغر أو أكبر گوليلي العمر.'))])
+        if mode == 'continue':
+            fees_pair = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            pair_gone = pair_sold_out_part(
+                catalog.products.get(snap['data'].get('focus_product_id')), current, snap['data'],
+                gender=self._customer_gender(scope, current, messages),
+                delivery_fee=next(iter(fees_pair.values())) if len(set(fees_pair.values())) == 1 else None)
+            if pair_gone:
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [pair_gone])
         # Pre-purchase Meta Ad FAQ button ("هل يمكنني إرجاع المنتج؟") OR pre-delivery courier-refusal question
         # ("اكو ترجيع بيد مندوب في حال اكو اشكال") when customer has NO existing order:
         # answer directly with the owner's zero-risk door-inspection policy (no post-delivery return/exchange)
