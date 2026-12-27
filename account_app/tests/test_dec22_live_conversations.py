@@ -1620,6 +1620,52 @@ class ConversationTests(unittest.TestCase):
             said = text + json.dumps(seen, ensure_ascii=False, default=str)
             self.assertEqual(offered, bool(re.search('25 ألف|25000|offer_total', said)), said[:900])
 
+    def test_our_own_picture_without_a_colour_reaches_staff_not_a_loop(self):
+        for mapped in (False, True):
+            self.tearDown()
+            self.setUp()
+            self.women(1, 1)
+            if mapped:
+                self.products[0]['image_colors'] = {'https://catalog.test/W1.jpg': 'أسود'}
+            self.entry.responses.writer = lambda _: [dict(type='text', text='يا لون يعجبج أثبتلج؟', question_field='product.W1.color')]
+            self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+            self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                product_id='W1', quantity=1, size='3XL', size_system='legacy'))])
+            self.send('اريد هذا قياس 3XL', kind='image', refs=['a'], ad=False)
+            self.decide.return_value = dict(intent='continue')
+            for text, kind, refs in (('بغداد حي الجهاد شارع المدارس', 'text', None), ('هذا', 'image', ['b']),
+                                     ('07801234567', 'text', None), ('هذا', 'text', None), ('هذا هذا', 'text', None)):
+                self.send(text, kind=kind, refs=refs, ad=False)
+            self.assertEqual(not mapped, any('photo_colour_unmapped' in reason for reason in self.reasons()))
+
+    def test_asking_to_see_the_pieces_shows_them(self):
+        for text, shown in (('اكدر اشوف القطع', True), ('اكدر اشوف الصور\nحته اكلج', True), ('دزلي صور', True),
+                            ('صور مالتهن بلا زحمه', True), ('اريد اشوف كلشي اول.', True), ('اريد اشوف الجودة بعيني', False)):
+            self.tearDown()
+            self.setUp()
+            self.women(1, 1)
+            self.products.append(dict(self.products[0], product_id='W2', product_name='دشداشة', sizes='من 55 كيلو الى 85 كيلو',
+                                      image_url='https://catalog.test/W2.jpg'))
+            self.entry.responses.product_photos = lambda product, *_, **__: [dict(type='image', url=product['image_url'])]
+            self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+            self.send('البس وزن 96', ad=False)
+            _, parts = self.send(text, ad=False)
+            urls = [part.get('url') for part in parts if part.get('type') == 'image']
+            self.assertEqual(['https://catalog.test/W1.jpg'] if shown else [], urls, text)
+
+    def test_refused_drafts_still_state_the_counted_stock(self):
+        self.women(1, 0)
+        product = self.entry.load_catalog('khuyoot')
+        for text, told in (('قياس اكبر 3xl موجود؟', True), ('بس ذني اللوان', True), ('شكرا', False)):
+            part = Responses._stock_facts_part(dict(mode='continue', customer_message=text), product,
+                                               dict(focus_product_id='W1'), 'reply.size_label')
+            self.assertEqual(told, bool(part), text)
+            if part:
+                self.assertIn('أسود 3XL', part['text'].replace('اسود', 'أسود'))
+                self.assertIn('15 ألف', part['text'])
+        self.assertIsNone(Responses._stock_facts_part(
+            dict(mode='continue', customer_message='قياس 3xl موجود؟'), product, dict(focus_product_id='W1'), 'credit'))
+
     def test_asking_for_the_sold_out_pair_gets_the_truth(self):
         for counts, gone in (((1, 0), True), ((1, 1), False)):
             self.tearDown()

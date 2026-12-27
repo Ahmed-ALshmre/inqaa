@@ -96,6 +96,12 @@ _SHOW = r'(?:ا?دز(?:لي|يلي)|ارسل(?:ي|لي|يلي)|اشوف(?:هم|�
 SHOW_ME = re.compile(r'(?:(?:اي|نعم|انت|انتي|زين|طيب|بس|هم|ممكن|اريد|خل|خلي|خليني)\s+)*' + _SHOW
                      + r'(?:\s+(?:(?:خل|خلي|اريد)\s+)?(?:هم|هن|' + _SHOW + r'))*')
 
+# «اكدر اشوف القطع» / «صور مالتهن بلا زحمه» / «اريد اشوف كلشي اول»: any of our pictures, no model named.
+SEE_ANY = re.compile(
+    r'(?:(?:اكدر|اگدر|اقدر|ممكن|اريد|عيني|حبيبتي|بس|خل|خلي|اي|زين|طيب)\s+)*'
+    r'(?:' + _SHOW + r'|(?=(?:ال)?صور(?:\s|$)))(?:\s*(?:ال)?(?:قطع|صور|موديلات|موديلاتكم|كلشي|كلهن|متوفر))?'
+    r'(?:\s+(?:مالتهن|مالتكم|اول|كلهن|عدكم|عندكم|رجاء|لو\s+سمحت(?:ي)?|بلا\s+زحم[هة]|بدون\s+زحم[هة]))*')
+
 
 # «ممكن دزيه صوره» / «ممكن صورة التراك»: a picture request and nothing else.
 NAMED_PHOTO = re.compile(r'(?=.*(?:صور|اشوف(?:ه|ها)(?!\w)|وين(?:ه|ها)(?!\w)))(?:(?:ممكن|وين(?:ه|ها)|اريد|بس|اي|نعم|زين|عيني|حبيبتي|دزي?(?:ه|ها|لي|يلي)?|ارسلي?(?:ه|ها|لي)?|اشوف(?:ه|ها)?'
@@ -475,6 +481,20 @@ class Responses:
                     seen.add(key)
                     rows.append((product, photo))
         return rows[:limit], True
+
+    def _women_models(self, scope, catalog, *, limit=3):
+        """Stocked women's models that suit the weight already written; children need an age first."""
+        weight = next((float(told['value']) for text in consistency.customer_texts(self.store.db, scope.key, 12)
+                       if (told := product_variants.weight_answer(text)) and told.get('value')), None)
+        declined, rows = self.declined_models(scope, catalog), []
+        for product in child_size_index.rank_alternatives(self.store.db, scope.store, {
+                pid: p for pid, p in catalog.products.items() if pid not in declined and p.get('audience') == 'women'}, limit=12):
+            bounds = product_variants.weight_only_ranges(product)
+            if weight and bounds and not any(low <= weight <= high for low, high in bounds):
+                continue
+            if photo := (self.product_photos(product, [])[:1] or [None])[0]:
+                rows.append((product, photo))
+        return rows[:limit]
 
     @staticmethod
     def _offer_rows(rows, male):
@@ -2066,9 +2086,12 @@ class Responses:
             if rows:
                 return self.save(scope, key, reply_key, turn_id, snap['version'], self._offer_rows(
                     rows[:3], self._customer_gender(scope, current, messages) == 'male'))
+        see_any = any(SEE_ANY.fullmatch(line.strip(' .،!؟?')) for line in clean.split('\n'))
         if (product_unresolved and self.product_photos and not photo_prefix and not state.get('order_id')
-                and (SHOW_ME.fullmatch(clean) or (offered_photo and re.fullmatch(r'(?:اي|نعم|تمام|اوك|يا\s*ريت)', clean)))):
+                and (SHOW_ME.fullmatch(clean) or see_any or (offered_photo and re.fullmatch(r'(?:اي|نعم|تمام|اوك|يا\s*ريت)', clean)))):
             rows, known = self.options_for_need(scope, catalog, current, limit=4)
+            if not known and (rows := self._women_models(scope, catalog)):
+                known = True
             unseen = [(p, ph) for p, ph in rows if ph and ph.get('url') and ph['url'] not in sent_image_urls]
             male_show = self._customer_gender(scope, current, messages) == 'male'
             if known and unseen:
@@ -4616,10 +4639,13 @@ class Responses:
                 except (ValueError, DecisionUnavailable) as exc:
                     error = str(exc)
                     raise BackupFailed('primary_reply_failed_after_consultation') from exc
-        except BackupFailed:
+        except BackupFailed as rejected:
             recovered = self.recover_wording(context, catalog, strict, raw_parts=last_raw_parts, last_error=error)
             if recovered:
                 return recovered
+            if str(rejected) == 'primary_reply_failed_after_consultation' and (
+                    facts := self._stock_facts_part(context, catalog, state, error)):
+                return [facts]
             said = checkout.normalized(context.get('customer_message') or '')
             if (str(error or '').startswith('reply.booking') and context.get('mode') == 'continue'
                     and not state.get('order_id') and re.search(r'عنوان|(?<!\w)(?:ال)?رقم|موبايل|ثبت|حجز', said)
@@ -4648,6 +4674,27 @@ class Responses:
         if question == 'product' or context.get('progress', {}).get('product_unresolved'):
             raise DecisionUnavailable('product_reply_retryable') from failure
         raise DecisionRejected('writer_invalid_after_validation') from failure
+
+    @staticmethod
+    def _stock_facts_part(context, catalog, state, error):
+        """«قياس اكبر 3xl موجود؟» after every draft was refused: state what the warehouse counts, no «ثواني»."""
+        product = catalog.products.get(state.get('focus_product_id'))
+        said = checkout.normalized(context.get('customer_message') or '')
+        if (not product or not product.get('variant_stock') or context.get('mode') != 'continue' or state.get('order_id')
+                or not str(error or '').startswith(('reply.question', 'reply.size_label'))
+                or not re.search(r'لوان|(?<!\w)(?:ال)?لون|قياس|سايز|وزن|كيلو|\d?x+l|لارج|موجود|متوفر|باقي|خلص|سعر|شكد', said)
+                or product_albums.stock_state(product) != 'available'):
+            return None
+        sizes = {}
+        for row in variant_inventory.choices(product):
+            sizes.setdefault(row.get('color') or '', []).append(variant_inventory.friendly_size_label(row.get('size') or ''))
+        listed = '، '.join(' '.join(bit for bit in (color, ' و'.join(dict.fromkeys(filter(None, found)))) if bit)
+                          for color, found in sizes.items())
+        try:
+            price = customer_copy.chat_amount(pricing.terms(product)[1])
+        except (TypeError, ValueError):
+            return None
+        return dict(type='text', text=f'المتوفر من هالموديل حالياً: {listed}. وسعر القطعة {price} 🌷') if listed else None
 
     @staticmethod
     def _with_fit_note(parts, context):

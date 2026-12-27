@@ -780,6 +780,8 @@ class Entrypoint:
                 rec_f = json.loads(cached_fact[0])
                 if rec_f.get('missing_fact'):
                     return dict(rec_f, reply=dict(action='queued', parts=1))
+            if self._photo_colour_unknown(scope, event_id):
+                return self.handoff_service(scope, event_id, 'photo_colour_unmapped')
             reply=self.responses.prepare(scope,event_id,outcome)
             if reply['action']=='missing_fact':
                 return self.handoff_fact(scope,event_id,outcome['state_version'],reply)
@@ -955,6 +957,30 @@ class Entrypoint:
         self.store.enqueue_reply(scope, f'photo-resend:{event_id}', self.store.snapshot(scope)['version'],
                                  [*photos[:4], dict(type='text', text='هاي الصور مرة ثانية، وصلن هسه؟ 🌷')])
         return dict(action='continue', event_id=event_id, reply=dict(action='queued', parts=len(photos[:4]) + 1))
+
+    def _photo_colour_unknown(self, scope, event_id):
+        """The buyer keeps answering «يا لون؟» with our own picture, and the card never says which colour it shows."""
+        state = self.store.snapshot(scope)['data']
+        pid = state.get('focus_product_id')
+        product = self.load_catalog(scope.store).products.get(pid) if pid else None
+        if (not product or state.get('order_id') or product.get('image_colors')
+                or any(line.get('product_id') == pid and line.get('color') for line in state.get('cart') or [])):
+            return False
+        from .. import product_variants
+        if any(product_variants.requested(json.loads(row[0]).get('text') or '')['colors'] for row in self.store.db.execute(
+                "SELECT payload FROM sales_v2_events WHERE scope=? AND id<=? AND kind='message' AND actor='customer'"
+                ' ORDER BY id DESC LIMIT 3', (scope.key, event_id))):
+            return False
+        asked = [row[0] for row in self.store.db.execute(
+            """SELECT MIN(e.id) FROM sales_v2_outbox o JOIN sales_v2_events e
+               ON e.scope=o.scope AND o.reply_key LIKE '%:' || e.id
+               WHERE o.scope=? AND o.status='accepted' AND e.id<? AND json_extract(o.payload,'$.question_field') LIKE '%.color'
+               GROUP BY o.reply_key ORDER BY 1""", (scope.key, event_id))]
+        if len(asked) < (1 if (state.get('contact') or {}).get('phone') else 2):
+            return False
+        # The first such picture is answered with «اكتبيلي اللون»; only a later turn is stuck.
+        return any(asked[0] < int(key) < event_id and pid in (seen.get('product_ids') or [])
+                   for key, seen in (state.get('media_observations') or {}).items())
 
     def _promised_follow_up(self, scope, last=1):
         """Whether our last few words, within a day, promised to follow up a late order."""
