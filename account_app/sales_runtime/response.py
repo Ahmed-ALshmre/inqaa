@@ -1302,6 +1302,14 @@ class Responses:
                 )
             if 'delivery_time' in requested_fields(current) and policy.get('delivery_time'):
                 policy_line = f"{format_delivery_time(policy['delivery_time'])} {policy_line}"
+            # The advert's ready questions arrive together: answer the fee and the fabric as well.
+            fees_faq = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+            if 'delivery_fee' in requested_fields(current) and len(set(fees_faq.values())) == 1:
+                policy_line += f'\nالتوصيل {customer_copy.chat_amount(next(iter(fees_faq.values())))} لكل المحافظات.'
+            if focus_faq_prod and re.search(r'(?<!\w)(?:ال)?مواد\s+(?:ال)?مستخدم[هة]|(?<!\w)(?:ال)?(?:قماش|خام[هة])(?!\w)', clean):
+                fabric_faq = re.sub(r'^(?:ال)?(?:قماش|خام[هة])\s+', '', customer_copy.fact(focus_faq_prod.get('fabric') or ''))
+                if fabric_faq:
+                    policy_line += f'\nالقماش {fabric_faq}.'
             faq_parts = [dict(type='text', text=policy_line)]
             if focus_faq_prod and product_albums.stock_state(focus_faq_prod) == 'available':
                 nm_faq = customer_copy.fact(focus_faq_prod.get('product_name') or '') or 'الموديل'

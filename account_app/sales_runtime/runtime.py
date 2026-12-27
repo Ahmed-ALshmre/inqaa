@@ -1273,10 +1273,20 @@ class Runtime:
                         r'|ما\s*عندي\s*(?:اطفال|جهال|اولاد)|رايدت(?:ه|ها)\s*هدي[هة]|بس\s*هدي[هة]|ما\s*احتاج|مو\s*الي|مو\s*النا',
                         clean_u,
                     ))
+                    # «لا هذا المعروض نفسه» answers «يا لون»: the piece in the picture we sent, not a refusal.
+                    if re.search(r'^(?:لا\s+)?(?:اريد\s+|خلي\w*\s+)?(?:نفس\s+)?(?:هذا|هاي|هذي)?\s*(?:ال)?معروض[هة]?(?!\w)(?!\s*(?:ما|مو)\s)', clean_u):
+                        declines_u = False
+                        pictured = {part.get('color') for part in (json.loads(row[0]) for row in self.store.db.execute(
+                            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
+                            (scope.key,)).fetchall()) if part.get('type') == 'image'
+                            and part.get('product_id') == active_upsell['product_id']} - {None, ''}
+                        if len(pictured) == 1 and not active_upsell.get('selected_color'):
+                            active_upsell = dict(active_upsell, selected_color=pictured.pop())
                     gives_choice_u = bool(
                         not declines_u and (
                             product_variants.child_age(text_now) is not None
                             or direct_color(text_now)
+                            or active_upsell.get('selected_color') and 'معروض' in clean_u
                             or direct_clothing_size(text_now)
                             or product_variants.weight_answer(text_now)
                             or product_variants.requested(text_now)['colors']

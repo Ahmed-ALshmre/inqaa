@@ -1486,6 +1486,45 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual('order_follow_up', result.get('reason'), result)
         self.assertFalse(parts)
 
+    def add_on_after_booking(self):
+        self.start()
+        self.products[:] = [model('K1', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', 12000, colors='ازرق'),
+                            model('T9', 'تراك 3 قطع', 'tracksuits', 'children', 'من 6 الى 14 سنة', 16000, colors='رصاصي اسود')]
+        self.entry.responses.product_photos = lambda p, colors, **_: [dict(
+            type='image', url=p['image_url'], product_id=p['product_id'], color='رصاصي' if p['product_id'] == 'T9' else 'أزرق')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('K1')
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='K1', quantity=1, size='10 سنوات', color='أزرق', size_system='legacy'))])
+        self.send('اريد وحده عمر 10 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        result, parts = self.send('العنوان بغداد الكرادة قرب الساحة 07801234567', ad=False)
+        self.assertEqual('booked', result['action'], result)
+        self.assertIn('يا لون', self.text(self.send('حلو\nضيفيه', ad=False)[1]))
+
+    def test_the_shown_piece_itself_answers_the_colour_question(self):
+        self.add_on_after_booking()
+        result, parts = self.send('لا هذا المعروض نفسه\nهم عمر 11', ad=False)
+        self.assertNotIn('ولا يهم', self.text(parts))
+        self.assertIn('رصاصي', self.text(parts))
+        self.assertNotIn('اسود', self.text(parts).replace('أ', 'ا'))
+
+    def test_plain_no_still_declines_the_add_on(self):
+        for text in ('لا شكرا', 'لا ما اريد المعروض'):
+            with self.subTest(text):
+                self.tearDown()
+                self.setUp()
+                self.add_on_after_booking()
+                self.assertIn('ولا يهم', self.text(self.send(text, ad=False)[1]))
+
+    def test_ready_advert_questions_are_all_answered(self):
+        self.start()
+        self.focus_on('J1')
+        text = self.text(self.send('كم سعر التوصيل؟\nما هي المواد المستخدمة في صناعة الملابس؟\n'
+                                   'هل يمكنني استبدال المنتج إذا لم يناسب المقاس؟', ad=False)[1])
+        for words in ('تفحصين', 'التوصيل 5 آلاف', 'القماش قطن'):
+            self.assertIn(words, text)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
