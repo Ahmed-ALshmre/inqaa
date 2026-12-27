@@ -1578,6 +1578,18 @@ class ConversationTests(unittest.TestCase):
         self.send('شنو هسه', ad=False)
         self.assertTrue(any('order_follow_up' in reason for reason in self.reasons()))
 
+    def test_a_coat_is_not_the_city_of_kut(self):
+        from account_app.sales_runtime.contact import declarations
+        for text in ('كوت كروهات عدد اثنين عمر4سنه', 'كوت ولادي عمر 6', 'عدكم كوت اطفال'):
+            self.assertFalse(declarations(text, {}), text)
+        for text in ('كوت الحيدرية قرب الجامع', 'الكوت الموفقية', 'واسط كوت حي الربيع'):
+            self.assertEqual('واسط', declarations(text, {}).get('province'), text)
+
+    def test_checking_the_shipment_route_is_an_invented_contact(self):
+        from account_app.sales_runtime.response import _INVENTED_CONTACT_RE
+        self.assertTrue(_INVENTED_CONTACT_RE.search('هسة دا اشوف مسار الشحنة وابلغج بالتفاصيل'))
+        self.assertFalse(_INVENTED_CONTACT_RE.search('دا اشوف المتوفر لعمر 4 سنوات'))
+
     def test_shown_alternatives_are_not_denied_next_time(self):
         self.assertIn('قمصلة صوف', self.ask_ages())
         self.assertNotIn('ما متوفر بديل', self.text(self.send('هاي اريدها عمر 10 سنوات', ad=False)[1]))

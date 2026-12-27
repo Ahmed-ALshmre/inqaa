@@ -152,6 +152,16 @@ def checkout_declaration(text):
     return CHECKOUT_DONE_SUFFIX.sub('', CHECKOUT_ETA_SUFFIX.sub('', text)).rstrip(' .،,')
 
 
+_COAT_AFTER = re.compile(
+    r'\s+(?:ك(?:ا)?روهات|ولادي|بناتي|رجالي|نسائي|نسواني|اطفال|شتوي|فرو|جلد|جوخ|طويل|قصير|عمر|قياس|عدد|لعمر|'
+    r'اسود|ابيض|احمر|ازرق|اخضر|بني|جوزي|رصاصي|بيجي|وردي|نيلي)(?!\w)')
+
+
+def names_a_coat(clean, match):
+    """«كوت كروهات عدد اثنين عمر 4» is the garment; «كوت الحيدرية» and «الكوت» stay the city."""
+    return match.group() == 'كوت' and bool(_COAT_AFTER.match(clean, match.end()))
+
+
 def contact_fields(text, previous=None):
     """Extract declarations, never an address from a shipping question."""
     previous = previous or {}
@@ -188,6 +198,8 @@ def contact_fields(text, previous=None):
                 for m in re.finditer(pat, locality):
                     # "حي القادسية" is a common neighborhood in Tikrit/Baghdad/Karbala, not Al-Diwaniyah province.
                     if alias == "القادسية" and re.search(r'(?<!\w)حي\s+$', locality[:m.start()]):
+                        continue
+                    if names_a_coat(locality, m):
                         continue
                     province_hits.append((m.start(), canonical))
         if province_hits:
