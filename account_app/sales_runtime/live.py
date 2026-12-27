@@ -14,6 +14,7 @@ from .delivery import deliver_confirmation, deliver_replies
 from .entrypoint import Entrypoint
 from .gateway import BACKUP_MODEL, BackupGateway, DecisionGateway, WriterGateway
 from .intent import purchase_selected
+from .known_facts import update_known_facts
 from .orders import migrate_tasks
 from .purchase_signal import can_auto_resume
 from .preview import ImageObserver, media_input
@@ -226,6 +227,18 @@ def enroll(module, db, store_id, sender_id, channel, account_id, incoming_id):
         Store(db)._ensure(scope)
         db.execute("""UPDATE sales_v2_scopes SET data=json_set(data,'$.prior_conversation',json(?)) WHERE scope=?""",
                    (encode(context), scope.key))
+        # «6 سنة» written while the store's AI was off is still today's answer: do not ask it again.
+        since = (datetime.now(module.BAGHDAD_TZ) - timedelta(hours=24)).isoformat()
+        said = db.execute("""SELECT text FROM messages WHERE sender_id=? AND id<? AND direction='incoming'
+                             AND COALESCE(text,'')<>'' AND datetime(created_at)>=datetime(?) ORDER BY id DESC LIMIT 12""",
+                          (sender_id, incoming_id, since)).fetchall()
+        facts = {}
+        for row in reversed(said):
+            facts = dict(known_facts=update_known_facts(facts, row['text']))
+        children = (facts.get('known_facts') or {}).get('children')
+        if children:
+            db.execute("""UPDATE sales_v2_scopes SET data=json_set(data,'$.known_facts',json(?)) WHERE scope=?""",
+                       (encode(dict(children=children)), scope.key))
     return bool(cur.rowcount)
 
 

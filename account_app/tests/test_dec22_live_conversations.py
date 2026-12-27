@@ -1,6 +1,8 @@
 """Synthetic replays of the conversations that failed on 22 December (no customer data)."""
+import os
 import json
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from account_app import app as m, catalog_profile, checkout, child_availability, child_size_index, inbound_media, product_variants, sales_playbook
@@ -1536,6 +1538,22 @@ class ConversationTests(unittest.TestCase):
         for words in ('18 ألف', 'التوصيل 5 آلاف', 'قمصلة صوف'):
             self.assertIn(words, text)
 
+    def test_no_empty_offer_beside_a_held_piece(self):
+        self.start()
+        self.products[:] = [model('G9', 'قمصلة مطر', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000, colors='اخضر')]
+        self.entry.responses.product_photos = lambda p, colors, **_: [dict(
+            type='image', url=p['image_url'], product_id=p['product_id'])]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('G9')
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='G9', quantity=1, size='4 سنوات', color='أخضر', size_system='legacy'))])
+        self.send('احجزيلي وحده عمر 4 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        text = self.text(self.send('وياها قمصلة ولادي عمر سنتين اكو موديل حلو', ad=False)[1])
+        self.assertIn('ما متوفر بديل', text)
+        self.assertIn('نكمّللج حجز قمصلة مطر وحدها؟', text)
+        self.assertNotIn('شي ثاني', text)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]
@@ -1902,6 +1920,21 @@ class EnrollTests(unittest.TestCase):
 
     def test_note_from_a_switched_off_store_does_not_divert_the_chat(self):
         self.assertTrue(self.routed_with('AI متوقف (ai_globally_disabled); رسالة جديدة من الزبون تحتاج تدخل بشري'))
+
+    def test_age_written_while_the_store_was_off_is_known(self):
+        self.start_patch(patch.dict(os.environ, SALES_RUNTIME_MODE='all'))
+        stamp = datetime.now(m.BAGHDAD_TZ)
+        with m.app.app_context():
+            db = m.get_db()
+            for number, text, days in ((1, 'عمر 9 سنوات', 5), (2, '6سنة', 0)):
+                db.execute("INSERT INTO messages(sender_id,store_id,direction,message_type,text,created_at) "
+                           "VALUES(?,'khuyoot','incoming','text',?,?)",
+                           (self.sender, text, (stamp - timedelta(days=days, hours=1)).isoformat()))
+            db.commit()
+        self.incoming(10, 'لا ردت بنطرون ويا')
+        with m.app.app_context():
+            data = m.get_db().execute('SELECT data FROM sales_v2_scopes').fetchone()[0]
+        self.assertEqual([72], [child['age_months'] for child in json.loads(data)['known_facts']['children']])
 
     def test_real_staff_review_still_diverts(self):
         self.assertFalse(self.routed_with('خدمة مطلوبة: exchange_or_return'))

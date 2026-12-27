@@ -256,6 +256,18 @@ class Responses:
                 or consistency.thanks_hint([current, *reversed(said)])
                 or consistency.established_address(self.store.db, scope.key))
 
+    @staticmethod
+    def _held_piece_question(catalog, state, gender):
+        """Nothing else exists: «تحبين أشوفلج شي ثاني» then «نعم» asked for the address. Ask about the held piece."""
+        lines = state.get('cart') or []
+        if state.get('order_id') or not lines:
+            return ''
+        names = {customer_copy.fact((catalog.products.get(line['product_id']) or {}).get('product_name') or '') for line in lines}
+        end = 'ك' if gender == 'male' else 'ج'
+        if len(lines) == 1 and '' not in names:
+            return f'نكمّلل{end} حجز {names.pop()} وحدها؟'
+        return f'نكمّلل{end} حجز القطع اللي اختر{"ت" if gender == "male" else "تي"}ها؟'
+
     def _known_ages(self, scope):
         return consistency.known_ages(self.store.snapshot(scope)['data'].get('known_facts'),
                                       consistency.customer_texts(self.store.db, scope.key, 12))
@@ -1815,7 +1827,10 @@ class Responses:
                 no_alt_txt = ('حالياً ما متوفر عندي غير موديل يناسب هالطلب أخي 🌷 تحب أشوفلك خيار قريب؟'
                               if alt_gender == 'male'
                               else 'حالياً ما متوفر عندي غير موديل يناسب هالطلب عيوني 🌷 تحبين أشوفلج خيار قريب؟')
-                parts = [dict(type='text', text=no_alt_txt, question_field='product')]
+                held_q = self._held_piece_question(catalog, state, alt_gender)
+                if held_q:
+                    no_alt_txt = f'حالياً ما متوفر عندي غير موديل يناسب هالطلب 🌷 {held_q}'
+                parts = [dict(type='text', text=no_alt_txt, question_field='purchase_intent' if held_q else 'product')]
             return self.save(scope, key, reply_key, turn_id, snap['version'], parts[:5])
         addon = None
         if market['opportunity'] in {'clearance_addon', 'basket_addon'} and market['matches']:
@@ -1966,7 +1981,8 @@ class Responses:
                 near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
                 q_no = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_vis == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
                 return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
-                    type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} {q_no}',
+                    type='text', text=f'حالياً ما عدنا موديل متوفر بالضبط لهالعمر.{near_bit} '
+                                      f'{self._held_piece_question(catalog, state, g_vis) or q_no}',
                     question_field='product',
                 )])
         if product and not photo_prefix and not state.get('order_id'):
@@ -2599,8 +2615,10 @@ class Responses:
                         near_bit = f' أقرب عمر متوفر عدنا حالياً هو {nearest}.' if nearest else ''
                         src_nm = customer_copy.fact(product.get('product_name') or '') or 'هالموديل'
                         q_ao = 'تحب أشوفلك شي ثاني لهالعمر؟' if g_ao == 'male' else 'تحبين أشوفلج شي ثاني لهالعمر؟'
-                        txt_ao = f'{src_nm} مو ضمن قياساته عمر {product_variants.age_text(asked_age_y)}، وحالياً ما متوفر بديل بالضبط لهالعمر.{near_bit} {q_ao}'
-                        return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=txt_ao, question_field='product')])
+                        held_q = self._held_piece_question(catalog, state, g_ao)
+                        txt_ao = f'{src_nm} مو ضمن قياساته عمر {product_variants.age_text(asked_age_y)}، وحالياً ما متوفر بديل بالضبط لهالعمر.{near_bit} {held_q or q_ao}'
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                            type='text', text=txt_ao, question_field='purchase_intent' if held_q else 'product')])
                     alt_recs = choice_alternatives(catalog, age_fb)
                     can_send_alt = bool(self.product_photos and any(
                         self.product_photos(catalog.get(match['product_id']), [])
