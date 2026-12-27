@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 from . import checkout, delivery_state, zernio
 
 REASON = 'الموظف مكمّل الحجز بهاي المحادثة؛ الزبون كتب رسالة جديدة تحتاج رد الموظف'
-WINDOW_DAYS = 3
+WINDOW_DAYS = 7  # A sale staff confirmed in writing.
+UNCONFIRMED_DAYS = 3  # Only the silence after the number suggests staff took it.
 AI_OFF = ('ai_globally_disabled', 'store_ai_off')
 SHORT_SWITCH = timedelta(minutes=30)
 CONFIRMED = re.compile(
@@ -33,7 +34,7 @@ def is_closing(text):
 
 
 def _page_replies(db, store_id, sender_id, since, cutoff):
-    """What staff wrote in the Facebook app after `since` (last day at most), read only."""
+    """What staff wrote in the Facebook app after `since` (zernio.PAGE_REPLY_DAYS at most), read only."""
     try:
         row = db.execute('SELECT account_id FROM zernio_conversations WHERE sender_id=? AND store_id=?',
                          (sender_id, store_id)).fetchone()
@@ -75,6 +76,9 @@ def closed_by_staff(db, store_id, sender_id, incoming_id):
     confirmed = lambda text: bool(CONFIRMED.search(checkout.normalized(text)))
     if any(confirmed(r['text']) for r in replies):
         return True
+    page = _page_replies(db, store_id, sender_id, phone['created_at'], current['created_at'])
+    if any(map(confirmed, page)):
+        return True
     if any(r['sender_type'] != 'staff' for r in replies):
         return False  # The bot carried on after the number, so it knows this talk.
     keys = [hashlib.sha256(f"{store_id}:{sender_id}:{kind}:{r['id']}".encode()).hexdigest()  # ai_jobs.enqueue
@@ -82,14 +86,11 @@ def closed_by_staff(db, store_id, sender_id, incoming_id):
     marks = ','.join('?' * len(keys))
     results = [row[0] or '' for row in db.execute(
         f"SELECT result FROM ai_jobs WHERE sender_id=? AND dedupe_key IN ({marks})", (sender_id, *keys))]
-    page = _page_replies(db, store_id, sender_id, phone['created_at'], current['created_at'])
-    if any(map(confirmed, page)):
-        return True
     if not any(mark in result for result in results for mark in AI_OFF):
         return False
     # Off for a few minutes and nobody from staff wrote: the bot may still finish this sale.
     waited = datetime.fromisoformat(current['created_at']) - datetime.fromisoformat(phone['created_at'])
-    return bool(page) or waited >= SHORT_SWITCH
+    return waited <= timedelta(days=UNCONFIRMED_DAYS) and (bool(page) or waited >= SHORT_SWITCH)
 
 
 def guard(module, db, store_id, sender_id, incoming_id):

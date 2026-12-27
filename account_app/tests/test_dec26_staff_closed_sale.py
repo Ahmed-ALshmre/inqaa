@@ -92,6 +92,16 @@ class StaffClosedSaleTests(unittest.TestCase):
         self.assertFalse(self.closed())
         self.assertTrue(self.closed([STAFF_TEXT]))
 
+    def test_a_sale_staff_confirmed_days_ago_is_still_theirs(self):
+        self.booked_while_off(hours=80)
+        self.incoming(702, 'عيني شوكت توصلون الطلبية')
+        self.assertTrue(self.closed([STAFF_TEXT]))
+        self.assertFalse(self.closed(['شكد العمر؟']))  # Unconfirmed and older than three days.
+        with m.app.app_context():  # One wrong bot answer does not hand the sale back to the bot.
+            m.save_message(m.get_db(), self.sender, 'outgoing', 'text', 'المتوفر أحمر')
+        self.incoming(703, 'ما كلتو من الاول')
+        self.assertTrue(self.closed([STAFF_TEXT]))
+
     def test_new_number_is_not_a_staff_sale(self):
         self.booked_while_off()
         self.incoming(702, 'اريد قطعة ثانية 07801234567')

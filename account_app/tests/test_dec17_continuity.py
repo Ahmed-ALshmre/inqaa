@@ -189,6 +189,12 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual([msg['message']], [x[1] for x in zernio.external_page_replies(self.db, s, cutoff)])
             self.assertEqual([], zernio.external_page_replies(self.db,Scope('default',s.channel,s.account,s.sender),cutoff))
             get.assert_called_once()
+            asked = get.call_args.kwargs['params']
+            self.assertEqual(('desc', 100), (asked['sortOrder'], asked['limit']))  # Newest first, or long chats hide staff.
+            for days, seen in ((3, True), (8, False)):
+                late = f'2026-12-{17 + days}T14:00:00+03:00'
+                found = [x[1] for x in zernio.external_page_replies(self.db, s, late)]
+                self.assertEqual(seen, msg['message'] in found, days)
             get.side_effect = zernio.requests.Timeout()
             self.assertEqual([], zernio.external_page_replies(self.db,s,cutoff))
 

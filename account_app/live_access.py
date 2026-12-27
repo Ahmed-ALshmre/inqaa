@@ -402,7 +402,7 @@ def install(m):
         params = {'limit': limit}
         if account_id:
             params['accountId'] = account_id
-        for key in ('cursor', 'before', 'after'):
+        for key in ('cursor', 'before', 'after', 'sortOrder'):
             if request.args.get(key):
                 params[key] = request.args[key][:200]
         return _zernio_get('/inbox/conversations/' + quote(conversation_id, safe='') + '/messages', params)

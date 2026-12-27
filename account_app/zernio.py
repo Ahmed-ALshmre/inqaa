@@ -499,6 +499,9 @@ def event_time(value):
         raise ValueError('Invalid event timestamp')
 
 
+PAGE_REPLY_DAYS = 7  # Customers ask about a sale staff closed days ago.
+
+
 def external_page_replies(db, scope, cutoff):
     """Read recent page replies as context only. Never infer an order, consent or a human override."""
     token = os.environ.get('ZERNIO_API_KEY', '').strip()
@@ -515,7 +518,8 @@ def external_page_replies(db, scope, cutoff):
             return []
         end = datetime.fromisoformat(event_time(cutoff)).timestamp()
         response = requests.get(API_URL + '/inbox/conversations/' + quote(row[0], safe='') + '/messages',
-                                params={'accountId': scope.account, 'limit': 40},
+                                # The default order starts at the oldest message and hides what staff wrote last.
+                                params={'accountId': scope.account, 'limit': 100, 'sortOrder': 'desc'},
                                 headers={'Authorization': 'Bearer ' + token},
                                 timeout=(1, 2), allow_redirects=False)
         if not 200 <= response.status_code < 300:
@@ -527,7 +531,7 @@ def external_page_replies(db, scope, cutoff):
     except (sqlite3.Error, ValueError, TypeError, requests.RequestException):
         return []
     results = []
-    for msg in items[:40]:
+    for msg in items[:100]:
         if (not isinstance(msg, dict) or msg.get('direction') != 'outgoing' or msg.get('sentVia')
                 or msg.get('isDeleted') or msg.get('isAutomated') or msg.get('deletedAt')
                 or msg.get('conversationId', row[0]) != row[0] or msg.get('accountId', scope.account) != scope.account
@@ -540,7 +544,7 @@ def external_page_replies(db, scope, cutoff):
             when = datetime.fromisoformat(event_time(msg.get('createdAt'))).timestamp()
         except (ValueError, OverflowError, OSError):
             continue
-        if 0 < end - when <= 86400:
+        if 0 < end - when <= PAGE_REPLY_DAYS * 86400:
             results.append((when, text.strip()[:700]))
     return sorted(set(results))[-12:]
 
@@ -964,7 +968,7 @@ def sync_recent_staff_replies(module, db, store_id, sender_id, *, get=None):
     try:
         resp = http_get(
             API_URL + '/inbox/conversations/' + quote(row['conversation_id'], safe='') + '/messages',
-            params={'accountId': row['account_id'], 'limit': 20},
+            params={'accountId': row['account_id'], 'limit': 20, 'sortOrder': 'desc'},
             headers={'Authorization': 'Bearer ' + token},
             timeout=(2, 4),
             allow_redirects=False,
