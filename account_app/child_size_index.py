@@ -500,3 +500,27 @@ def top_seller_ids(db, store_id: str, days: int = 7, limit: int = 3) -> set:
     counts = _recent_sales_counts(db, store_id, days=days)
     return set(sorted(counts, key=lambda pid: -counts[pid])[:limit])
 
+
+def denied_but_sold(reply, products):
+    """Return (product, age_months) when a reply denies an age which the named model's card sells."""
+    def words(value):
+        return {re.sub(r'^(?:وال|ال)', '', w) for w in re.findall(r'\w+', checkout.normalized(value or ''))}
+
+    names = [(p, words(p.get('product_name'))) for p in products or []]
+    for clause in re.split(r'[.!؟?\n،]+', str(reply or '')):
+        text = checkout.normalized(clause)
+        if not re.search(r'(?<!\w)(?:ما|مو|غير)\s*(?:متوفر|موجود)|(?<!\w)(?:نفذ|خلص)', text):
+            continue
+        ages, said = product_variants.child_ages(clause), words(clause)
+        if len(ages) != 1:
+            continue
+        # Only a word which belongs to one model's name identifies it («كاروهات»), never «قمصلة».
+        named = [p for p, own in names if any(
+            len(w) > 3 and w in said and sum(w in other for _, other in names) == 1 for w in own)]
+        months = round(float(ages[0]) * 12)
+        asked = {variant_inventory.color_key(c) for c in product_variants.requested(clause)['colors']}
+        if (len(named) == 1 and product_albums.stock_state(named[0]) == 'available'
+                and asked <= {variant_inventory.color_key(c) for c in product_variants.colors(named[0].get('colors'))}
+                and available_for_age(named[0], months)):
+            return named[0], months
+    return None

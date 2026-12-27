@@ -1525,6 +1525,17 @@ class ConversationTests(unittest.TestCase):
         for words in ('تفحصين', 'التوصيل 5 آلاف', 'القماش قطن'):
             self.assertIn(words, text)
 
+    def test_age_alternatives_still_answer_price_and_delivery(self):
+        self.start()
+        self.products[:] = [model('G9', 'قمصلة مطر', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000),
+                            model('W9', 'قمصلة صوف', 'outerwear', 'children', 'من 8 الى 14 سنة', 16000)]
+        self.entry.responses.product_photos = lambda p, colors, **_: [dict(
+            type='image', url=p['image_url'], product_id=p['product_id'])]
+        self.focus_on('G9')
+        text = self.text(self.send('شكد السعر والتوصيل للحله عمر عشر سنوات', ad=False)[1])
+        for words in ('18 ألف', 'التوصيل 5 آلاف', 'قمصلة صوف'):
+            self.assertIn(words, text)
+
     def test_age_inside_the_written_range_is_not_refused(self):
         from account_app.sales_runtime.response import age_is_sold
         rows = [dict(size=f'{m} شهر', color='فستقي', quantity=1) for m in (96, 120, 132, 156)]

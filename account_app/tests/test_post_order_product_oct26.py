@@ -82,6 +82,35 @@ class PostOrderProductTests(unittest.TestCase):
         self.assertIsNone(self.m.pending_product_choice(self.db, self.sender))
         self.assertEqual(self.m.load_customer_products(self.db, self.sender)[0]['product_id'], 'P017')
 
+    def test_old_customer_is_never_told_a_sold_age_is_missing(self):
+        coat = dict(SET, product_id='P044', product_name='قمصلة كاروهات', category='قمصلة', colors='ازرق احمر',
+                    price='12000', sizes='من 4 الى 12 سنة', selection_mode='age')
+        self.products.append(coat)
+        wrong = 'والكوت الكاروهات لعمر 12 سنة للأسف ما متوفر حالياً. تحب القمصلة البني؟'
+        right = 'إي متوفر الكاروهات الأزرق لعمر 12 سنة وسعره 12 ألف.'
+        for replies, expected in (([wrong, right], 'متوفر الكاروهات'), ([wrong, wrong], '')):
+            with self.subTest(expected), patch.object(self.m, 'call_main_ai', side_effect=[
+                    dict(reply=text) for text in replies]) as model:
+                result = self.m.handle_post_order_message(self.db, dict(self.ev, text='اريد اللون النيلي'), {}, [],
+                                                          self.products, [], self.order)
+            self.assertEqual(model.call_count, 2)
+            self.assertIn(expected, result['reply'])
+            self.assertNotIn('ما متوفر', result['reply'])
+            self.assertEqual(result['meta']['needs_human'], not expected)
+        self.assert_order_unchanged()
+
+    def test_true_absence_and_invented_contact(self):
+        coat = dict(SET, product_id='P044', product_name='قمصلة كاروهات', colors='ازرق احمر',
+                    sizes='من 4 الى 12 سنة', selection_mode='age')
+        self.products.append(coat)
+        text = 'بخصوص طلبك تواصلنا مع القسم المختص حتى يتابعون. الكاروهات لعمر 14 سنة ما متوفر.'
+        with patch.object(self.m, 'call_main_ai', return_value=dict(reply=text)) as model:
+            result = self.m.handle_post_order_message(self.db, dict(self.ev, text='عمر 14'), {}, [],
+                                                      self.products, [], self.order)
+        self.assertEqual(model.call_count, 1)
+        self.assertNotIn('تواصلنا', result['reply'])
+        self.assertIn('ما متوفر', result['reply'])
+
     def test_webhook_analyzes_new_photo_even_when_an_order_already_exists(self):
         event = dict(self.ev, text='يعني هذا ماكو منه؟', image_url='https://images.test/customer-dress.jpg',
                      timestamp=0, postback=None, quick_reply=None, referral_source=None, referral_type=None)

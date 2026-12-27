@@ -8906,9 +8906,30 @@ def handle_post_order_message(db, ev, customer, history, products, customer_prod
             event, "image" if ev.get('image_url') else "text", customer, history, products, matched, image_result, instructions, rules,
             customer_products=customer_products, conversation_history=conversation_history,
         )
+        from account_app import child_size_index
+        denied = child_size_index.denied_but_sold(result.get('reply'), products)
+        if denied:
+            # «الكاروهات لعمر 12 ما متوفر» while its card sells that age: one corrected answer, else staff.
+            sold, months = denied
+            result = call_main_ai(
+                event, "image" if ev.get('image_url') else "text", customer, history, products, sold, image_result, instructions, rules,
+                fix_instruction=(f"{sold['product_name']} متوفر لعمر {product_variants.age_text(months / 12)}، "
+                                 f"ألوانه {sold.get('colors') or ''} وسعره {sold.get('price') or ''}. "
+                                 'لا تقل غير متوفر ولا تعرض موديلاً آخر.'),
+                customer_products=[sold], conversation_history=conversation_history,
+            )
+            if child_size_index.denied_but_sold(result.get('reply'), products):
+                result = {'reply': '', 'requires_human': True,
+                          'handoff_reason': 'الرد ينفي قياساً متوفراً ببطاقة المنتج'}
     reply = str(result.get("reply") or "").strip()
     if current_store_id() == baraah.STORE_ID:
         reply = product_variants.age_wording(reply)
+    # Nobody contacted the courier or the department from this path; keep the rest of the answer.
+    honest = [part for part in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', reply) if not re.search(
+        r'(?<!\w)(?:و|ف)?(?:تواصلنا|تواصلت|حجينا|حجيت|حچينا|حچيت)\s.{0,20}(?:قسم|مندوب|شرك[هة])', sales_strategy.normalized(part))]
+    if reply and ''.join(honest).strip() != reply:
+        reply = ''.join(honest).strip()
+        result = dict(result, reply=reply, reply_parts=[reply] if reply else [])
     if str(order.get('status') or 'new').lower() in {'new', 'pending', 'جديد'}:
         clean_reply = sales_strategy.normalized(reply)
         if re.search(r'(?<!\w)(?:جاهز[هة]?\s*(?:للشحن|يوصل)|انشحن|شحن[ات]ه|طلع\s*(?:للتوصيل|ويا\s*المندوب)|وصل\s*(?:للمندوب|لشركة))', clean_reply):

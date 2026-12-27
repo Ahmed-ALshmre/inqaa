@@ -2542,6 +2542,14 @@ class Responses:
                             body_q = child_fit.BODY_QUESTION_MALE if g_ao == 'male' else child_fit.BODY_QUESTION
                             fabric = customer_copy.fact(product.get('fabric')) if 'fabric' in requested else ''
                             lead = f'قماش {src_nm}: {fabric}. ' if fabric else ''
+                            fees_ao = policy.get('delivery_fee') if isinstance(policy.get('delivery_fee'), dict) else {}
+                            if 'delivery_fee' in requested and len(set(fees_ao.values())) == 1:
+                                try:
+                                    price_ao = f'{src_nm} سعره {customer_copy.chat_amount(pricing.terms(product)[1])} و'
+                                except Exception:
+                                    price_ao = ''
+                                lead += (price_ao if 'price' in requested else '') + (
+                                    f'التوصيل {customer_copy.chat_amount(next(iter(fees_ao.values())))}. ')
                             txt_ao = lead + (f'لعمر {product_variants.age_text(asked_age_y)} عدنا بدائل متوفرة: {"، ".join(alt_bits)} 🌷 '
                                       f'وإذا تريدين {src_nm} نفسه، {body_q}')
                             self._register_fit_question(scope, product, current)
