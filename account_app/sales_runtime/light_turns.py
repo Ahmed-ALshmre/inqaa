@@ -26,6 +26,8 @@ _PING_RE = re.compile(
 _BOOKING_OFFER_RE = re.compile(r'(?<!\w)(?:ا|ن)(?:ثبت|حجز)\w*[^.؟?\n]*[؟?]\W*$')
 _PRICE_MENTION_RE = re.compile(r'\d+\s*(?:ألف|الف|آلاف|الاف|دينار)|سعر|المجموع|الحساب|توصيل')
 
+_WEIGHT_MISFIT_RE = re.compile(r'(?<!\w)(?:ما|مي)\s*(?:يرهم|يلبس|ينلبس|يناسب|ترهم|تلبس|تناسب)[^.؟?\n]{0,20}(?:وزن|كيلو)')
+
 
 def offers_booking(text):
     """«تحبين أثبتلج الحجز؟»: a yes to it means booking, never «which model?»."""
@@ -192,6 +194,11 @@ def build_light_reply(kind: str, state: dict, catalog, *, last_reply: dict | Non
     if kind == 'ack':
         if (state or {}).get('order_id'):
             text = 'تمام أخي، بالخدمة بأي وقت 🌷' if male else 'تمام حبيبتي، بالخدمة بأي وقت 🌷'
+            return [dict(type='text', text=text, light_turn='ack')]
+        if _WEIGHT_MISFIT_RE.search(checkout.normalized(last_text)):
+            # «ما يرهم لوزن 140» then «تمام»: there is nothing to book, so no colour or phone question.
+            text = ('تدلل أخي 🌷 وإذا عجبك موديل ثاني دزلي صورته وأگلك إذا يلبس وزنك.' if male
+                    else 'تدللين حبيبتي 🌷 وإذا عجبج موديل ثاني دزيلي صورته وأگلج إذا يلبس وزنج.')
             return [dict(type='text', text=text, light_turn='ack')]
         price_shown = bool(
             last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}

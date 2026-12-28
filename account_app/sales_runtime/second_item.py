@@ -333,6 +333,29 @@ def colours_per_age(text) -> dict:
     return said
 
 
+_CHILD_OR_AGE_RE = re.compile(
+    r'(?<!\w)[وفبل]{0,2}(?:ال|لل)?(?:(?P<girls>بنت|بنتي|بنيتي|بنوت[هة]|بنوتي|بناتي|فتا[هة])|(?P<boys>ولد|ولدي|ابني|ولادي|صبي))(?!\w)'
+    r'|(?<![\d.])(?P<age>\d{1,2}(?:\.\d+)?)(?![\d.])')
+
+
+def audience_per_age(text) -> dict:
+    """«بنت عمر ٧ وولد عمر ١٠» → {7.0: 'girls', 10.0: 'boys'}; anything less clear → {}."""
+    ages = product_variants.child_ages(text)
+    found = [(hit.lastgroup, hit['age']) for hit in _CHILD_OR_AGE_RE.finditer(checkout.normalized(text))]
+    if len(ages) != 2 or len(found) != 4:
+        return {}
+    first, second = (found[0], found[1]), (found[2], found[3])
+    said = {}
+    for pair in (first, second):
+        numbers = [float(number) for kind, number in pair if kind == 'age']
+        kinds = [kind for kind, _ in pair if kind != 'age']
+        if len(numbers) != 1 or len(kinds) != 1:
+            return {}
+        said[numbers[0]] = kinds[0]
+    same_order = (first[0][0] == 'age') == (second[0][0] == 'age')
+    return said if same_order and set(said) == set(map(float, ages)) and len(set(said.values())) == 2 else {}
+
+
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
                              gender: str = 'female', wanted=(), shown=()) -> list[dict] | None:
@@ -361,25 +384,24 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
     ages = ages[:2]
     age_months_list = [round(float(a) * 12) for a in ages]
+    children = {round(age * 12): kind for age, kind in audience_per_age(text).items()}
 
     def pick_one(source, products, months):
-        if source and child_size_index.available_for_age(source, months, cm_map=cmap):
+        audience = children.get(months, '')
+        if (source and child_size_index.available_for_age(source, months, cm_map=cmap)
+                and child_size_index._effective_audience(source) in {'', 'children', audience or child_size_index._effective_audience(source)}):
             return source
         return next(iter(child_size_index.rank_alternatives(
-            db, store_id, products, source_product=source, age_months=months, limit=1, cm_map=cmap) or []), None)
+            db, store_id, products, source_product=source, age_months=months, audience=audience,
+            limit=1, cm_map=cmap) or []), None)
 
     def pick(source, products):
         chosen = []
         for am in age_months_list:
-            if source and child_size_index.available_for_age(source, am, cm_map=cmap):
-                chosen.append((am, source))
-                continue
-            alts = child_size_index.rank_alternatives(
-                db, store_id, products, source_product=source, age_months=am, limit=1, cm_map=cmap,
-            )
-            if not alts:
+            found = pick_one(source, products, am)
+            if not found:
                 return None
-            chosen.append((am, alts[0]))
+            chosen.append((am, found))
         return chosen
 
     if not pairs and wanted and not (product and is_garment(product, wanted)):

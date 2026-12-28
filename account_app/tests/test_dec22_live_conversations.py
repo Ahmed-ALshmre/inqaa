@@ -14,6 +14,7 @@ from account_app.sales_runtime.intent import exchange_or_return_request, prepurc
 from account_app import sales_answers
 from account_app.sales_runtime import contact as contact_rules, intent as intent_rules, negotiation
 from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_copy, validate_fulfillment
+from account_app.sales_runtime.light_turns import build_light_reply
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME, Responses, honest_follow_up, refused_order_complaint
 from account_app.sales_runtime.second_item import _SINGLE_RE, leaves_upsell
@@ -1690,6 +1691,38 @@ class ConversationTests(unittest.TestCase):
         _, parts = self.send('يلبس وزن 90', ad=False)
         self.assertNotIn('لهالعمر', ' '.join(part.get('text', '') for part in parts))
 
+    def test_insisting_on_the_sold_out_dress_is_answered(self):
+        self.replay(store='khuyoot')
+        self.products[:] = [dict(p, store_id='khuyoot') for p in CATALOG]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+        self.entry.responses.product_photos = lambda product, *_, **__: [dict(type='image', url=product['image_url'])]
+        class Writer:
+            structured_sales = True
+
+            def __call__(self, context):
+                return [dict(type='text', text='حياتي الفستان مخلص لعمر 6 سنوات.')]
+
+            def repair(self, context, parts, error):
+                return self(context)
+
+        self.entry.responses.writer = Writer()
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['D1'], latest_match='D1', product_id='D1')
+        self.send('شكد السعر', kind='image', refs=['a'], ad=False)
+        self.send('عمر 6 سنوات', ad=False)
+        out, parts = self.send('فستان\nكلبي', ad=False)
+        self.assertEqual('continue', out['action'])
+        self.assertIn('مخلص', ' '.join(part.get('text', '') for part in parts))
+
+    def test_okay_after_no_size_for_the_weight_asks_no_colour(self):
+        self.women(1, 1)
+        catalog = self.entry.load_catalog('khuyoot')
+        state = dict(cart=[dict(line_id='l1', product_id='W1', size='3XL')], contact={}, checkout_prompt=True)
+        for last, closed in (('فأكيد ما يرهم لوزن 140 كيلو .', True), ('قياس 3XL يرهم لوزن 90 كيلو.', False)):
+            for gender in ('male', 'female'):
+                part = build_light_reply('ack', state, catalog, last_reply=dict(text=last), gender=gender)[0]
+                self.assertEqual(closed, 'لون' not in part['text'] and not part.get('question_field'), last)
+
     def test_refused_drafts_still_state_the_counted_stock(self):
         self.women(1, 0)
         product = self.entry.load_catalog('khuyoot')
@@ -2156,6 +2189,23 @@ class AgeTests(unittest.TestCase):
             self.assertEqual(child_size_index.parse_age_range(text),
                              child_size_index.parse_age_range(text + ' وزنه 90'), text)
             self.assertIsNotNone(child_size_index.parse_age_range(text), text)
+
+    def test_a_boy_is_not_offered_the_girls_set(self):
+        from types import SimpleNamespace
+        from account_app.sales_runtime.second_item import audience_per_age, build_two_children_parts
+        girls = model('G1', 'طقم بناتي احمر', 'sets', 'girls', 'من 4 الى 10 سنة', 19000)
+        boys = model('B1', 'تراك ولادي', 'tracksuits', 'boys', 'من 6 الى 12 سنة', 15000)
+        for text in ('اريد ملابس لفتاة بعمر 7 سنوات وولد بعمر 10 سنوات', 'البنت اريد لعمر 7 سنوات\nواريد لولد عمر 10 سنوات',
+                     '7 سنوات بنت و 10 سنوات ولد'):
+            self.assertEqual({7.0: 'girls', 10.0: 'boys'}, audience_per_age(text), text)
+            with m.app.app_context():
+                both = build_two_children_parts(m.get_db(), 'baraah-kids', SimpleNamespace(products={'G1': girls, 'B1': boys}), None, text)
+                alone = build_two_children_parts(m.get_db(), 'baraah-kids', SimpleNamespace(products={'G1': girls}), None, text)
+            self.assertIn('لعمر 10 سنوات (تراك ولادي)', both[-1]['text'])
+            self.assertIn('لعمر 7 سنوات (طقم بناتي احمر)', both[-1]['text'])
+            self.assertIsNone(alone)
+        for text in ('عمر 7 سنوات و 10 سنوات', 'بنت عمر 7 سنوات و 10 سنوات', 'بنات 7 سنوات و 10 سنوات'):
+            self.assertEqual({}, audience_per_age(text), text)
 
 
 class EnrollTests(unittest.TestCase):

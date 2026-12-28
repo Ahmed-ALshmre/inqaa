@@ -4990,7 +4990,8 @@ class Responses:
                 elif err_txt.startswith('reply.delivery_fee') and context.get('amounts', {}).get('delivery_fee'):
                     for p in cleaned:
                         p['text'] = re.sub(r'(?:ال)?توصيل\s+(?:مجاني|بلاش)', 'التوصيل مو مجاني، أجوره {{delivery_fee}}', p['text'])
-                elif fallback_ask and err_txt.startswith(('reply.next_step', 'reply.question')):
+                elif fallback_ask and err_txt.startswith(('reply.next_step', 'reply.question',
+                                                          'reply.alternative: never send a bare')):
                     for p in cleaned:
                         p['text'] = re.sub(r'[؟?]+', '.', p['text']).strip()
                     if len(cleaned) >= 5:
@@ -4999,6 +5000,14 @@ class Responses:
         try:
             return self.validate_parts(cleaned, context, catalog, strict)
         except ValueError as exc:
+            if question is None and str(exc).startswith('reply.alternative: never send a bare'):
+                # «مخلص» is refused without a question while this turn may not ask one: offer more in a statement.
+                more = ('وإذا تحب موديلات ثانية متوفرة، گلي وأدزلك صورها 🌷' if context.get('customer_gender') == 'male'
+                        else 'وإذا تحبين موديلات ثانية متوفرة، گوليلي وأدزلج صورها 🌷')
+                try:
+                    return self.validate_parts([*cleaned[:3], dict(type='text', text=more)], context, catalog, strict)
+                except ValueError:
+                    return None
             if question is not None or not str(exc).startswith('reply.question'):
                 return None
         # Nothing may be asked now: keep what the draft states and drop only its questions.
