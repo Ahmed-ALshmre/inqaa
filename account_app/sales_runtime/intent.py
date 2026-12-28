@@ -378,6 +378,25 @@ def accepts_purchase_prompt(state, reply):
             and bool(state['cart']) and reply.get('cart_key') == digest(state['cart']))
 
 
+def recapped_line(state, reply):
+    """«قطعة وحدة لون جوزي قياس 3XL.» then «اي»: the customer confirms that exact piece."""
+    said = normalized(reply.get('text') or '')
+    if len(state['cart']) != 1 or not complete_choice(state) or reply.get('question_field') or re.search(r'[؟?]', said):
+        return False
+    line = state['cart'][0]
+    size = normalized(str(line.get('size') or ''))
+    return bool(line.get('color') and size and normalized(line['color']) in said and size in said
+                and not re.search(r'مخلص|غير\s+متوفر|ما\s*(?:متوفر|يرهم|يلبس)', said))
+
+
+def takes_single_piece(state, reply, text):
+    """«تضيفين قطعة ثانية لو نثبت وحدة بس؟» answered «وحدة بس»: book that one."""
+    clean = normalized(text)
+    return bool(reply.get('second_item_offer') and len(state['cart']) == 1 and state['cart'][0].get('quantity') == 1
+                and complete_choice(state) and re.search(r'(?<!\w)و?(?:وحد[هة]|واحد[هة]|قطع[هة])(?!\w)', clean)
+                and not re.search(r'[؟?]|(?<!\w)(?:شكد|اشكد|بيش|شنو|ثاني[هة]?|لو|اذا|غير|ما)(?!\w)', clean))
+
+
 def complete_choice(state):
     return bool(state['cart']) and all(
         line.get('color') and (line.get('size_system') == 'none' or line.get('size')
@@ -420,7 +439,7 @@ def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, con
     reply = last_reply or {}
     purchase_prompt = accepts_purchase_prompt(state, reply)
     confirmed_purchase = bool(is_confirmation(text) and state['cart'] and (
-        state.get('purchase_event') or purchase_prompt))
+        state.get('purchase_event') or purchase_prompt or recapped_line(state, reply)))
     corrected = color_correction(value)
     fit_preference = re.search(r'(?<!\w)(?:خلي|اريد(?:ه|ها)?)\s+(?:(?:ال)?قياس\s+)?(?:كبير|اكبر|راهي|واسع)', value)
     weight_question = reply.get('text', '') if reply.get('question_field', '').endswith('.weight_kg') else ''
@@ -504,7 +523,7 @@ def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, con
         and not purchase_declined(value)
         and not re.search(r'متوفر|موجود|اكو|قماش|خام[هة]|صور|الوان|طول', value)
     )
-    if (confirmed_color_correction or purchase_selected(text) or contextual or declared
+    if (confirmed_color_correction or purchase_selected(text) or takes_single_piece(state, reply, text) or contextual or declared
             or confirmed_purchase or answered_with_details or full_details_booking or completed_after_contacts):
         state['purchase_event']=event_id
     return False

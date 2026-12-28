@@ -1766,6 +1766,29 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual('continue', out['action'])
         self.assertIn('للدوام', self.text(parts))
 
+    def test_one_piece_then_yes_asks_for_the_address(self):
+        for answer, buys in (('لا رايده\nهذه\nقطعه', True), ('وحدة بس', True), ('لا شكرا ما اريد', False)):
+            self.tearDown()
+            self.setUp()
+            self.women(2, 2)
+            asked = []
+            self.entry.responses.product_photos = lambda product, *_, **__: [dict(type='image', url=product['image_url'])]
+            self.entry.responses.writer = lambda c: asked.append(c.get('question_field')) or [
+                dict(type='text', text='تدللين عيوني، قطعة وحدة لون جوزي قياس 3XL.')]
+            self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+            self.send('مرحبا', kind='image', refs=['a'], ad=False)
+            self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                product_id='W1', quantity=1, size='3XL', color='جوزي'))])
+            self.assertTrue(self.send('٣اكسات', ad=False)[1][-1].get('second_item_offer'))
+            self.decide.return_value = dict(intent='continue')
+            asked.clear()
+            self.send(answer, ad=False)
+            self.assertEqual(['contact.details' if buys else None], asked, answer)
+        for text, recap in (('تدللين عيوني، قطعة وحدة لون جوزي قياس 3XL.', True), ('قياس 3XL لون جوزي مخلص.', False),
+                            ('تدللين عيوني.', False)):
+            line = dict(product_id='W1', quantity=1, size='3XL', color='جوزي')
+            self.assertEqual(recap, intent_rules.recapped_line(dict(cart=[line]), dict(text=text)), text)
+
     def test_refused_drafts_still_state_the_counted_stock(self):
         self.women(1, 0)
         product = self.entry.load_catalog('khuyoot')
