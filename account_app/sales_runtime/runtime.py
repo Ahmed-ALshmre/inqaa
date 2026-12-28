@@ -16,7 +16,7 @@ from .contact import (capture as capture_contact, checkout_followup, checkout_in
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, missing_second_child
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, only_the_booked_piece, points_without_naming, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1318,6 +1318,11 @@ class Runtime:
                         r'|ما\s*عندي\s*(?:اطفال|جهال|اولاد)|رايدت(?:ه|ها)\s*هدي[هة]|بس\s*هدي[هة]|ما\s*احتاج|مو\s*الي|مو\s*النا',
                         clean_u,
                     ))
+                    offered_u = catalog.products[active_upsell['product_id']]
+                    declines_u = declines_u or only_the_booked_piece(text_now, state['cart'], offered_u)
+                    if points_without_naming(text_now) and not moved_on:
+                        return dict(action='continue', state_version=snap['version'], post_booking_upsell_reply=dict(
+                            active_upsell, order_id=state['order_id'], unclear=True))
                     # «لا هذا المعروض نفسه» answers «يا لون»: the piece in the picture we sent, not a refusal.
                     if re.search(r'^(?:لا\s+)?(?:اريد\s+|خلي\w*\s+)?(?:نفس\s+)?(?:هذا|هاي|هذي)?\s*(?:ال)?معروض[هة]?(?!\w)(?!\s*(?:ما|مو)\s)', clean_u):
                         declines_u = False

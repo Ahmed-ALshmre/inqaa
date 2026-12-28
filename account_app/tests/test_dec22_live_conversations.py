@@ -997,6 +997,26 @@ class ConversationTests(unittest.TestCase):
         self.entry.media = lambda *_: dict(status='matched', product_ids=[pid], latest_match=pid, product_id=pid)
         return self.send(text, kind='image', refs=[pid], ad=False)
 
+    def test_only_the_booked_colour_refuses_the_add_on(self):
+        def offered():
+            self.booked_green_with_a_black_one_in_stock()
+            self.products.append(dict(self.products[1], product_id='T1', product_name='سوت', colors='جوزي، احمر', price='17000'))
+            order = self.db.execute('SELECT id FROM orders').fetchone()[0]
+            self.seed('شوفي وياج (سوت) بلون (جوزي، أحمر)، تحبين أضيفه ويا شحنتج ويا لون تفضلين؟',
+                      post_booking_upsell=dict(order_id=order, product_id='T1', price_iqd=17000))
+        for turns in (('نعم بس اخضر',), ('بس الاخضر',), ('هذا ردت', 'نعم بس اخضر')):
+            with self.subTest(turns=turns):
+                offered()
+                for message in turns:
+                    result, parts = self.send(message, ad=False)
+                    self.assertEqual('continue', result.get('action'), result)
+                    if message == 'هذا ردت':
+                        self.assertRegex(self.text(parts), 'بس قمصلة خضراء.*المسجل، لو .*نضيف وياه سوت؟')
+                self.assertIn('طلبج الأول مثبت كما هو', self.text(parts))
+        offered()
+        self.send('هذا ردت', ad=False)
+        self.assertNotIn('طلبج الأول مثبت كما هو', self.text(self.send('ضيفيه بس الاحمر', ad=False)[1]))
+
     def test_a_picture_of_another_piece_after_booking_asks_instead_of_guessing(self):
         for words in ('هاي ردت', 'عمري اريد هاي سوده', 'نفس هاي'):
             for answer, said in (('بدالها', 'تبديل'), ('وياها', 'إضافة')):

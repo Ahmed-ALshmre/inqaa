@@ -525,6 +525,20 @@ def wants_other_colour(text):
                              re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(text)).strip()))
 
 
+def only_the_booked_piece(text, cart, offered):
+    """«نعم بس اسود» after our add-on, when black is the booked piece and not a colour of the add-on."""
+    named = set(product_variants.requested(text)['colors'])
+    booked = {color for line in cart for color in product_variants.colors(str(line.get('color') or ''))}
+    return bool(named and named <= booked - set(product_variants.colors(offered.get('colors')))
+                and re.search(r'(?<!\w)(?:بس|فقط)(?!\w)', checkout.normalized(text)))
+
+
+def points_without_naming(text):
+    """«هذا ردت» under the add-on's picture: the booked piece or the new one, only the customer knows."""
+    return bool(re.fullmatch(r'(?:هذا|هاي|هاذا|هاذ|هذي)\s+(?:ا?ردت\w*|اللي\s+ا?ردت\w*)', re.sub(
+        r'[^\w\s]', '', checkout.normalized(text)).strip()))
+
+
 def leaves_upsell(text, product, last_reply):
     """True when this message is not an answer to the add-on offered after booking."""
     clean = checkout.normalized(text)

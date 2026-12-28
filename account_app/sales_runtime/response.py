@@ -1090,6 +1090,13 @@ class Responses:
             g_u = self._customer_gender(scope, raw_u_txt)
             up_prod = catalog_u.products.get(up['product_id']) or {}
             up_name = customer_copy.fact(up_prod.get('product_name') or '') or 'الموديل'
+            if up.get('unclear'):
+                pieces = ' و'.join(f"{i.get('product_name') or 'القطعة'} {i.get('color') or ''}".strip()
+                                   for i in verified_order(self.store.db, scope, up['order_id'])['items'])
+                you = ('تقصد', 'تريد') if g_u == 'male' else ('تقصدين', 'تريدين')
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f'{you[0]} بس {pieces} المسجل، لو {you[1]} نضيف وياه {up_name}؟',
+                    post_booking_upsell={k: v for k, v in up.items() if k != 'unclear'})])
             if up.get('declined'):
                 txt = ('ولا يهمك أخي، طلبك الأول مثبت كما هو وبالعافية مقدماً 🌷'
                        if g_u == 'male'
