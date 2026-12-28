@@ -1723,6 +1723,49 @@ class ConversationTests(unittest.TestCase):
                 part = build_light_reply('ack', state, catalog, last_reply=dict(text=last), gender=gender)[0]
                 self.assertEqual(closed, 'لون' not in part['text'] and not part.get('question_field'), last)
 
+    def test_choosing_the_other_garment_leaves_the_advertised_one(self):
+        self.replay(store='khuyoot')
+        self.products[:] = [dict(p, store_id='khuyoot') for p in (
+            model('J', 'قمصلة كاروهات', 'outerwear', 'children', 'من 4 الى 12 سنة', '12000 قطعتين ب 20000',
+                  colors='ازرق احمر', size_system='legacy', ad_ids=['ad-audit']),
+            model('A', 'تراك 3 قطع', 'tracksuits', 'children', 'من 6 الى 14 سنة', 16000, colors='رصاصي اسود', size_system='legacy'),
+            model('B', 'تراك ولادي بناتي', 'sets', 'boys', 'من 5 الى 13 سنة', '12000 قطعتين ب 20 الف', colors='رصاص فستقي', size_system='legacy'))]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+        self.entry.responses.product_photos = lambda product, *_, **__: [dict(type='image', url=product['image_url'])]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='التراكات قياس 13 سنة، تراك 3 قطع لو الولادي البناتي؟')]
+        self.send('عمر البنية ثلاثة عشر')
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='B', quantity=1, size='13 سنوات', size_system='legacy'))])
+        self.send('نعم تراك بناتي راهي قياس عمر 13سنة', ad=False)
+        self.assertEqual('B', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
+        self.decide.return_value = dict(intent='continue')
+        _, parts = self.send('اريد اللون الاسود هذي الالوان ماترهم للمدرسة', ad=False)
+        self.assertNotIn('قمصلة كاروهات', self.text(parts))
+        self.assertIn('تراك 3 قطع', self.text(parts))
+
+    def test_a_correct_but_long_draft_is_shortened_not_stalled(self):
+        self.replay(store='khuyoot')
+        self.products[:] = [dict(p, store_id='khuyoot') for p in CATALOG]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+
+        class Writer:
+            structured_sales = True
+
+            def __call__(self, context):
+                return [dict(type='text', text='القمصلة شتوية ومرتبة للدوام كل يوم. ' + ' '.join(
+                    f'والتراك مريح للبيت وقماشه ناعم ويتحمل الغسل الكثير نقطة {word}.' for word in
+                    'اولى ثانية ثالثة رابعة خامسة سادسة سابعة ثامنة تاسعة عاشرة'.split()))]
+
+            def repair(self, context, parts, error):
+                return self(context)
+
+        self.entry.responses.writer = Writer()
+        out, parts = self.send('اريد قمصلة للدوام وتراك للبيت', ad=False)
+        self.assertEqual('continue', out['action'])
+        self.assertIn('للدوام', self.text(parts))
+
     def test_refused_drafts_still_state_the_counted_stock(self):
         self.women(1, 0)
         product = self.entry.load_catalog('khuyoot')

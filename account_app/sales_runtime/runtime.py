@@ -15,7 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, leaves_upsell, missing_second_child
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -2298,6 +2298,14 @@ class Runtime:
                             state['focus_product_id'] = reference['product_id']
                             if not same_verified_focus:
                                 state['focus_source'] = reference['source']
+                        kinds = [] if media or state.get('order_id') or keep_draft else catalog_profile.query_types(text_now)
+                        in_focus = catalog.products.get(state.get('focus_product_id'))
+                        if kinds and in_focus and not is_garment(in_focus, kinds):
+                            # «نعم تراك بناتي» while an advertised jacket is in focus: follow the model just put in the cart.
+                            picked = {line['product_id'] for line in state['cart']}
+                            chosen = {(c.get('values') or {}).get('product_id') for c in plan.get('changes') or []} & picked
+                            if len(picked) == len(chosen) == 1 and is_garment(catalog.products.get(min(chosen)) or {}, kinds):
+                                state.update(focus_product_id=min(chosen), focus_source='presentation')
                         if pending_id and (reference['status'] in {'known', 'multiple'} or len(pair) == 2 or album_ids):
                             state['resolved_photo_event'] = pending_id
                         if size_label_for:

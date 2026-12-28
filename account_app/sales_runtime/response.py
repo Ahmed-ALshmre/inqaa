@@ -5008,6 +5008,23 @@ class Responses:
                     return self.validate_parts([*cleaned[:3], dict(type='text', text=more)], context, catalog, strict)
                 except ValueError:
                     return None
+            if str(exc).startswith('reply.length: shorten'):
+                # Correct but too long, three times over: keep whole sentences from the start, and the closing question.
+                pieces = [piece.strip() for part in cleaned for piece in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', part['text']) if piece.strip()]
+                ending = [pieces.pop()] if pieces and question is not None and re.search(r'[؟?]\W*$', pieces[-1]) else []
+                if question is not None and not ending and fallback_ask:
+                    ending = [fallback_ask]
+                while pieces:
+                    pieces.pop()
+                    if len(' '.join(pieces).split()) < 4:
+                        return None
+                    try:
+                        return self.validate_parts([dict(type='text', text=text) for text in (
+                            ' '.join(pieces), *ending)], context, catalog, strict)
+                    except ValueError as shorter:
+                        if not str(shorter).startswith(('reply.length', 'reply.layout')):
+                            return None
+                return None
             if question is not None or not str(exc).startswith('reply.question'):
                 return None
         # Nothing may be asked now: keep what the draft states and drop only its questions.
