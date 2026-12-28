@@ -42,7 +42,8 @@ def courier_took_it_back(clean):
 class Entrypoint:
     def __init__(self, db, load_products, delivery_fee, decide, confirmation=CONFIRMATION,
                  media=None, writer=None,policy_loader=None,backup=None,allow_write=None,on_booking=None,
-                 text_reference=None, product_photos=None, on_photo_focus=None, history_loader=None):
+                 text_reference=None, product_photos=None, on_photo_focus=None, history_loader=None,
+                 reviewer=None, customer_photo=None):
         self.store = Store(db)
         from .catalog_answers import enrich
         self.load_catalog = lambda store: Catalog(
@@ -61,7 +62,8 @@ class Entrypoint:
         from .response import Responses
         self.responses = Responses(self.store,self.load_catalog,writer,self.policy_loader,backup=backup,
                                     product_photos=product_photos, history_loader=history_loader,
-                                    allow_write=allow_write) if writer else None
+                                    allow_write=allow_write, reviewer=reviewer,
+                                    customer_photo=customer_photo) if writer else None
         self.checkout_net = CheckoutNet(self.store, self.load_catalog,
                                         lambda scope, text: self.responses._customer_gender(scope, text))
 

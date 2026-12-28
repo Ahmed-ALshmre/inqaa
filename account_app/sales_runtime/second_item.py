@@ -358,7 +358,7 @@ def audience_per_age(text) -> dict:
 
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
-                             gender: str = 'female', wanted=(), shown=()) -> list[dict] | None:
+                             gender: str = 'female', wanted=(), shown=(), pointed='') -> list[dict] | None:
     """When customer states 2 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py.
 
     wanted: garment families the customer last asked for; «تراك» is never answered with a jacket that fits.
@@ -462,7 +462,8 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         return list(dict.fromkeys(left)) or product_variants.colors(prod.get('colors'))
 
     palettes = [palette_for(months, prod) for months, prod in chosen_products]
-    said = {age: colour for colour, age in pairs} or colours_per_age(text)
+    # «اريد هذا عمر ٨ وواحد نفسه عمر ١٠» under a photo: its colour is the colour of both.
+    said = {age: colour for colour, age in pairs} or colours_per_age(text) or ({age: pointed for age in ages} if pointed else {})
     if all(said.get(age) for age in ages):
         # «الرصاصي عمر ٧ / الأسود عمر ١٢»: already chosen, so never ask the colours again.
         missing = [f'{said[age]} لعمر {lbl}' for age, lbl, palette in zip(ages, age_labels, palettes)

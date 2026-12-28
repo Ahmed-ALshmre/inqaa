@@ -56,6 +56,79 @@ class ConversationTests(unittest.TestCase):
     # Fake number; the store must never lose a customer who left one.
     PHONE = '07700000000'
 
+    PLAID = dict(product_id='P1', product_name='تراك فرو كاروهات', price='17000', colors='جوزي، أسود', sizes='38 إلى 52',
+                 product_type='tracksuits', image_url='https://catalog.test/first.jpg', status='active', stock='متوفر')
+    DRESS = dict(PLAID, product_id='P3', product_name='فستان قديفة', price='12000', colors='أخضر',
+                 product_type='dresses', image_url='https://catalog.test/third.jpg')
+
+    def reviewed(self, result, turns, products=None):
+        seen = []
+
+        def review(context, photo=None):
+            seen.append(context)
+            if isinstance(result, Exception):
+                raise result
+            return dict(dict(need='', verdict='good', reply=[], show_products=[], keeps_question=False), **result)
+        real = Responses.save
+        def save(pipeline, *args):
+            pipeline.reviewer = review
+            return real(pipeline, *args)
+        with patch.object(Responses, 'save', save):
+            sent = self.talk(products or [self.PLAID, self.DRESS], turns, store='default')
+        return ' '.join(p.get('text') or '' for p in sent[-1][1]), sent[-1][1], seen
+
+    def test_a_reply_that_missed_the_question_is_answered_before_it_leaves(self):
+        text, parts, seen = self.reviewed(
+            dict(verdict='wrong_product', reply=['عدنا فستان قديفة سعره 12 ألف.', 'يعجبج هالموديل؟'],
+                 show_products=[dict(product_id='P3', color='أخضر')]),
+            [('', 'IMG:P1'), ('عدكم فساتين غير هذا', 'شنو القياس اللي يناسبج؟')])
+        self.assertIn('فستان قديفة سعره 12 ألف', text)
+        self.assertEqual(['P3'], [p['product_id'] for p in parts if p['type'] == 'image'])
+        self.assertEqual('عدكم فساتين غير هذا', seen[-1]['customer_message'])
+
+    def test_a_review_that_invents_or_fails_leaves_the_draft(self):
+        turns = [('', 'IMG:P1'), ('عدكم فساتين غير هذا', 'عدنا موديلات تراك')]
+        for result in (dict(verdict='missed_question', reply=['سعره 9 آلاف']),
+                       dict(verdict='missed_question', reply=['ثبتتلج الطلب']),
+                       dict(verdict='missed_question', reply=['دزيلي رقم الموبايل']),
+                       dict(verdict='missed_question', reply=['ننزل وجبة جديدة قريباً']),
+                       dict(verdict='missed_question', reply=['هاي الصور عيوني']),
+                       dict(verdict='good', reply=['شي ثاني']), RuntimeError('402')):
+            with self.subTest(result=str(result)):
+                self.tearDown(); self.setUp()
+                plain = self.reviewed(dict(verdict='good'), turns)[0]
+                self.tearDown(); self.setUp()
+                self.assertEqual(plain, self.reviewed(result, turns)[0])
+
+    def test_free_delivery_for_two_reaches_the_reader(self):
+        from account_app.sales_runtime import understanding
+        facts = understanding.card(dict(self.PLAID, price='15000 او بكج قطعتين ب 25000', delivery='توصيل مجاني لي القطعتين'))
+        self.assertEqual((['2 قطع بـ 25000'], 'توصيل مجاني من 2 قطعة'), (facts['offers'], facts['delivery']))
+
+    def test_this_one_means_the_pictured_colour(self):
+        for text in ('اريد هذا', 'اريد هذا اللون وزني 60', 'وثنين من هذا', 'متوفر هذا اللون؟', 'اريد وحده من هذا'):
+            self.assertEqual('أسود', intent_rules.referred_photo_color(text, 'أسود'), text)
+        for text in ('اريد غير هذا', 'مو هذا اللون', 'ما اريد هذا', 'هذا بيش', 'اريد هذا العرض', 'اريد هذا اللون احمر'):
+            self.assertEqual('', intent_rules.referred_photo_color(text, 'أسود'), text)
+
+    def test_unlabelled_plaid_colour_is_read_from_the_models_own_colours(self):
+        from account_app import photo_color
+        from types import SimpleNamespace
+        def answer(color, status=200):
+            return lambda *_a, **_k: SimpleNamespace(status_code=status, json=lambda: dict(
+                choices=[dict(message=dict(content=json.dumps(dict(color=color))))]))
+        read = lambda post: photo_color.read('https://x.test/a.jpg', self.PLAID, api_key='k', model='m', post=post)
+        self.assertEqual('أسود', read(answer('أسود')))
+        self.assertEqual('', read(answer('أحمر')))
+        self.assertEqual('', read(answer('أسود', 402)))
+
+    def test_total_with_delivery_needs_no_separate_subtotal(self):
+        from account_app.sales_runtime.wording import render_amounts
+        amounts = dict(subtotal=25000, delivery_fee=0, total=25000)
+        self.assertTrue(render_amounts([dict(type='text', text='قطعتين بـ {{total}} والتوصيل {{delivery_fee}}')], amounts))
+        with self.assertRaises(ValueError):
+            render_amounts([dict(type='text', text='سعرهن {{subtotal}}')], amounts)
+
     def talk(self, products, turns, store='baraah-kids'):
         """Replay with a decision model that never helps: only the engine itself can save the sale."""
         self.replay(store=store)

@@ -25,12 +25,14 @@ def media_input(attachments):
 class ImageObserver:
     MAX_REFERENCES = 8
 
-    def __init__(self, fetch, match, archived=None, match_album=None, extract_contact=None):
+    def __init__(self, fetch, match, archived=None, match_album=None, extract_contact=None,
+                 read_color=None):
         self.fetch = fetch
         self.match = match
         self.archived = archived
         self.match_album = match_album
         self.extract_contact = extract_contact
+        self.read_color = read_color
 
     def __call__(self, scope, kind, references, products):
         if kind == 'video':
@@ -98,6 +100,10 @@ class ImageObserver:
                 continue
             product_id = result['product_id']
             color = product_variants.single_color(result.get('observed_color'))
+            if not color and self.read_color:
+                # «اريد هذا اللون» with a plaid or two-tone piece: the match alone leaves the colour open.
+                matched = next((p for p in products if p.get('product_id') == product_id), None)
+                color = product_variants.single_color(self.read_color(image, matched)) if matched else ''
             matches.add(product_id)
             colors.add(color)
             latest_match = product_id

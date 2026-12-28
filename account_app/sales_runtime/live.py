@@ -22,6 +22,7 @@ from .preview import ImageObserver, media_input
 from .references import References
 from .runtime import Runtime
 from .store import Conflict, Scope, Store, encode, initial_state
+from .understanding import ReplyReviewer
 
 
 PILOT_STORE = 'khuyoot'
@@ -564,7 +565,7 @@ def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
     model = BACKUP_MODEL if use_backup_model else module.get_ai_model(db, 'main_model', module.MAIN_MODEL)
     # Allow 2 fast attempts + automatic multi-model fallback chain on transient 429/502/503 blips.
     post = partial(module.ai_transport.post, max_attempts=2, budget_seconds=55)
-    from .. import image_contact
+    from .. import image_contact, photo_color
     ocr_model = module.get_ai_model(db, 'catalog_match_model', module.CATALOG_MATCH_MODEL)
     extract_contact = partial(
         image_contact.extract_contact_from_image,
@@ -575,7 +576,9 @@ def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
     observe = ImageObserver(module.inbound_media.fetch, module.match_customer_image_with_catalog,
                             lambda current, url: module._archived_incoming_image_data(db, current.sender, url),
                             match_album=module.match_customer_album_with_catalog,
-                            extract_contact=extract_contact)
+                            extract_contact=extract_contact,
+                            read_color=partial(photo_color.read, api_key=module.OPENROUTER_KEY, post=post,
+                                               model=module.get_ai_model(db, 'main_model', module.MAIN_MODEL)))
 
     def media(current, kind, references, products):
         from .contracts import DecisionUnavailable
@@ -651,6 +654,16 @@ def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
                                          confidence=100, commit=False)
 
     page_replies = {}
+
+    def customer_photo(current, event_id):
+        """The archived bytes of the photo in this conversation, sized for a model; '' when it was not kept."""
+        from .. import vision_payload
+        row = db.execute('SELECT payload FROM sales_v2_events WHERE scope=? AND id=?', (current.key, event_id)).fetchone()
+        refs = json.loads(row[0]).get('media_ref') if row else None
+        refs = refs if isinstance(refs, list) else [refs]
+        url = next((ref for ref in reversed(refs) if isinstance(ref, str) and ref), '')
+        data = module._archived_incoming_image_data(db, current.sender, url) if url else ''
+        return vision_payload.image_url(data) if data else ''
 
     def conversation_history(current, event_id, *, consultation=False):
         event = db.execute('SELECT external_id FROM sales_v2_events WHERE scope=? AND id=?',
@@ -730,7 +743,9 @@ def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
         backup=None if use_backup_model else BackupGateway(module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
         policy_loader=load_store_policy,
         allow_write=allow_write, on_booking=partial(finish_order, module, db), text_reference=text_reference,
-        product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history)
+        product_photos=product_photos, on_photo_focus=remember_photo_focus, history_loader=conversation_history,
+        reviewer=ReplyReviewer(model, module.OPENROUTER_KEY, post, on_usage=record_runtime_usage),
+        customer_photo=customer_photo)
 
 
 def _outgoing_product_id(payload, db, scope):

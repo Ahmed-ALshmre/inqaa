@@ -118,7 +118,8 @@ def render_amounts(parts, amounts):
         if '{{' in text or '}}' in text:
             raise ValueError('reply.money: malformed amount token')
         rendered.append(dict(part, text=text))
-    if set(seen) != set(amounts):
+    # «قطعتين بـ٣٠ مع التوصيل» is complete: the total already contains the subtotal.
+    if set(amounts) - set(seen) - ({'subtotal'} if {'total', 'delivery_fee'} <= set(seen) else set()):
         raise ValueError('reply.money: include every required amount token exactly once')
     return rendered
 

@@ -22,7 +22,7 @@ from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnav
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
 from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
-                     referred_photo_color, rejected_colors)
+                     points_at_photo, referred_photo_color, rejected_colors)
 from .orders import only_color_missing
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
                        outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
@@ -199,6 +199,8 @@ class Runtime:
                 if (named in stock and named != image_ref.get('available_photo_color')
                         and not re.search(r'صور[ةه]|^(?:هذا|هاي|هذي|نفس)\s+', text)):
                     return None
+            elif not previous_media and points_at_photo(text):
+                image_event, image_ref = self.pointed_photo(scope, event_id, reference, state, catalog)
         if not image_ref:
             return None
         caption = referring_text.strip().splitlines()[-1] if referring_text.strip() else ''
@@ -207,6 +209,31 @@ class Runtime:
             return dict(product_id=image_ref['product_id'], color=color, image_event=image_event,
                         availability_question=bool(color_availability(caption)))
         return None
+
+    def pointed_photo(self, scope, event_id, reference, state, catalog):
+        """«اريد هذا» two messages after the photo still means it, unless something newer took its place."""
+        seen = {int(key): item for key, item in (state.get('media_observations') or {}).items() if int(key) < event_id}
+        if not seen:
+            return None, None
+        source = max(seen)
+        kept = self.store.db.execute('''SELECT 1 FROM sales_v2_events AS e JOIN sales_v2_events AS current
+            ON current.scope=e.scope AND current.id=? WHERE e.scope=? AND e.id=? AND current.received_at-e.received_at<=3600''',
+            (event_id, scope.key, source)).fetchone()
+        after = self.store.db.execute('''SELECT payload FROM sales_v2_events WHERE scope=? AND id>? AND id<?
+            AND kind='message' AND actor='customer' ''', (scope.key, source, event_id)).fetchall()
+        # Our own pictures after it, or a colour the customer named since, are the newer meaning of «هذا».
+        ours = self.store.db.execute('''SELECT o.payload FROM sales_v2_outbox AS o WHERE o.scope=? AND o.status='accepted'
+            AND json_extract(o.payload,'$.type')='image' AND CAST(substr(o.reply_key,instr(o.reply_key,':')+1) AS INTEGER)>=?
+            LIMIT 1''', (scope.key, source)).fetchone()
+        if (not kept or ours or len(after) > 6 or seen[source].get('status') != 'matched'
+                or any(product_variants.requested(json.loads(row[0]).get('text') or '')['colors'] for row in after)):
+            return None, None
+        found = References(self.store, catalog).resolve(scope, media=seen[source])
+        if (not found.get('available_photo_color')
+                or reference.get('product_id') not in (None, found.get('product_id'))
+                or state.get('focus_product_id') not in (None, found.get('product_id'))):
+            return None, None
+        return source, found
 
     def accept_photo_focus(self, scope, event_id, snap, product, text, *, source='image'):
         product_id = product['product_id']

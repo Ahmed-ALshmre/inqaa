@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
-from . import consistency, hybrid_playbook
+from . import consistency, hybrid_playbook, understanding
 from .checkout_net import honest_booking
 from .backup import BackupFailed, consult
 from .cart import CartService
@@ -210,7 +210,8 @@ def deny_unsold_age(parts, context, catalog, cmap=None):
 
 class Responses:
     def __init__(self, store, catalog_loader, writer,policy_loader=None, *, backup=None, product_photos=None,
-                 history_loader=None, allow_write=None):
+                 history_loader=None, allow_write=None, reviewer=None, customer_photo=None):
+        self.reviewer, self.customer_photo = reviewer, customer_photo
         self.store, self.catalog_loader, self.writer = store, catalog_loader, writer
         self.policy_loader=policy_loader or (lambda sid:{})
         self.backup = backup
@@ -1937,6 +1938,7 @@ class Responses:
                 product_photos=self.product_photos, delivery_fee=fee_two,
                 gender=self._customer_gender(scope, current, messages),
                 wanted=self._last_named_garment(messages),
+                pointed=(outcome.get('photo_choice') or {}).get('color', ''),
             )
             if two_kids_parts:
                 return self.save(scope, key, reply_key, turn_id, snap['version'], two_kids_parts[:5])
@@ -5460,7 +5462,60 @@ class Responses:
                'رقم الموبايل ما ظاهر عندي بالمحادثة، دزيلي إياه حتى أثبتلج الحجز 🌷')
         return parts + [dict(type='text', text=ask, question_field='contact.phone', question_key='contact.phone')]
 
+    def _understood(self, scope, turn_id, reply_key, parts):
+        """Let one reader check the draft against the conversation; any doubt or failure keeps the draft."""
+        if not self.reviewer or not reply_key.startswith('answer:'):
+            return parts
+        try:
+            if not store_flag_enabled(self.store.db, scope.store, 'sales_reply_review_enabled', default=True):
+                return parts
+            state = self.store.snapshot(scope)['data']
+            message = (self.store.evidence(scope, turn_id)['payload'].get('text') or '').strip()
+            question = str((parts[-1] if parts else {}).get('question_field') or '')
+            if (state.get('order_id') or not re.search(r'\w', message) or question.startswith('contact.')
+                    or checkout.PHONE.search(checkout.normalized(message))
+                    or not any(part.get('type') == 'text' for part in parts)
+                    or any(part.get('service_reassurance') or part.get('two_children_quote') for part in parts)):
+                return parts
+            catalog = self.catalog_loader(scope.store)
+            context = understanding.review_context(
+                self.store.db, scope, turn_id, message, parts, state, catalog, self.policy_loader(scope.store) or {},
+                self.history_loader(scope, turn_id) if self.history_loader else None)
+            photo = None
+            if self.customer_photo and context.get('customer_photos'):
+                photo = self.customer_photo(scope, context['customer_photos'][-1].pop('source'))
+            for seen in context.get('customer_photos') or ():
+                seen.pop('source', None)
+            result = self.reviewer(context, photo)
+            if result.get('verdict') in (None, 'good'):
+                return parts
+            texts = understanding.checked_reply(result, context)
+            photos = []
+            for wanted in (result.get('show_products') or [])[:3]:
+                product = catalog.products.get(wanted.get('product_id'))
+                if not product or not self.product_photos or product_albums.stock_state(product) != 'available':
+                    continue
+                color = product_variants.single_color(wanted.get('color'))
+                photos += (self.product_photos(product, [color] if color else [])
+                           or self.product_photos(product, []))[:1]
+            if not photos and re.search(r'(?<!\w)(?:دزيت\w*|هاي\s+(?:ال)?صور\w*|هاي\s+صورت\w*)', checkout.normalized(
+                    ' '.join(part['text'] for part in texts))):
+                raise ValueError('photos')  # Words that promise pictures need the pictures.
+            shown = list(dict.fromkeys(p['product_id'] for p in photos))
+            last = next(part for part in reversed(parts) if part.get('type') == 'text')
+            if shown:
+                texts[-1].update(question_field='product', question_key='product', question_stage='alternatives',
+                                 offered_match_ids=shown, shown_alternatives=shown)
+            elif result.get('keeps_question'):
+                texts[-1].update({k: last[k] for k in ('question_field', 'question_key', 'question_stage') if k in last})
+            print(f"[ReplyReview] store={scope.store} verdict={result['verdict']}", flush=True)
+            return photos + texts
+        except Exception as exc:
+            print(f'[ReplyReview] draft kept: {type(exc).__name__} {str(exc)[:60]}', flush=True)
+            return parts
+
     def save(self, scope, key, reply_key, turn_id, version, parts):
+        parts = self._understood(scope, turn_id, reply_key, parts)
         parts = self._keep_model_promise(scope, turn_id, parts)
         parts = self._ask_unseen_phone(scope, turn_id, self._consistent(scope, turn_id, parts))
         # Deterministic replies skip the writer, so the honest fit line is attached here too.

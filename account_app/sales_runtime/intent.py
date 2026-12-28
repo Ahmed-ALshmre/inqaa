@@ -38,7 +38,26 @@ def referred_photo_color(text, available_color):
     if re.fullmatch(r'(?:(?:اريد|اخذ|خلي|اقصد|ثبتيلي|احجزيلي)\s+)?(?:هذا|هاذا|هاي|هذي)'
                     r'(?:\s+(?:بالصور[ةه]|ال?لون|الموديل(?:\s+و\s*(?:ال)?ل?ون)?|القطع[ةه]))?', value):
         return available_color
+    # A different colour named beside «هذا» wins over the pointer.
+    if points_at_photo(text) and not product_variants.requested(text)['colors']:
+        return available_color
     return ''
+
+
+_THIS = r'(?:هذا|هاذا|هاي|هذي|هذه)'
+_POINTS = re.compile(
+    rf'(?<!\w)(?:و|ب|ل)?{_THIS}\s+(?:ال)?لون(?!\w)|(?<!\w)(?:ب|و)?(?:هاللون|نفس\s+(?:ال)?لون)(?!\w)'
+    rf'|(?<!\w)و?(?:اريد|رايد[هة]?|اخذ|خلي|احجز\w*|ثبت\w*|اطلب|عاجبني|عجبني)\s+(?:(?:واحد[هة]?|وحد[هة]|ثنين|قطع[هة]|قطعتين)\s+)?'
+    rf'(?:من\s+)?{_THIS}(?=\s*$|\s+(?:عمر|وزن|قياس|لعمر|لوزن|الموديل|القطع[هة]|و))'
+    rf'|(?<!\w)و?(?:واحد[هة]?|وحد[هة]|ثنين|اثنين|قطع[هة]|قطعتين)\s+من\s+{_THIS}(?!\w)')
+
+
+def points_at_photo(text):
+    """«اريد هذا»، «وثنين من هذا»، «هاللون متوفر»: the customer means the pictured colour, not another one."""
+    value = normalized(text)
+    if re.search(rf'(?<!\w)(?:غير|مو|بدل|ما\s+(?:اريد|عجبني)|لا\s+(?:اريد|تثبت\w*))\s+(?:نفس\s+)?(?:{_THIS}|هال|(?:ال)?لون)', value):
+        return False
+    return bool(_POINTS.search(value))
 
 
 def photo_replaces_selection(text):

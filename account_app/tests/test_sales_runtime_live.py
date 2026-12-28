@@ -40,6 +40,8 @@ class LiveSalesRuntimeTests(unittest.TestCase):
                                     ENABLE_BACKGROUND_JOBS='1', SALES_RUNTIME_KHUYOOT_PERCENT='100'))
         self.start_patch(patch.object(m, 'OPENROUTER_KEY', 'synthetic-test-only'))
         self.start_patch(patch.object(m, 'DEBOUNCE_DELAY', 0))
+        # These tests script every model call in order; the reply review has its own tests.
+        self.reviewer = self.start_patch(patch('account_app.sales_runtime.live.ReplyReviewer', return_value=None))
         self.start_patch(patch.object(m.ai_jobs, 'start'))
         self.start_patch(patch.object(m, 'load_products_from_file', return_value=[dict(
             product_id='P1', store_id='khuyoot', product_name='قميص اختبار', stock='متوفر',
@@ -819,6 +821,30 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         self.assertEqual('already_handled', self.work()[1]['reason'])
         self.transport.assert_called_once()
         self.notify.assert_called_once()
+
+    def test_live_replies_are_reviewed_with_the_customers_photo(self):
+        seen = []
+
+        def review(context, photo=None):
+            seen.append((context, photo))
+            return dict(need='', verdict='missed_question', reply=['سعره 15 ألف ومتوفر بالماروني والأزرق.'],
+                        show_products=[], keeps_question=False)
+        self.reviewer.return_value = review
+        self.incoming(10, 'شكد سعره؟')
+        with patch.object(m.ai_transport, 'post', return_value=self.model_response(None, status=503)):
+            self.work()
+        self.assertEqual('سعره 15 ألف ومتوفر بالماروني والأزرق.', self.transport.call_args_list[0].args[2][0]['text'])
+        self.assertEqual('شكد سعره؟', seen[0][0]['customer_message'])
+        with m.app.app_context():
+            db = m.get_db()
+            event = db.execute("SELECT id FROM sales_v2_events WHERE kind='message'").fetchone()[0]
+            current = live.Scope('khuyoot', 'chatwoot', 'account', 'sender')
+            db.execute('UPDATE sales_v2_events SET scope=?,payload=? WHERE id=?',
+                       (current.key, json.dumps(dict(media_ref=['https://cdn.test/a.jpg'])), event))
+            entry = live.make_entry(m, db, current, lambda *_: True)
+            with patch.object(m, '_archived_incoming_image_data', return_value='https://kept.test/a.jpg') as kept:
+                self.assertEqual('https://kept.test/a.jpg', entry.responses.customer_photo(current, event))
+            self.assertEqual('https://cdn.test/a.jpg', kept.call_args.args[2])
 
     def test_verified_price_reaches_customer_without_consultation_during_outage(self):
         self.incoming(10, 'شكد سعره؟')
