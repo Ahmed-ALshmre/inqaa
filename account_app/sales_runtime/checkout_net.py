@@ -49,6 +49,26 @@ def honest_booking(parts, state, gender=''):
     return result
 
 
+_FIXED_CLAIM = re.compile(r'(?<!\w)و?(?:ثبتت|ثبتنا|سجلت|سجلنا|حجزت|حجزنا|اعتمدنا|مثبت|مسجل|محجوز)\w*')
+
+
+def honest_change(parts, items, gender=''):
+    """«ثبتنالكم السودة» while the saved order is green: say what is saved and hand the change to staff."""
+    saved = {color for item in items for color in product_variants.colors(str(item.get('color') or ''))}
+    if not saved:
+        return parts
+    for part in parts:
+        for sentence in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', part.get('text') or ''):
+            if (re.search(r'[؟?]', sentence) or not _FIXED_CLAIM.search(checkout.normalized(sentence))
+                    or not set(product_variants.requested(sentence)['colors']) - saved):
+                continue
+            you, for_you = ('ك', 'لك') if gender == 'male' else ('ج', 'لج')
+            pieces = ' و'.join(f"{item.get('product_name') or 'القطعة'} {item.get('color') or ''}".strip() for item in items)
+            return [dict(type='text', text=f'طلب{you} المسجل هسه: {pieces}. التبديل بعده ما مسجل، '
+                                           f'راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')]
+    return parts
+
+
 def stated_line(catalog, product, said):
     """The piece the customer described, when their own words leave no choice open; else None."""
     known, palette = product_variants.requested(said), product_variants.colors(product.get('colors'))

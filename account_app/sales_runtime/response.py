@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import honest_booking
+from .checkout_net import honest_booking, honest_change
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -5622,6 +5622,9 @@ class Responses:
                 "SELECT 1 FROM orders WHERE sender_id=? AND store_id=? AND status<>'cancelled' LIMIT 1",
                 (scope.sender, scope.store)).fetchone():
             parts = honest
+        if verified_order(self.store.db, scope, state.get('order_id')):
+            saved = self.store.db.execute('SELECT order_items FROM orders WHERE id=?', (state['order_id'],)).fetchone()
+            parts = honest_change(parts, json.loads(saved[0]), gender)
         step = ''
         if months:
             focus = self.catalog_loader(scope.store).products.get(state.get('focus_product_id'))

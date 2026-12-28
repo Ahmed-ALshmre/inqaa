@@ -980,6 +980,27 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(['J3'], [p['product_id'] for p in parts if p['type'] == 'image'], self.text(parts))
         self.assertNotIn('تراك', self.text(parts))
 
+    def test_a_colour_that_is_not_in_the_saved_order_is_never_called_booked(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', audience='children', sizes='من 4 الى 9 سنة')
+        self.products[:] = [dict(base, product_id='G1', product_name='قمصلة خضراء', colors='اخضر', price='18000',
+                                 image_url='https://catalog.test/G1.jpg', image_urls=[])]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('G1')
+        self.send('عمر 8 سنوات', ad=False)
+        self.assertEqual('booked', self.send('ثبتها بغداد العامرية شارع المنظمة ' + self.PHONE, ad=False)[0]['action'])
+        order = self.db.execute('SELECT id FROM orders').fetchone()[0]
+        scope = self.scope
+        turn = self.db.execute('SELECT MAX(id) FROM sales_v2_events WHERE scope=?', (scope.key,)).fetchone()[0]
+        checked = lambda text: self.text(self.entry.responses._consistent(scope, turn, [dict(type='text', text=text)]))
+        self.assertEqual(order, self.entry.store.snapshot(scope)['data']['order_id'])
+        for claim in ('تدللين ثبتنالكم السودة قياس 8 سنوات وطلبكم مسجل كامل', 'القمصلة باللون الأسود ثبتناها الج'):
+            self.assertIn('التبديل بعده ما مسجل', checked(claim))
+            self.assertIn('أخضر', checked(claim))
+        for true in ('طلبج مثبت بالأخضر', 'الأسود مخلص عيوني', 'نثبتلج الأسود بداله؟'):
+            self.assertNotIn('التبديل', checked(true))
+
     def test_piece_named_after_booking_is_never_called_unavailable(self):
         self.start()
         self.send('هلو', ad=False)
