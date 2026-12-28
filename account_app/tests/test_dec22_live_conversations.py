@@ -172,6 +172,11 @@ class ConversationTests(unittest.TestCase):
         # One piece keeps its price.
         self.assertIn('12 ألف', self.text(self.style('اشكد', 'القطعة بـ12 ألف.')))
 
+    def test_a_complaint_about_a_late_order_gets_no_sales_question(self):
+        for message, reply in (('ليش تنشرون اذا ما تلتزمون', 'نعتذر جداً منج على هذا التأخير، هسة دا أتابع طلبج.'),
+                               ('صار اكثر من 10 ايام وصيت وماكو', 'حقج علينا عيوني.')):
+            self.assertEqual(1, len(self.style(message, reply)))
+
     def test_fit_is_never_guaranteed(self):
         text = self.text(self.style('عمره ٩ سنوات', 'إي يرهم لعمره ومضبوط عليه.', ages=[108]))
         self.assertIn('يرهم', text)

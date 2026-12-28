@@ -35,6 +35,8 @@ _CONFIRMS = re.compile(r'(?<!ما\s)(?<!مو\s)(?<!غير\s)(?:متوفر|موج
 _DENIES = re.compile(r'(?:ما|مو|غير)\s*(?:متوفر|موجود|يلبس|تلبس|يرهم|يناسب)|(?<!\w)(?:مخلص|خلص|خلصت|نفذ)|(?<!\w)حده(?!\w)|اقصى\s+(?:عمر|وزن)')
 _PAUSE = re.compile(r'(?<!\w)(?:افكر|بعدين|اراجع|اشوف\s+وارد|اسال|استشير|مشكور\w*|شكرا|ممنون\w*|تسلم\w*|لا|ما\s*اريد|ما\s*عجبني|ما\s*مقبول|ما\s*(?:حبيت|يعجب)\w*|غالي\w*'
                     r'|(?:بس\s+)?(?:دا\s*)?(?:اتفرج|داشوف)|اشوف\s+بس|موظف\w*|شكوى|غلط|مرتجع|ارجاع|استبدال|تاخر\w*|ما\s*وصل\w*|وين\s+طلب\w*)(?!\w)')
+_SERVICE = re.compile(r'(?<!\w)(?:و?[ان]عتذر|اسفين|اسفه|هالتاخير|هذا\s+التاخير|[ان]تابع|شركه\s+التوصيل|شركة\s+التوصيل|سجلت\s+ملاحظ)')
+_ORDERED = re.compile(r'(?<!\w)(?:وصيت|طلبيت[يه]|طلبي(?:ه|تي)?\s+(?:ما|وين|شوكت|تاخر)|(?:صار|صارله|صارلي)\s+.{0,12}(?:يوم|ايام|اسبوع))')
 _GREETING = re.compile(r'^(?:و?عليكم\s+السلام|السلام|اهلا|هلا|يا\s+هلا|مرحبا|مراحب|صباح|مساء)')
 _GREETING_WORDS = re.compile(r'و?عليكم|السلام|ورحم[هة]|والرحم[هة]|الله|وبركاته|و?اهلا|و?سهلا|يا|هلا|بي[جكچ]|مرحبا|مراحب|صباح|مساء|النور|الخير'
                              r'|نورتينا|نورتنا|عيوني|حياتي|حبيبتي|اخي|عيني|والله')
@@ -321,6 +323,8 @@ class Style:
         only_greeting = bool(_GREETING.match(blob)) and all(_GREETING_WORDS.fullmatch(word) for word in words)
         paused = bool(_PAUSE.search(self.clean) or intent.purchase_declined(self.message)
                       or objections.is_correction(self.message))
+        # An apology or an order already on its way is no moment to sell.
+        paused = paused or bool(_SERVICE.search(blob) or _ORDERED.search(self.clean))
         contacts = bool(checkout.contact_fields(self.message, {}))
 
         # The price a customer asked for already carries the offer; say what two pieces save.
