@@ -53,12 +53,18 @@ _LATE_DELIVERY_RE = re.compile(
     r'|^\s*(?:(?:يعني|بس|اني|هسه)\s+)*(?:صار|صارلي|صالي|صار\s+(?:الي|لي))\s*'
     r'(?:يومين|اسبوع|(?:ثلاث|اربع|خمس|ست|سبع)[هة]?\s*(?:ت?يام|ايام)|[2-9]\s*(?:ت?يام|ايام))'
     r'(?:\s+من\s+(?:طالب|طلب|حجز|حاجز)\w*)?[\s.؟?!،]*$'
+    # «من السبت طالبين».
+    r'|(?<!\w)من\s+(?:يوم\s+)?(?:السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمع[هة]|اسبوع|اول\s+امس)\s+(?:و?اني\s+|احنا\s+)?(?:طالب|حاجز|موصي|طلبت|حجزت)\w*'
     r'|^\s*من\s+(?:طالبت|طلبت|حجزت)(?:ه|ها)?[\s.؟?!،]*$', re.M)
 
 
 def late_delivery_complaint(text: str) -> bool:
     """The customer waits for something already ordered, even when no order is on record."""
-    clean = checkout.mask_mosul(checkout.normalized(text))
+    # «طلبي لسه موصل» is «ما وصل», not the city.
+    clean = re.sub(r'((?<!\w)(?:طلبي\w*|الطلب\w*|حجزي)\s+(?:لسه|لهسه|بعده|هسه)\s+)موصل(?!\w)', r'\1ما وصل', checkout.normalized(text))
+    if re.search(r'(?<!\w)(?:طلبي\w*|الطلب\w*|حجزي)\s+(?:لسه|لهسه|بعده|هسه)\s+ما\s+وصل', clean):
+        return True
+    clean = checkout.mask_mosul(clean)
     return bool(_LATE_DELIVERY_RE.search(clean) and not re.search(r'(?<!\w)(?:اذا|لو)(?!\w)', clean))
 
 

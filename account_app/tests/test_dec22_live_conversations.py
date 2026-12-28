@@ -1017,6 +1017,69 @@ class ConversationTests(unittest.TestCase):
         self.send('هذا ردت', ad=False)
         self.assertNotIn('طلبج الأول مثبت كما هو', self.text(self.send('ضيفيه بس الاحمر', ad=False)[1]))
 
+    def test_waiting_since_a_weekday_and_a_goodbye_are_heard(self):
+        for text in ('من السبت طالبين', 'طلبي لسه موصل شنو السبب', 'من يوم الاحد حاجزة'):
+            self.assertTrue(late_delivery_complaint(text), text)
+        for text in ('طلبي للموصل', 'من السبت افتح المدرسة', 'توصلون موصل'):
+            self.assertFalse(late_delivery_complaint(text), text)
+        self.assertEqual(1, len(self.style('اشكرج النور نورج عيوني', 'وبيوتنا مفتوحة الج بأي وقت 🌷')))
+        self.assertEqual(1, len(self.style('اسفه ع الزعاج', 'ماكو أي إزعاج أبد 🌷')))
+
+    def test_an_old_order_does_not_keep_a_returning_customer_with_the_old_engine(self):
+        from datetime import datetime, timedelta
+        from account_app.sales_runtime import live
+        self.start()
+        import sqlite3
+        self.db.execute('CREATE TABLE IF NOT EXISTS menger_deliveries(order_id INTEGER, remote_status TEXT)')
+        rows, self.db.row_factory = self.db.row_factory, sqlite3.Row
+        self.addCleanup(setattr, self.db, 'row_factory', rows)
+        for days, blocked in ((2, True), (17, False)):
+            self.db.execute('DELETE FROM orders')
+            self.db.execute("INSERT INTO orders(sender_id,store_id,status,created_at) VALUES('x','s','new',?)",
+                            ((datetime.now().astimezone() - timedelta(days=days)).isoformat(),))
+            self.assertEqual(blocked, bool(live.open_order(self.db, 's', 'x')), days)
+
+    def test_boy_after_the_age_shows_the_shelf_when_every_draft_fails(self):
+        self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    size_system='age', selection_mode='age', image_urls=[])
+        self.products[:] = [dict(base, product_id='B1', product_name='تراك ولادي', product_type='tracksuits', audience='boys',
+                                 colors='جوزي', sizes='من 1 الى 3 سنوات', price='15000', image_url='https://catalog.test/B1.jpg'),
+                            dict(base, product_id='D1', product_name='فستان', product_type='dresses', audience='girls',
+                                 colors='وردي', sizes='من 1 الى 3 سنوات', price='10000', image_url='https://catalog.test/D1.jpg')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='الطفل ولد لو بنية؟')]
+        self.send('عمره ٢ سنه شنو المتوفر', ad=False)
+        from account_app.sales_runtime.cart import Catalog
+        responses, version = self.entry.responses, self.entry.store.snapshot(self.scope)['version']
+        turn = self.db.execute('SELECT MAX(id) FROM sales_v2_events WHERE scope=?', (self.scope.key,)).fetchone()[0]
+        def refused(*_args, **_kwargs):
+            raise BackupFailed('primary_reply_failed_after_consultation')
+        def write(message):
+            context = dict(mode='continue', customer_message=message, facts=[], progress={}, state={}, known_facts={}, question_field='')
+            with patch.object(responses, 'validate_parts', side_effect=ValueError('reply.question: unrelated')), \
+                    patch('account_app.sales_runtime.response.consult', refused):
+                return responses.write(context, responses.catalog_loader(self.scope.store), self.scope, turn, version)
+        with patch.object(responses, 'recover_wording', return_value=None):
+            parts = write('ولد')
+            self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'])
+            with self.assertRaises(Exception):
+                write('ليش التوصيل غالي؟')
+
+    def test_the_add_on_is_priced_from_its_own_card(self):
+        self.booked_green_with_a_black_one_in_stock()
+        self.products.append(dict(self.products[1], product_id='T1', product_name='تراك 3 قطع', colors='رصاصي، اسود',
+                                  price='16000', product_type='tracksuits', image_url='https://catalog.test/T1.jpg'))
+        order = self.db.execute('SELECT id FROM orders').fetchone()[0]
+        self.seed('شوف وياك (تراك 3 قطع) بلون (رصاصي، أسود) بـ16 ألف، تحب أضيفه ويا شحنتك ويا لون تفضل؟',
+                  post_booking_upsell=dict(order_id=order, product_id='T1', price_iqd=16000))
+        self.entry.responses.writer = lambda _: [dict(type='text', text='سعر التراك 18 ألف عيوني.')]
+        self.send('لا مو هاي القمصلة اللي ناشريها اني رايدها مو التراك', ad=False)
+        said = self.text(self.send('التراك شكد سعره هذا اللون', ad=False)[1])
+        self.assertIn('16 ألف', said)
+        self.assertNotIn('سعر التراك 18', said)
+        said = self.text(self.send('يعني شكد يصير مع التوصيل القطعتين', ad=False)[1])
+        self.assertIn('39 ألف', said)
+
     def test_a_picture_of_another_piece_after_booking_asks_instead_of_guessing(self):
         for words in ('هاي ردت', 'عمري اريد هاي سوده', 'نفس هاي'):
             for answer, said in (('بدالها', 'تبديل'), ('وياها', 'إضافة')):

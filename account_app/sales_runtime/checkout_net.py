@@ -9,7 +9,7 @@ from .cart import CartService
 from .intent import explicit_cancellation, purchase_declined
 from .contracts import BusinessChoice, ServiceRequired
 from .store import Conflict
-from .. import checkout, product_albums, product_variants
+from .. import checkout, customer_copy, pricing, product_albums, product_variants
 from ..outage_recovery import CHECKOUT_REASON as REASON
 
 # Another review owns the turn, or the message is about an order placed before.
@@ -115,6 +115,27 @@ def swap_answer(message, name, gender=''):
     for_you = 'لك' if gender == 'male' else 'لج'
     what = f'تبديل القطعة إلى {name}' if instead else f'إضافة {name}'
     return dict(type='text', text=f'وصلت، {what} بعده ما مسجل، راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')
+
+
+_ASKS_COST = re.compile(r'(?<!\w)(?:سعر\w*|شكد|اشكد|بيش|بكم|بشكد|كم|يصير)(?!\w)')
+
+
+def add_on_cost(message, product, items, total, gender, naming):
+    """Price of the piece offered after booking and the bill with it, from its card and the saved order."""
+    clean = checkout.normalized(message)
+    if not _ASKS_COST.search(clean) or not naming or re.search(r'(?<!\w)(?:خصم|تخفيض|اقل|قياس|عمر)(?!\w)', clean):
+        return None
+    try:
+        units, amount, _ = pricing.terms(product)
+    except (ValueError, TypeError):
+        return None
+    if units != 1 or not amount or not isinstance(total, int):
+        return None
+    male = gender == 'male'
+    amounts = customer_copy.chat_amount
+    return (f"{product['product_name']} سعره {amounts(amount)}. ويا طلب{'ك' if male else 'ج'} المسجل "
+            f"({_saved_pieces(items)}) يصير المجموع {amounts(total + amount)} مع التوصيل. "
+            f"{'تحب' if male else 'تحبين'} نضيفه؟")
 
 
 def stated_line(catalog, product, said):

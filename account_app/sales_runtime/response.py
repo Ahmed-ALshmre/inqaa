@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import honest_booking, honest_change, pictured_instead, swap_answer, swap_question
+from .checkout_net import add_on_cost, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -1074,7 +1074,8 @@ class Responses:
             text = (f'{format_delivery_time(window, suffix=salutation)} 🌷' if window
                     else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
-        swap = self._other_piece_after_booking(scope, turn_id, snap['data']) if mode == 'continue' else None
+        swap = (self._add_on_cost(scope, turn_id, snap['data'])
+                or self._other_piece_after_booking(scope, turn_id, snap['data'])) if mode == 'continue' else None
         if swap:
             return self.save(scope, key, reply_key, turn_id, snap['version'], [swap])
         # Post-booking cross-category upsell reply handler (CONV #39 Dec 15):
@@ -4686,6 +4687,20 @@ class Responses:
                 return [dict(type='text', question_field='product', text=(
                     'تدلل أخي، يا موديل تريد؟ دز صورته حتى أشوفلك المتوفر 🌷' if context.get('customer_gender') == 'male'
                     else 'تدللين عيوني، يا موديل تريدين؟ دزي صورته حتى أشوفلج المتوفر 🌷'))]
+            if (str(error or '').startswith('reply.question') and context.get('mode') == 'continue' and len(said) <= 40
+                    and not state.get('order_id') and not state.get('cart')
+                    and not re.search(r'[؟?]|(?<!\w)(?:شكد|سعر\w*|بيش|شوكت|وين|ليش|توصيل|لا|ما|مو)(?!\w)', said)):
+                # «ولد» after the age: every draft was refused, but the shelf already answers it.
+                heard = [dict(actor='customer', text=json.loads(row[0]).get('text') or '') for row in self.store.db.execute(
+                    """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+                       ORDER BY id DESC LIMIT 5""", (scope.key,))][::-1]
+                shown = self._age_matched_photos(catalog, said, heard)
+                if shown:
+                    ids = [product['product_id'] for product, _ in shown]
+                    return [dict(photo, type='image', product_id=product['product_id']) for product, photo in shown] + [dict(
+                        type='text', question_field='product', offered_match_ids=ids, shown_alternatives=ids, text=(
+                            'هذا المتوفر لنفس العمر 🌷 يا موديل يعجبك؟' if context.get('customer_gender') == 'male'
+                            else 'هذا المتوفر لنفس العمر 🌷 يا موديل يعجبج؟'))]
             raise
         if isinstance(failure, DecisionUnavailable):
             raise failure
@@ -5600,6 +5615,30 @@ class Responses:
         return any(part.get('service_reassurance') or re.search(
             r'(?<!\w)(?:[ان]تابع\s+طلب|و?[ان]عتذر)', checkout.normalized(part.get('text') or ''))
             for part in self._last_reply(scope))
+
+    def _add_on_cost(self, scope, turn_id, state):
+        """«التراك شكد سعره», then «شكد يصير القطعتين», about the piece we offered beside a saved order."""
+        event = self.store.evidence(scope, turn_id)['payload']
+        order = verified_order(self.store.db, scope, state.get('order_id'))
+        if not order or event.get('media_kind') not in (None, '', 'text'):
+            return None
+        sent = [json.loads(row[0]) for row in self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12", (scope.key,))]
+        offer = next((part['post_booking_upsell'] for part in sent if part.get('post_booking_upsell')), None)
+        product = self.catalog_loader(scope.store).products.get((offer or {}).get('product_id'))
+        if (not product or offer['order_id'] != state['order_id'] or product_albums.stock_state(product) != 'available'
+                or offer['product_id'] in {item.get('product_id') for item in order['items']}):
+            return None
+        message = event.get('text') or ''
+        asked, family = set(catalog_profile.query_types(message)), catalog_profile.effective_family(product)
+        alike = {'sets', 'tracksuits'} if family in {'sets', 'tracksuits'} else {family}
+        booked = {catalog_profile.effective_family(self.catalog_loader(scope.store).products.get(i['product_id']) or {})
+                  for i in order['items']}
+        both = re.search(r'(?<!\w)(?:القطعتين|الاثنين|الثنين|ثنينهم|كلهم)(?!\w)', checkout.normalized(message))
+        naming = bool(asked & alike and not (asked & booked) - alike and not alike & booked or both and not asked)
+        gender = self._customer_gender(scope, message)
+        text = add_on_cost(message, product, order['items'], order['total'], gender, naming)
+        return text and dict(type='text', text=text, post_booking_upsell=dict(offer))
 
     def _other_piece_after_booking(self, scope, turn_id, state):
         """The customer points at a picture of a piece that is not the one in the saved order."""

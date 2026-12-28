@@ -118,8 +118,10 @@ def terminal_order(status, remote_status=''):
 
 
 def open_order(db, store_id, sender_id, exclude=0):
+    """Delivery takes two days; an order still marked new after ten must not block a returning customer."""
     rows = db.execute('''SELECT o.id,o.status,m.remote_status FROM orders o LEFT JOIN menger_deliveries m ON m.order_id=o.id
-        WHERE o.store_id=? AND o.sender_id=? AND o.id<>? ORDER BY o.id DESC''', (store_id, sender_id, exclude))
+        WHERE o.store_id=? AND o.sender_id=? AND o.id<>?
+        AND (datetime(o.created_at) IS NULL OR datetime(o.created_at)>=datetime('now','-10 days')) ORDER BY o.id DESC''', (store_id, sender_id, exclude))
     return next((row for row in rows if not terminal_order(row['status'], row['remote_status'])), None)
 
 
