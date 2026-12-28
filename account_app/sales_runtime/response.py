@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
-from . import consistency, hybrid_playbook, understanding
+from . import consistency, hybrid_playbook, reply_style, understanding
 from .checkout_net import honest_booking
 from .backup import BackupFailed, consult
 from .cart import CartService
@@ -5520,6 +5520,7 @@ class Responses:
         parts = self._ask_unseen_phone(scope, turn_id, self._consistent(scope, turn_id, parts))
         # Deterministic replies skip the writer, so the honest fit line is attached here too.
         parts = self._with_fit_note(parts, self._saved_fit_context(scope, turn_id))
+        parts = self._styled(scope, turn_id, reply_key, parts)
         cleaned_parts = []
         for part in parts:
             if part.get('type') != 'text' or not isinstance(part.get('text'), str):
@@ -5572,6 +5573,29 @@ class Responses:
         record = self.store.apply(scope, key, version, dict(turn_id=turn_id), persist)['result']
         self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
         return dict(action='queued',parts=len(cleaned_parts))
+
+    def _styled(self, scope, turn_id, reply_key, parts):
+        """The owner's selling style on every answer; a failure leaves the reply as it was."""
+        if not reply_key.startswith('answer:') or not store_flag_enabled(
+                self.store.db, scope.store, 'sales_reply_style_enabled', default=True):
+            return parts
+        try:
+            state = self.store.snapshot(scope)['data']
+            message = (self.store.evidence(scope, turn_id)['payload'].get('text') or '').strip()
+            recent = [json.loads(row[0]) for row in self.store.db.execute(
+                "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
+                (scope.key,))]
+            pid = state.get('focus_product_id')
+            return reply_style.polish(
+                parts, message=message, state=state, catalog=self.catalog_loader(scope.store),
+                policy=self.policy_loader(scope.store) or {}, recent=recent,
+                gender=consistency.used_address(' '.join(p.get('text') or '' for p in parts))
+                or self._customer_gender(scope, message),
+                ages=self._known_ages(scope), size_told=bool(pid and self._size_is_told(scope, state, pid)),
+                photos=self.product_photos)
+        except Exception as exc:
+            print(f'[ReplyStyle] reply kept: {type(exc).__name__} {str(exc)[:60]}', flush=True)
+            return parts
 
     def _consistent(self, scope, turn_id, parts):
         """Every reply, local or written by the model, passes here before it is saved."""

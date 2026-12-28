@@ -330,7 +330,7 @@ def fact_recovery_parts(context):
     if (context.get('price_request') or re.search(
             r'ما\s*بي\s*مجال|مابي\s*مجال|تخفيض|تحفيض|تحفييض|سوي\s+مجال|نزل\w*\s+السعر|مو\s*غالي|غالي\s*(?:هواي|كلش)?|توصيل\s*مجاني',
             checkout.normalized(message))) and not any('ثابت' in ln or 'عرض' in ln or 'تخفيض' in ln for ln in lines):
-        lines.append('حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض والكمية كلش محدودة، استغلي العرض قبل لا يخلص 🌷')
+        lines.append('حياتي الأسعار ثابتة ونازلة أصلاً بالتخفيض 🌷')
     elif re.search(r'(?:انتظر|متاني[هة]?|متانين)\s+(?:ال)?راتب|بعد\s+(?:يومين|[23]\s*ايام)', checkout.normalized(message)) and not lines:
         lines.append('حياتي التوصيل أصلاً ياخذ 24 ساعة ليومين والدفع عند الاستلام، تكدرين تختارين هسه وتدفعين من توصلج 🌷')
     for field in context.get('requested_fields', ()):
@@ -407,7 +407,7 @@ def fact_recovery_parts(context):
         'price.accept': 'ها عيوني، يناسبج هالحساب حتى نكمّل الحجز؟',
         'delivery_deadline.accept': 'إذا يناسبج هالوقت نثبتلج الحجز عيوني؟ 🌷',
         'offer.quantity': 'تحبين تاخذين قطعة وحدة لو تستفادين من عرض القطعتين بنفس التوصيل؟',
-        'purchase_intent': 'تحبين نثبتلج الحجز هسه قبل ما يخلص القياس؟',
+        'purchase_intent': 'تحبين نثبتلج الحجز هسه؟',
         'alternatives.photos': 'تحبين أدزلج صور موديلات بديلة متوفرة تعجبج؟',
         'catalog.show_option': 'تحبين أدزلج صورته تشوفين شكله وتفاصيله؟',
         'inventory.alternative': 'تحبين أشوفلج لون أو قياس ثاني متوفر يناسبج؟',

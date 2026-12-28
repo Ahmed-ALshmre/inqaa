@@ -100,6 +100,78 @@ class ConversationTests(unittest.TestCase):
                 self.tearDown(); self.setUp()
                 self.assertEqual(plain, self.reviewed(result, turns)[0])
 
+    KIDS = dict(product_id='P1', product_name='قمصلة فرو', price='12000 او بكج قطعتين ب 20000', colors='رصاصي، فستقي',
+                sizes='4 الى 12 سنة', size_system='age', selection_mode='age', product_type='outerwear',
+                audience='children', image_url='https://catalog.test/first.jpg', status='active', stock='متوفر')
+    SMALL = dict(KIDS, product_id='P3', product_name='قمصلة جلد', sizes='1 الى 5 سنة',
+                 image_url='https://catalog.test/third.jpg')
+
+    def style(self, message, *texts, pid='P1', products=(), **facts):
+        from types import SimpleNamespace
+        from account_app.sales_runtime import reply_style
+        products = {p['product_id']: p for p in products or (self.KIDS, self.SMALL, dict(self.DRESS, product_id='P4'))}
+        state = dict(dict(focus_product_id=pid, cart=[], contact={}, known_facts={}), **facts.pop('state', {}))
+        facts = dict(dict(recent=[], gender='female', ages=[], size_told=False), **facts)
+        return reply_style.polish(
+            [t if isinstance(t, dict) else dict(type='text', text=t) for t in texts], message=message, state=state,
+            catalog=SimpleNamespace(products=products), policy=dict(inspection_policy='الفحص قبل الدفع بوجود المندوب'),
+            photos=lambda p, _: [dict(type='image', product_id=p['product_id'])], **facts)
+
+    def test_every_reply_keeps_the_owner_style_through_the_engine(self):
+        sent = self.talk([self.KIDS, self.SMALL], [
+            ('', 'IMG:P1'), ('موجود قياس 9 سنة؟', 'القياسات المتوفرة 4 إلى 12 سنوات عيوني، عليه طلب قوي وسعره 12 ألف عيوني')])
+        text = self.text(sent[-1][1])
+        self.assertIn('9 سنوات', text)
+        self.assertNotRegex(text, 'طلب قوي|قبل ما يخلص|محدود')
+        self.assertLessEqual(len(re.findall('عيوني|حياتي|حبيبتي', text)), 1)
+        self.assertEqual(1, len(re.findall('؟', text)))
+
+    def test_the_asked_size_is_answered_and_the_choice_is_easy(self):
+        parts = self.style('موجود قياس ٩ سنه', 'القياسات المتوفرة 4 إلى 12 سنوات عيوني 🌷 سعر القطعة 12 ألف عيوني.',
+                           dict(type='text', text='تحبين نثبتلج الحجز هسه قبل ما يخلص القياس؟', question_field='purchase_intent'),
+                           ages=[108])
+        self.assertEqual(['إي، قياس 9 سنوات متوفر 🌷 سعر القطعة 12 ألف عيوني.', 'يا لون نثبتلج، الرصاصي لو الفستقي؟'],
+                         [p['text'] for p in parts])
+        self.assertEqual('product.P1.color', parts[-1]['question_field'])
+        self.assertNotIn('إي', self.text(self.style('اكبر قياس ١٢ سنه؟', 'القياسات المتوفرة 4 إلى 12 سنوات')))
+
+    def test_greeting_or_availability_carries_the_price_and_the_saving(self):
+        for message, reply in (('السلام عليكم', 'وعليكم السلام والرحمة عيوني، أهلاً وسهلاً بيچ 🌸'),
+                               ('متوفر', 'إي عيوني متوفر، وعليه طلب قوي 🌷')):
+            text = self.text(self.style(message, reply))
+            self.assertRegex(text, 'القطعة بـ12 ألف والقطعتين بـ20 ألف، توفّرين 4 آلاف.*عمر')
+
+    def test_a_model_that_does_not_fit_shows_one_that_does(self):
+        parts = self.style('عمرها 9 سنوات', 'هالموديل ما يلبس 9 سنوات، حده لعمر 5 سنوات.', pid='P3')
+        self.assertEqual(['P1'], [p['product_id'] for p in parts if p['type'] == 'image'])
+        self.assertEqual(['P1'], parts[-1]['offered_match_ids'])
+        # A dress is no answer to a jacket.
+        parts = self.style('عمرها 9 سنوات', 'هالموديل ما يلبس 9 سنوات.', pid='P3', products=(self.SMALL, self.DRESS | {'product_id': 'P4'}))
+        self.assertFalse([p for p in parts if p['type'] == 'image'])
+
+    def test_no_pressure_on_a_customer_who_is_thinking_or_ignored_the_question(self):
+        self.assertEqual(1, len(self.style('خل افكر', 'براحتج عيوني 🌷')))
+        asked = [dict(type='text', text='يا لون؟', question_field='product.P1.color')]
+        self.assertEqual(1, len(self.style('شنو القماش', 'قماشه تركي.', ages=[108], recent=asked)))
+        self.assertEqual(1, len(self.style('شكرا', 'تدللين 🌷', state=dict(order_id=5))))
+
+    def test_a_complete_choice_asks_for_the_address_not_yes_or_no(self):
+        line = dict(line_id='l1', product_id='P1', color='رصاصي', age_months=108, size_system='age')
+        part = self.style('اوكي', dict(type='text', text='تحبين نثبتلج الحجز هسه؟', question_field='purchase_intent'),
+                          ages=[108], state=dict(cart=[line]))[-1]
+        self.assertEqual(('contact.details', 'checkout_contacts'), (part['question_field'], part['purpose']))
+        self.assertIn('العنوان ورقم الموبايل', part['text'])
+
+    def test_scarcity_is_said_only_when_the_warehouse_counts_two(self):
+        for quantity, kept in ((2, True), (9, False)):
+            stock = [dict(color='رصاصي', size='9 سنوات', quantity=quantity)]
+            item = dict(self.KIDS, variant_stock=stock)
+            text = self.text(self.style('تمام', 'سعره 12 ألف والكمية قليلة عيوني', products=(item,)))
+            self.assertEqual(kept, 'الكمية قليلة' in text)
+        self.assertTrue(all(p['text'] for p in self.style('تمام', 'والكمية كلش قليلة بهذا السعر وما تتفوت.')))
+        self.assertEqual(['سعره 12 ألف.'], [p['text'] for p in self.style(
+            'افكر', 'سعره 12 ألف.', 'والكمية كلش قليلة بهذا السعر وما تتفوت.')])
+
     def test_free_delivery_for_two_reaches_the_reader(self):
         from account_app.sales_runtime import understanding
         facts = understanding.card(dict(self.PLAID, price='15000 او بكج قطعتين ب 25000', delivery='توصيل مجاني لي القطعتين'))
@@ -2349,7 +2421,7 @@ class ConversationTests(unittest.TestCase):
         self.start()
         self.entry.responses.writer = lambda context: [dict(type='text', text='تدللين حياتي، تحبين أدزلج الصور؟')]
         _, before = self.send('السلام عليكم شلونكم', ad=False)
-        self.assertIn('تدللين', self.text(before))
+        self.assertIn('حياتي', self.text(before))
         for text in ('يابه اني رجال', 'زين شنو عندكم جديد', 'القماش شلونه'):
             _, parts = self.send(text, ad=False)
             self.assertNotEqual('female', consistency.used_address(self.text(parts)), parts)

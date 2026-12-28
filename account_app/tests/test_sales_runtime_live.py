@@ -396,8 +396,9 @@ class LiveSalesRuntimeTests(unittest.TestCase):
         with patch.object(m.ai_transport, 'post', side_effect=[decision, sizes]):
             self.incoming(12, 'اكو قياسات؟')
             self.assertEqual('continue', self.work()[1]['action'])
-        self.assertEqual(['text'], [call.args[2][0]['type'] for call in self.transport.call_args_list])
-        self.assertIn('40 إلى 48', self.transport.call_args.args[2][0]['text'])
+        said = [call.args[2][0]['text'] for call in self.transport.call_args_list]
+        self.assertIn('40 إلى 48', said[0])
+        self.assertEqual(['شنو قياسج؟'], said[1:])  # The size list ends with the one step left.
 
     def test_unresolved_photo_continues_with_configured_campaign_facts(self):
         with m.app.app_context():
