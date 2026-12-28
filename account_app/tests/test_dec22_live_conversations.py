@@ -1789,6 +1789,37 @@ class ConversationTests(unittest.TestCase):
             line = dict(product_id='W1', quantity=1, size='3XL', color='جوزي')
             self.assertEqual(recap, intent_rules.recapped_line(dict(cart=[line]), dict(text=text)), text)
 
+    def test_plural_send_us_its_picture_sends_the_named_model(self):
+        claim = 'تدللين عيوني، هسة دزيتلج صورتها تفضلي شوفيها.'
+        for in_cart in (False, True):
+            for ask in ('دزولي صورتها', 'ارسلولي صورتها', 'دزيلي صورتها'):
+                with self.subTest(ask, in_cart=in_cart):
+                    self.tearDown()
+                    self.setUp()
+                    self.women(2, 2)
+                    self.products.append(dict(model('W2', 'دشداشة قديفة تطريز', 'dresses', 'women', 'من 55 كيلو الى 85', 12000,
+                                                    colors='ماروني', size_system='legacy'), store_id='khuyoot'))
+                    self.entry.responses.product_photos = lambda product, *_, **__: [dict(type='image', url=product['image_url'])]
+                    draft = ['متوفر.']
+                    self.entry.responses.writer = lambda _: [dict(type='text', text=draft[0])]
+                    self.entry.media = lambda *_: dict(status='matched', product_ids=['W1'], latest_match='W1', product_id='W1')
+                    self.send('مرحبا', kind='image', refs=['a'], ad=False)
+                    if in_cart:
+                        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+                            product_id='W1', quantity=1, size='3XL', color='جوزي'))])
+                        self.send('اريد جوزي ٣اكسات', ad=False)
+                        self.decide.return_value = dict(intent='continue')
+                    self.send('اريد دشداشه خلي اشوف', ad=False)
+                    draft[0] = claim
+                    parts = self.send(ask, ad=False)[1]
+                    self.assertEqual(['https://catalog.test/W2.jpg'], [p['url'] for p in parts if p['type'] == 'image'])
+
+    def test_just_sent_its_picture_needs_an_attachment(self):
+        from account_app import sales_recovery
+        for text, promised in (('تدللين عيوني، هسة دزيتلج صورتها تفضلي شوفيها.', True), ('دزيتلج صورتها، تفضلي شوفيها', True),
+                               ('دزيتلج صورتها فوك عيوني', False), ('ما دزيتلج صورتها بعد', False)):
+            self.assertEqual(promised, sales_recovery.promises_photo_attachment(text), text)
+
     def test_refused_drafts_still_state_the_counted_stock(self):
         self.women(1, 0)
         product = self.entry.load_catalog('khuyoot')
