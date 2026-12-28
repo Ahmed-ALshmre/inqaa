@@ -114,7 +114,8 @@ class ConversationTests(unittest.TestCase):
         facts = dict(dict(recent=[], gender='female', ages=[], size_told=False), **facts)
         return reply_style.polish(
             [t if isinstance(t, dict) else dict(type='text', text=t) for t in texts], message=message, state=state,
-            catalog=SimpleNamespace(products=products), policy=dict(inspection_policy='الفحص قبل الدفع بوجود المندوب'),
+            catalog=SimpleNamespace(products=products),
+            policy=dict(inspection_policy='الفحص قبل الدفع بوجود المندوب', delivery_fee=facts.pop('fee', None)),
             photos=lambda p, _: [dict(type='image', product_id=p['product_id'])], **facts)
 
     def test_every_reply_keeps_the_owner_style_through_the_engine(self):
@@ -161,6 +162,20 @@ class ConversationTests(unittest.TestCase):
                           ages=[108], state=dict(cart=[line]))[-1]
         self.assertEqual(('contact.details', 'checkout_contacts'), (part['question_field'], part['purpose']))
         self.assertIn('العنوان ورقم الموبايل', part['text'])
+
+    def test_three_pieces_cost_what_the_invoice_charges(self):
+        for message, said, right in (('اذا اخذ ٣ قطع اشكد', 'والـ 3 قطع تطلع 36 ألف.', '32 ألف'),
+                                     ('٣ قطع مع التوصيل', 'المجموع 41 ألف مع التوصيل.', '37 ألف')):
+            text = self.text(self.style(message, said, fee=5000))
+            self.assertIn(right, text)
+            self.assertNotRegex(text, '36|41')
+        # One piece keeps its price.
+        self.assertIn('12 ألف', self.text(self.style('اشكد', 'القطعة بـ12 ألف.')))
+
+    def test_fit_is_never_guaranteed(self):
+        text = self.text(self.style('عمره ٩ سنوات', 'إي يرهم لعمره ومضبوط عليه.', ages=[108]))
+        self.assertIn('يرهم', text)
+        self.assertNotIn('مضبوط', text)
 
     def test_scarcity_is_said_only_when_the_warehouse_counts_two(self):
         for quantity, kept in ((2, True), (9, False)):

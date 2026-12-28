@@ -40,6 +40,8 @@ _GREETING_WORDS = re.compile(r'و?عليكم|السلام|ورحم[هة]|وال�
                              r'|نورتينا|نورتنا|عيوني|حياتي|حبيبتي|اخي|عيني|والله')
 _INSPECTION = re.compile(r'[،,\s]*(?:و)?(?:الدفع\s+عند\s+الاستلام\s+بعد\s+(?:الفحص|ما\s+تفحص\w*)[^.؟?!\n🌷]*'
                          r'|(?:مع|وبيها|وعندج|وعندك)\s+حق\s+الفحص[^.؟?!\n🌷]*)')
+# The courier check exists because fit is never certain.
+_GUARANTEE = re.compile(r'\s*و?مضبوط(?:ة|ه)?\s+(?:عليج|عليك|عليها|عليه|جدا[ً]?|جداً)(?!\w)')
 _ASKS_INSPECTION = re.compile(r'فحص|افحص|دفع|ادفع|استلام|ارجع|ترجع|مضمون|اخاف|خايف|نفس\s+الصور')
 
 
@@ -229,6 +231,28 @@ class Style:
             answer = f"{asked} ما متوفر بهالموديل، المتوفر {hit['sizes'].strip()}"
         return _tidy(text[:hit.start()] + answer + ' ' + text[hit.end():])
 
+    def offer_total(self, text):
+        """Three pieces under a two-piece offer cost what the invoice will charge, not three times one."""
+        counts = {int(n) for n in re.findall(r'(?<!\d)([2-9])\s*(?:قطع|حبات|تراك|اتراك)', self.clean)}
+        if len(counts) != 1 or not self.product:
+            return text
+        count = counts.pop()
+        try:
+            units, amount, _ = pricing.terms(self.product)
+            tiers = pricing.offer_tiers(self.product)
+        except (ValueError, TypeError):
+            return text
+        if units != 1 or not tiers:
+            return text
+        best = pricing._best_price(count, amount, tiers)[0]
+        fees = self.policy.get('delivery_fee')
+        fees = set(fees.values()) if isinstance(fees, dict) else {fees}
+        fee = next(iter(fees)) if len(fees) == 1 else None
+        for extra in (0, fee if isinstance(fee, int) else 0):
+            wrong, right = (customer_copy.chat_amount(total + extra) for total in (count * amount, best))
+            text = re.sub(r'(?<!\d)' + re.escape(wrong) + r'(?!\w)', right, text)
+        return text
+
     def spare(self):
         """Another in-stock model of the same garment that fits, never one already refused or shown."""
         family = catalog_profile.effective_family(self.product)
@@ -289,7 +313,9 @@ class Style:
         if not texts:
             return parts
         for part in texts:
-            part['text'] = self.mirror_size(part['text'])
+            part['text'] = self.offer_total(self.mirror_size(part['text']))
+            sure = _tidy(_GUARANTEE.sub('', part['text']))
+            part['text'] = sure if _has_words(sure) else part['text']
         blob = checkout.normalized(' '.join(p['text'] for p in texts))
         words = re.sub(r'[^\w\s]', ' ', blob).split()
         only_greeting = bool(_GREETING.match(blob)) and all(_GREETING_WORDS.fullmatch(word) for word in words)
