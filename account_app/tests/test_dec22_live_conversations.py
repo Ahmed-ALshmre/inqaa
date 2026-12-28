@@ -1883,6 +1883,35 @@ class ConversationTests(unittest.TestCase):
         kept = [dict(type='text', text='اضغطي على الصورة حتى تشوفين اللون.')]
         self.assertEqual(kept, honest_follow_up(kept, dict(mode='continue', customer_gender='female')))
 
+    def picture_after(self, seconds):
+        self.start()
+        self.products[:] = [
+            model('Z1', 'قمصلة خضراء', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000, colors='اخضر', size_system='legacy'),
+            model('L1', 'قمصلة جلد', 'outerwear', 'boys', 'من 3 الى 9 سنة', 17000, colors='اسود', size_system='legacy'),
+            model('M1', 'قمصلة مدرسة', 'outerwear', 'children', 'من 5 الى 10 سنة', 17000, colors='نيلي', size_system='legacy')]
+        self.products[1]['stock'] = 'نفذ'
+        self.entry.responses.product_photos = lambda p, colors, **_: [dict(
+            type='image', url=p['image_url'], product_id=p['product_id'])]
+        self.focus_on('Z1')
+        self.decide.return_value = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='Z1', quantity=1, size='8 سنوات', color='اخضر'))])
+        self.send('اريد عمر 8 سنوات', ad=False)
+        self.decide.return_value = dict(intent='continue')
+        self.db.execute('UPDATE sales_v2_events SET received_at=received_at-?', (seconds,))
+        self.db.commit()
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['L1'], latest_match='L1')
+        self.send('', kind='image', refs=['other'], ad=False)
+        self.entry.media = lambda *_: None
+        self.send('بيش', ad=False)
+        return self.send('ديالى بعقوبة الهويدر 07801234567', ad=False)[0]
+
+    def test_an_old_selection_is_not_booked_for_a_new_picture(self):
+        self.assertNotEqual('booked', self.picture_after(11 * 86400)['action'])
+        self.assertEqual([], self.entry.store.snapshot(self.scope)['data']['cart'])
+
+    def test_a_picture_in_the_same_chat_keeps_the_selection(self):
+        self.assertEqual('booked', self.picture_after(600)['action'])
+
     def test_shown_alternatives_are_not_denied_next_time(self):
         self.assertIn('قمصلة صوف', self.ask_ages())
         self.assertNotIn('ما متوفر بديل', self.text(self.send('هاي اريدها عمر 10 سنوات', ad=False)[1]))

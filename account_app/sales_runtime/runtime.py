@@ -238,7 +238,12 @@ class Runtime:
                     offered_add_to_first = bool(re.search(r'اضيفه\s+ويا\s+الاول|ويا\s+الاول\s+بنفس\s+الطلب', checkout.normalized(last_out_txt)))
                     if not state.get('purchase_event') or not offered_add_to_first:
                         corrected = True
-        reset_selection = replacing and corrected and len(old_products) == 1
+        # A picture of another model, a day or more after an unfinished selection, starts a new request.
+        forgotten = replacing and source == 'image' and self.store.db.execute(
+            """SELECT (SELECT received_at FROM sales_v2_events WHERE id=?)-MAX(e.received_at)>86400
+                FROM sales_v2_evidence AS v JOIN sales_v2_events AS e ON e.id=v.event_id WHERE v.scope=?""",
+            (event_id, scope.key)).fetchone()[0]
+        reset_selection = replacing and (corrected and len(old_products) == 1 or forgotten)
         if not reset_selection and not changing_focus and state.get('focus_source') == 'image':
             return snap
 
