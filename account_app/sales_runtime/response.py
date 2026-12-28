@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import honest_booking, honest_change
+from .checkout_net import honest_booking, honest_change, pictured_instead, swap_answer, swap_question
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -1074,6 +1074,9 @@ class Responses:
             text = (f'{format_delivery_time(window, suffix=salutation)} 🌷' if window
                     else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷')
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
+        swap = self._other_piece_after_booking(scope, turn_id, snap['data']) if mode == 'continue' else None
+        if swap:
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [swap])
         # Post-booking cross-category upsell reply handler (CONV #39 Dec 15):
         # Never crash or pause silently when a booked customer accepts our own upsell!
         if mode == 'continue' and outcome.get('post_booking_upsell_reply'):
@@ -1260,6 +1263,11 @@ class Responses:
                 )
                 if pure_thanks_re.fullmatch(norm_thanks) and re.search(r'[\u0600-\u06ff🌸🌹❤️🤍👍🙏😊😍🥰]', norm_thanks):
                     thanks_gender = self._customer_gender(scope, raw_txt)
+                    if self._last_reply_was_service(scope):
+                        # «ماشي» to an apology for a late order: «ملبوس العافية» would mock them.
+                        return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=(
+                            'تدلل 🌷 وإذا احتجت أي شي راسلنا.' if thanks_gender == 'male'
+                            else 'تدللين 🌷 وإذا احتجتي أي شي راسلينا.'))])
                     thanks_pool = (
                         (
                             'بالعافية أخي 🌸 نورتنا بأي وقت.',
@@ -5573,6 +5581,37 @@ class Responses:
         record = self.store.apply(scope, key, version, dict(turn_id=turn_id), persist)['result']
         self.enqueue_parts(scope, reply_key, record['state_version'], record['parts'])
         return dict(action='queued',parts=len(cleaned_parts))
+
+    def _last_reply(self, scope):
+        """Payloads of the newest delivered reply."""
+        rows = self.store.db.execute(
+            "SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 5",
+            (scope.key,)).fetchall()
+        return [json.loads(row[1]) for row in rows if row[0] == rows[0][0]]
+
+    def _last_reply_was_service(self, scope):
+        return any(part.get('service_reassurance') or re.search(
+            r'(?<!\w)(?:[ان]تابع\s+طلب|و?[ان]عتذر)', checkout.normalized(part.get('text') or ''))
+            for part in self._last_reply(scope))
+
+    def _other_piece_after_booking(self, scope, turn_id, state):
+        """The customer points at a picture of a piece that is not the one in the saved order."""
+        if not verified_order(self.store.db, scope, state.get('order_id')):
+            return None
+        message = (self.store.evidence(scope, turn_id)['payload'].get('text') or '').strip()
+        if not message:
+            return None
+        items = json.loads(self.store.db.execute(
+            'SELECT order_items FROM orders WHERE id=?', (state['order_id'],)).fetchone()[0])
+        products, gender = self.catalog_loader(scope.store).products, self._customer_gender(scope, message)
+        asked = next((part['order_piece_question'] for part in self._last_reply(scope) if part.get('order_piece_question')), None)
+        if asked and asked['order_id'] == state['order_id'] and asked['product_id'] in products:
+            return swap_answer(message, products[asked['product_id']]['product_name'], gender)
+        fresh = {row[0] for row in self.store.db.execute(
+            """SELECT old.id FROM sales_v2_events old JOIN sales_v2_events cur ON cur.scope=old.scope AND cur.id=?
+               WHERE old.scope=? AND old.id<=cur.id AND cur.received_at-old.received_at<900""", (turn_id, scope.key))}
+        product = pictured_instead(state, items, message, products, fresh)
+        return swap_question(product, items, state['order_id'], gender) if product else None
 
     def _styled(self, scope, turn_id, reply_key, parts):
         """The owner's selling style on every answer; a failure leaves the reply as it was."""

@@ -980,6 +980,65 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(['J3'], [p['product_id'] for p in parts if p['type'] == 'image'], self.text(parts))
         self.assertNotIn('تراك', self.text(parts))
 
+    def booked_green_with_a_black_one_in_stock(self):
+        self.tearDown(); self.setUp(); self.start()
+        base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],
+                    product_type='outerwear', audience='children', sizes='من 4 الى 9 سنة', image_urls=[])
+        self.products[:] = [dict(base, product_id='G1', product_name='قمصلة خضراء', colors='اخضر', price='18000',
+                                 image_url='https://catalog.test/G1.jpg'),
+                            dict(base, product_id='N1', product_name='قمصلة فرو', colors='نيلي، اسود', price='17000',
+                                 image_url='https://catalog.test/N1.jpg')]
+        self.entry.responses.writer = lambda _: [dict(type='text', text='تدللين عيوني.')]
+        self.focus_on('G1')
+        self.send('عمر 8 سنوات', ad=False)
+        self.assertEqual('booked', self.send('ثبتها بغداد العامرية شارع المنظمة ' + self.PHONE, ad=False)[0]['action'])
+
+    def picture(self, pid, text=''):
+        self.entry.media = lambda *_: dict(status='matched', product_ids=[pid], latest_match=pid, product_id=pid)
+        return self.send(text, kind='image', refs=[pid], ad=False)
+
+    def test_a_picture_of_another_piece_after_booking_asks_instead_of_guessing(self):
+        for words in ('هاي ردت', 'عمري اريد هاي سوده', 'نفس هاي'):
+            for answer, said in (('بدالها', 'تبديل'), ('وياها', 'إضافة')):
+                with self.subTest(words=words, answer=answer):
+                    self.booked_green_with_a_black_one_in_stock()
+                    before = self.db.execute('SELECT order_items FROM orders').fetchall()
+                    self.picture('N1')
+                    text = self.text(self.send(words, ad=False)[1])
+                    self.assertRegex(text, 'قمصلة فرو.*المسجل هسه: قمصلة خضراء.*بداله لو وياه؟')
+                    text = self.text(self.send(answer, ad=False)[1])
+                    self.assertRegex(text, said + '.*بعده ما مسجل')
+                    self.assertEqual(before, self.db.execute('SELECT order_items FROM orders').fetchall())
+                    self.assertEqual(1, self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0])
+
+    def test_the_booked_piece_or_a_price_question_is_not_a_swap(self):
+        for pid, words in (('G1', 'هاي ردت'), ('N1', 'هاي بيش'), ('N1', 'هاي وصلت غلط')):
+            with self.subTest(words=words, pid=pid):
+                self.booked_green_with_a_black_one_in_stock()
+                self.picture(pid)
+                self.assertNotIn('بداله لو وياه', self.text(self.send(words, ad=False)[1]))
+
+    def test_ok_after_a_late_order_apology_is_not_congratulated(self):
+        self.booked_green_with_a_black_one_in_stock()
+        self.seed('حقج علينا، هسه نتابع طلبج ويا شركة التوصيل ونرجعلج 🌷')
+        self.assertNotRegex(self.text(self.send('ماشي', ad=False)[1]), 'العافية|نورت')
+
+    def test_a_yes_while_the_address_is_missing_is_reminded_of_it(self):
+        line = dict(line_id='l1', product_id='P1', color='رصاصي', age_months=108, size_system='age')
+        asked = [dict(type='text', text='دزيلي العنوان ورقم الموبايل', question_field='contact.details')]
+        for message in ('تم', 'لون رصاصي اريد'):
+            parts = self.style(message, 'صار عيوني، بانتظار التفاصيل.', ages=[108], recent=asked,
+                               state=dict(cart=[line], checkout_prompt=dict(x=1)))
+            self.assertEqual('contact.details', parts[-1].get('question_field'), message)
+        self.assertEqual(1, len(self.style('شنو القماش', 'قماشه تركي.', ages=[108], recent=asked, state=dict(cart=[line]))))
+        self.assertNotIn('مضبوط', self.text(self.style('80', 'كلش يرهم وياج ومضبوط لقياسج', ages=[108])))
+
+    def test_a_delivery_question_is_not_answered_with_the_age_again(self):
+        asked = [dict(type='text', text='شكد عمر الطفل حتى أشوفلك القياس؟')]
+        parts = self.style('شكد التوصيل للديوانية', 'التوصيل للديوانية 5 آلاف.', 'شكد عمر الطفل حتى أشوف قياسه؟', recent=asked)
+        self.assertEqual(['التوصيل للديوانية 5 آلاف.'], [p['text'] for p in parts])
+        self.assertIn('عمر', self.text(self.style('شكد التوصيل', 'التوصيل 5 آلاف.', 'شكد عمر الطفل حتى أشوف قياسه؟')))
+
     def test_a_colour_that_is_not_in_the_saved_order_is_never_called_booked(self):
         self.start()
         base = dict(CATALOG[0], ad_ids=[], variant_stock=[], stock='متوفر', status='active', related_product_ids=[],

@@ -28,8 +28,8 @@ _SCARCE = tuple(re.compile(pattern) for pattern in (
     r'[\s،,]*(?:و)?(?:بقت\s+)?(?:آخر|اخر)\s+(?:قطع[هة]?|حبات|حب[هة])(?:\s+من(?:ها|ه))?(?!\w)'))
 _SIZES = re.compile(r'(?:و)?(?:القياسات\s+المتوفرة|المتوفر\s+من\s+القياسات)\s*[:：]?\s*(?P<sizes>[^.؟?!\n🌷🌸]{2,90})')
 _LIMIT = re.compile(r'(?:اكبر|اصغر|اعلى|اقصى|اكثر|غير|شنو|شنهي)')
-_YES_NO = re.compile(r'(?:هسه\s+)?(?:تحبين|تحب|تريدين|تريد)\s+(?:نثبت|أثبت|اثبت|نحجز|أحجز|احجز)\S*'
-                     r'(?:\s+(?:إياه|اياه|إياها|اياها|هالموديل|الحجز|الطلب|القطعة|حياتي|عيوني|حبيبتي|أخي|هسه))*\s*[؟?]')
+_YES_NO = re.compile(r'(?:هس[هة]\s+)?(?:تحبين|تحب|تريدين|تريد)\s+(?:نثبت|أثبت|اثبت|نحجز|أحجز|احجز)\S*'
+                     r'(?:\s+(?:إياه|اياه|إياها|اياها|هالموديل|الحجز|الطلب|القطعة|حياتي|عيوني|حبيبتي|أخي|هس[هة]))*\s*[؟?]')
 _AVAILABLE = re.compile(r'متوفر|موجود|(?<!\w)اكو(?!\w)|باقي')
 _CONFIRMS = re.compile(r'(?<!ما\s)(?<!مو\s)(?<!غير\s)(?:متوفر|موجود)')
 _DENIES = re.compile(r'(?:ما|مو|غير)\s*(?:متوفر|موجود|يلبس|تلبس|يرهم|يناسب)|(?<!\w)(?:مخلص|خلص|خلصت|نفذ)|(?<!\w)حده(?!\w)|اقصى\s+(?:عمر|وزن)')
@@ -43,7 +43,11 @@ _GREETING_WORDS = re.compile(r'و?عليكم|السلام|ورحم[هة]|وال�
 _INSPECTION = re.compile(r'[،,\s]*(?:و)?(?:الدفع\s+عند\s+الاستلام\s+بعد\s+(?:الفحص|ما\s+تفحص\w*)[^.؟?!\n🌷]*'
                          r'|(?:مع|وبيها|وعندج|وعندك)\s+حق\s+الفحص[^.؟?!\n🌷]*)')
 # The courier check exists because fit is never certain.
-_GUARANTEE = re.compile(r'\s*و?مضبوط(?:ة|ه)?\s+(?:عليج|عليك|عليها|عليه|جدا[ً]?|جداً)(?!\w)')
+_GUARANTEE = re.compile(r'\s*و?مضبوط(?:ة|ه)?\s+(?:عليج|عليك|عليها|عليه|جدا[ً]?|جداً|لقياس(?:ج|ك|ها|ه)|لوزن(?:ج|ك|ها|ه))(?!\w)')
+# A short yes or a named colour after we asked for the address: the sale is waiting for it.
+_COMMITS = re.compile(r'(?:تم|تمام|اي|نعم|اوكي|اوك|صار|موافق[هة]?)(?:\s+(?:تم|تمام|عيني|عيوني|اخي))*')
+_DELIVERY_ASK = re.compile(r'توصيل|يوصل|توصل|المد[هة]')
+_AGE_ASK = re.compile(r'[^.!؟?\n🌷🌸]*شكد\s+عمر[^.!؟?\n]*[؟?]')
 _ASKS_INSPECTION = re.compile(r'فحص|افحص|دفع|ادفع|استلام|ارجع|ترجع|مضمون|اخاف|خايف|نفس\s+الصور')
 
 
@@ -208,6 +212,18 @@ class Style:
         last = next((p for p in self.recent if p.get('question_field') and re.search(r'[؟?]|دزي|دزلي|باقي', p.get('text') or '')), None)
         return bool(last and last in self.recent[:2] and str(last['question_field']).rsplit('.', 1)[-1] == leaf)
 
+    def commits(self, field):
+        """«تم» or «اسود اريد» while only the address is missing: remind them of it, do not just thank them."""
+        return field.startswith('contact.') and bool(
+            _COMMITS.fullmatch(re.sub(r'[^\w\s]', '', self.clean).strip()) or product_variants.requested(self.message)['colors']
+            or checkout.explicit_purchase(self.message))
+
+    def without_repeated_age(self, text):
+        """A delivery question right after we asked the age: answer it, the age question is still on the screen."""
+        if not _DELIVERY_ASK.search(self.clean) or not any(_AGE_ASK.search(p.get('text') or '') for p in self.recent[:2]):
+            return text
+        return _tidy(_AGE_ASK.sub('', text))
+
     # rules -----------------------------------------------------------------
     def mirror_size(self, text):
         """«موجود ٩ سنة؟» is answered about nine, not with the whole range."""
@@ -318,6 +334,16 @@ class Style:
             part['text'] = self.offer_total(self.mirror_size(part['text']))
             sure = _tidy(_GUARANTEE.sub('', part['text']))
             part['text'] = sure if _has_words(sure) else part['text']
+        spared = [self.without_repeated_age(p['text']) for p in texts]
+        repeated = any(_has_words(t) for t in spared) and spared != [p['text'] for p in texts]
+        if repeated:
+            for part, text in zip(texts, spared):
+                part['text'] = text
+                if not re.search(r'[؟?]', text):
+                    for key in ('question_field', 'question_key', 'question_stage', 'cart_key'):
+                        part.pop(key, None)
+            parts = [p for p in parts if p.get('type') != 'text' or _has_words(p['text'])]
+            texts = [p for p in parts if p.get('type') == 'text']
         blob = checkout.normalized(' '.join(p['text'] for p in texts))
         words = re.sub(r'[^\w\s]', ' ', blob).split()
         only_greeting = bool(_GREETING.match(blob)) and all(_GREETING_WORDS.fullmatch(word) for word in words)
@@ -358,11 +384,11 @@ class Style:
                 if _has_words(shorter):
                     part['text'] = shorter
 
-        if paused or contacts or denied or not self.in_stock:
+        if paused or contacts or denied or repeated or not self.in_stock:
             return parts
         last = texts[-1]
         step = self.next_step()
-        if last.get('question_field') == 'purchase_intent' and step and _YES_NO.search(last['text']):
+        if last.get('question_field') in (None, 'purchase_intent') and step and _YES_NO.search(last['text']):
             # «تحبين نثبتلج؟» invites «أفكر»; ask for the choice that is really left.
             last['text'] = _tidy(_YES_NO.sub(step[0], last['text'], count=1))
             for key in ('question_field', 'question_key', 'question_stage', 'cart_key'):
@@ -371,8 +397,8 @@ class Style:
         # A field with no question in the words is a question the customer never saw.
         elif (step and not any(str(p.get('question_field') or '').startswith('contact.') for p in parts) and not re.search(r'[؟?]', ' '.join(p['text'] for p in texts))
               and not re.search(r'(?<!\w)(?:تحب|تريدين|يعجب|دزي|دزلي|ارسل|اكتب|ما\s*عدنا|ماكو|موظف|راح\s+نبلغ|نرجعل|الاداره)', blob)
-              and not self.just_asked(step[1])
-              and not (step[1].startswith('contact.') and self.state.get('checkout_prompt'))):
+              and (self.commits(step[1]) or not self.just_asked(step[1])
+                   and not (step[1].startswith('contact.') and self.state.get('checkout_prompt')))):
             for part in parts:
                 for key in ('question_field', 'question_key', 'question_stage', 'cart_key'):
                     part.pop(key, None)

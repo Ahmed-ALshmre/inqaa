@@ -69,6 +69,54 @@ def honest_change(parts, items, gender=''):
     return parts
 
 
+_WANTS_PICTURED = re.compile(r'(?<!\w)(?:اريد|رايد|ردت|هاي|هاذي|هذي|هذا|نفس|بدل\w*)(?!\w)')
+_NOT_A_SWAP = re.compile(r'(?<!\w)(?:بيش|سعر\w*|شكد|اشكد|كم|شوكت|وصل\w*|واصل\w*|يوصل|استلم\w*|غلط|مو\s+نفس\w*|رجع\w*|ارجاع|الغي|الغاء|لا\s+اريد|ما\s+اريد)(?!\w)')
+_INSTEAD, _TOO = re.compile(r'(?<!\w)(?:بدال\w*|بدل\w*|مكان\w*)'), re.compile(r'(?<!\w)(?:ويا\w*|الاثنين|الثنين|ثنينهم|هم)(?!\w)')
+
+
+def pictured_instead(state, items, message, products, fresh_images):
+    """The model in the customer's latest picture when it is not in the saved order and they say they want it."""
+    clean = checkout.normalized(message)
+    if (not _WANTS_PICTURED.search(clean) or _NOT_A_SWAP.search(clean) or _TOO.search(clean)
+            or re.search(r'(?<!\w)(?:و?ا?ضيف|و(?:ا?ريد|رايد))', clean) or len(clean) > 60
+            # «ورايد هذا 6 سنوات» is a clear second piece with its size.
+            or product_variants.child_ages(message) or product_variants.requested(message)['sizes']):
+        return None
+    seen = state.get('media_observations') or {}
+    latest = max((int(key) for key in seen if int(key) in fresh_images), default=None)
+    shot = seen.get(str(latest)) or {}
+    ids = list(dict.fromkeys(shot.get('product_ids') or []))
+    if shot.get('status') != 'matched' or len(ids) != 1 or ids[0] in {item.get('product_id') for item in items}:
+        return None
+    return products.get(ids[0])
+
+
+def _saved_pieces(items):
+    return ' و'.join(f"{item.get('product_name') or 'القطعة'} {item.get('color') or ''}".strip() for item in items)
+
+
+def swap_question(product, items, order_id, gender=''):
+    """Two pieces are on the table: say which one is saved and ask, never guess."""
+    male = gender == 'male'
+    saved = f"طلب{'ك' if male else 'ج'} المسجل هسه: {_saved_pieces(items)}."
+    if product_albums.stock_state(product) != 'available':
+        return dict(type='text', text=f"اللي بالصورة {product['product_name']}، وهو مخلص حالياً. {saved}")
+    return dict(type='text', text=f"اللي بالصورة {product['product_name']}. {saved} "
+                                  f"{'تريده' if male else 'تريديه'} بداله لو وياه؟",
+                order_piece_question=dict(order_id=order_id, product_id=product['product_id']))
+
+
+def swap_answer(message, name, gender=''):
+    """«بدالها» or «وياها» goes to staff; the saved order is not touched and nobody is told it was."""
+    clean = checkout.normalized(message)
+    instead, too = bool(_INSTEAD.search(clean)), bool(_TOO.search(clean))
+    if instead == too or re.search(r'[؟?]', message):
+        return None
+    for_you = 'لك' if gender == 'male' else 'لج'
+    what = f'تبديل القطعة إلى {name}' if instead else f'إضافة {name}'
+    return dict(type='text', text=f'وصلت، {what} بعده ما مسجل، راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')
+
+
 def stated_line(catalog, product, said):
     """The piece the customer described, when their own words leave no choice open; else None."""
     known, palette = product_variants.requested(said), product_variants.colors(product.get('colors'))
