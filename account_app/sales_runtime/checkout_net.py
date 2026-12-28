@@ -1,0 +1,225 @@
+"""A customer who gave a phone number never leaves without an order, a clear question, or a staff review."""
+import json
+import re
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .cart import CartService
+from .intent import explicit_cancellation, purchase_declined
+from .contracts import BusinessChoice, ServiceRequired
+from .store import Conflict
+from .. import checkout, product_albums, product_variants
+from ..outage_recovery import CHECKOUT_REASON as REASON
+
+# Another review owns the turn, or the message is about an order placed before.
+_SERVICE = ('reason', 'review_id', 'service_reassured', 'photo_pending')
+_ASKS = re.compile(r'[؟?]|(?<!\w)(?:دز|گول|كول|گل|اكتب|باقي\s+بس|انتظر|بانتظار)\w*')
+_DONE = re.compile(
+    r'(?<!\w)و?جهزت(?:ه|ها|هم|هن)?(?:لج|لك|لكم)(?!\w)(?!\s+(?:كل\s+|هاي\s+|بعض\s+)?(?:ال)?(?:موديل|بدائل|خيار|صور|الوان|قياس|عرض|سعر|اسعار))'
+    r'|(?<!\w)و?محجوز(?:[هة]|ين)?\s+(?:ا?لج|ا?لك|الكم|لحضرت\w*|باسم\w*|عدنا)(?!\w)'
+    r'|(?<!\w)(?:ال)?(?:تفاصيل|بيانات|معلومات)(?:ج|ك|كم)?\s+(?:كلها\s+)?(?:صارت\s+)?(?:كامل|مكتمل|جاهز)\w*'
+    r'|(?<!\w)(?:رقم|عنوان)(?:ج|ك)\s.{0,20}صار(?:وا|ت)?\s+(?:واضح|كامل|جاهز)\w*'
+    r'|(?<!\w)(?:ال)?طلب(?:ج|ك)?\s+راح\s+(?:ي|ا)تثبت')
+
+
+def honest_booking(parts, state, gender=''):
+    """«جهزتلك القطعة»، «كل التفاصيل صارت كاملة» with no saved order: the customer would wait for nothing."""
+    if state.get('order_id'):
+        return parts
+    result, dropped = [], False
+    for part in parts:
+        if part.get('type') != 'text' or not isinstance(part.get('text'), str):
+            result.append(part)
+            continue
+        sentences = re.findall(r'[^.!؟?\n]+[.!؟?\n]*', part['text'])
+        kept = [s for s in sentences if '؟' in s or '?' in s or not _DONE.search(
+            re.sub(r'[چ]', 'ج', checkout.normalized(s)))]
+        if len(kept) == len(sentences):
+            result.append(part)
+            continue
+        dropped = True
+        text = ''.join(kept).strip()
+        if re.search(r'\w', text):
+            result.append(dict(part, text=text))
+    if dropped and not any(p.get('type') == 'text' for p in result):
+        got = bool((state.get('contact') or {}).get('phone'))
+        result.append(dict(type='text', text=(f'وصلتني بيانات{"ك" if gender == "male" else "ج"} 🌷' if got else
+                                              'تدلل أخي 🌷' if gender == 'male' else 'تدللين عيوني 🌷')))
+    return result
+
+
+def stated_line(catalog, product, said):
+    """The piece the customer described, when their own words leave no choice open; else None."""
+    known, palette = product_variants.requested(said), product_variants.colors(product.get('colors'))
+    if product_albums.stock_state(product) != 'available':
+        return None
+    wanted = palette if len(palette) == 1 else [c for c in known['colors'] if c in palette]
+    if palette and len(wanted) != 1:
+        return None
+    line = dict(product_id=product['product_id'], quantity=1, **(dict(color=wanted[0]) if palette else {}))
+    if product.get('selection_mode') == 'age':
+        ages = product_variants.child_ages(said)
+        if len(ages) != 1:
+            return None
+        if product.get('size_system') == 'age':
+            line['age_months'] = round(ages[0] * 12)
+        else:
+            line['size'] = product_variants.age_text(ages[0])
+    elif product.get('sizes') and product.get('size_system') != 'none':
+        if product.get('selection_mode') == 'weight' or len(known['sizes']) != 1:
+            return None
+        line['size'] = known['sizes'][0]
+    try:
+        checked = catalog.validate(dict(line, size_system=product.get('size_system') or 'legacy'))
+        return line if product_albums.stock_state(checked) == 'available' else None
+    except (ValueError, Conflict, BusinessChoice, ServiceRequired):
+        return None
+
+
+def described(catalog, line):
+    size = f'عمر {product_variants.age_text(line["age_months"] / 12)}' if line.get('age_months') else (
+        f'قياس {line["size"]}' if line.get('size') else '')
+    return ' '.join(filter(None, (catalog.products[line['product_id']]['product_name'], line.get('color'), size)))
+
+
+def next_question(state, catalog, missing, said, gender='', shown=None, line_ready=None):
+    """The one thing still missing, given what the customer has already written."""
+    male = gender == 'male'
+    you = 'ك' if male else 'ج'
+    ask = 'تريد' if male else 'تريدين'
+    cart = state.get('cart') or []
+    line = next((l for l in cart if any(f.startswith(f"cart.{l['line_id']}.") for f in missing)), None)
+    product = catalog.products.get((line or {}).get('product_id') or ('' if cart else state.get('focus_product_id') or ''))
+    if product and not line and product_albums.stock_state(product) == 'out':
+        product = None
+    if not cart and not product:
+        if line_ready and not {'contact.address', 'contact.province'} & set(missing):
+            return f'وصلتني بيانات{you} 🌷 أثبتل{you} {described(catalog, line_ready)} هسه؟', 'purchase_intent'
+        if shown:
+            return f'تقصد{"" if male else "ين"} {shown["product_name"]}؟ {"گول" if male else "گولي"} اي وأثبت{"ه إلك" if male else "ه إلج"} 🌷', 'product'
+        send = 'دزلي' if male else 'دزيلي'
+        return f'باقي بس الموديل حتى أثبتل{you} الحجز، {send} اسمه أو صورته؟ 🌷', 'product'
+    if product:
+        key = f"cart.{line['line_id']}" if line else f"product.{product['product_id']}"
+        need = {f.rsplit('.', 1)[1] for f in missing if line and f.startswith(key + '.')}
+        known = product_variants.requested(said)
+        colors = product_variants.colors(product.get('colors'))
+        by_age = product.get('selection_mode', 'age') == 'age'
+        measured = known['sizes'] or product_variants.child_ages(said) or re.search(r'وزن\D{0,6}\d{2}', said)
+        if need & {'size', 'age_months', 'weight_kg'} or (
+                not line and product.get('sizes') and product.get('size_system') != 'none' and not measured):
+            return (f'باقي بس العمر حتى أثبتل{you} الحجز، لأي عمر {ask}؟' if by_age else
+                    f'باقي بس القياس حتى أثبتل{you} الحجز، شنو القياس أو الوزن؟'), f'{key}.size'
+        if 'color' in need or not line and len(colors) > 1 and not known['colors']:
+            return f'باقي بس اللون حتى أثبتل{you} الحجز، {" لو ".join(colors[:4])}؟', f'{key}.color'
+    if 'contact.address' in missing or 'contact.province' in missing:
+        return f'باقي بس المحافظة والعنوان الكامل حتى أثبتل{you} الحجز، وين يوصل؟ 🌷', 'contact.address'
+    if line_ready:
+        return f'وصلتني بيانات{you} 🌷 أثبتل{you} {described(catalog, line_ready)} هسه؟', 'purchase_intent'
+    name = (product or catalog.products.get(cart[0]['product_id'] if cart else '') or {}).get('product_name') or 'القطعة'
+    return f'وصلتني بيانات{you} 🌷 أثبتل{you} {name} هسه؟', 'purchase_intent'
+
+
+def accepted_line(db, scope, text):
+    """«اي» right after our «أثبتلج … عمر 7 هسه؟»: the piece that question named."""
+    if not checkout.is_confirmation(text) and not re.fullmatch(r'تم[.!\s]*', checkout.normalized(text).strip()):
+        return []
+    row = db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                     (scope.key,)).fetchone()
+    line = json.loads(row[0]).get('checkout_net_line') if row else None
+    return [line] if line else []
+
+
+class CheckoutNet:
+    """Runs after every customer turn, whichever path answered it."""
+
+    def __init__(self, store, load_catalog, gender):
+        self.store, self.load_catalog, self.gender = store, load_catalog, gender
+
+    def _close(self, scope):
+        with self.store.transaction():
+            self.store.db.execute("UPDATE human_reviews SET status='reviewed' WHERE sender_id=? AND store_id=?"
+                                  " AND reason=? AND status='pending'", (scope.sender, scope.store, REASON))
+
+    def _stuck(self, scope, event_id, state, result):
+        phone_event = (state.get('contact_events') or {}).get('phone')
+        if (not (state.get('contact') or {}).get('phone') or not phone_event or state['control_mode'] != 'active'
+                or result.get('action') not in {'continue', 'media_unresolved'} or any(result.get(k) for k in _SERVICE)):
+            return False
+        times = dict(self.store.db.execute('SELECT id,received_at FROM sales_v2_events WHERE scope=? AND id IN (?,?)',
+                                           (scope.key, phone_event, event_id)).fetchall())
+        if times.get(event_id, 0) - times.get(phone_event, 0) > 86400:
+            return False
+        # Staff may already have booked this customer: the number then belongs to that order.
+        return not self.store.db.execute(
+            "SELECT 1 FROM orders WHERE sender_id=? AND store_id=? AND status<>'cancelled' AND created_at>=? LIMIT 1",
+            (scope.sender, scope.store, datetime.fromtimestamp(
+                time.time() - 7 * 86400, ZoneInfo('Asia/Baghdad')).isoformat())).fetchone()
+
+    def after_turn(self, scope, message_id, result):
+        row = self.store.db.execute(
+            "SELECT id,payload FROM sales_v2_events WHERE scope=? AND external_id=? AND actor='customer'",
+            (scope.key, message_id)).fetchone()
+        if not row:
+            return
+        event_id, text = row[0], json.loads(row[1]).get('text') or ''
+        snap = self.store.snapshot(scope)
+        state = snap['data']
+        if state.get('order_id') or explicit_cancellation(text) or purchase_declined(text):
+            return self._close(scope)
+        if not self._stuck(scope, event_id, state, result):
+            return
+        with self.store.transaction():
+            self.store.db.execute("""INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                SELECT ?,?,?,?,'pending',? WHERE NOT EXISTS
+                (SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending')""",
+                (scope.sender, scope.store, text, REASON, datetime.now(ZoneInfo('Asia/Baghdad')).isoformat(),
+                 scope.sender, scope.store))
+        queued = [json.loads(r[0]) for r in self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='queued' AND state_version=? ORDER BY id",
+            (scope.key, snap['version']))]
+        asked = [json.loads(r[0]) for r in self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND reply_key LIKE 'checkout-net:%' ORDER BY id", (scope.key,))]
+        # A silent turn stays silent; a reply that already asks something is enough; each question twice at most, then staff.
+        if (not any(p.get('type') == 'text' for p in queued) or len(asked) >= 4
+                or any(_ASKS.search(p.get('text') or '') for p in queued)):
+            return
+        catalog = self.load_catalog(scope.store)
+        try:
+            missing = CartService(self.store, catalog).readiness(scope)['missing_fields']
+        except Conflict:
+            return  # The chosen piece left the catalogue; staff have the review.
+        said = '\n'.join(json.loads(r[0]).get('text') or '' for r in self.store.db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+               AND received_at>=? ORDER BY id DESC LIMIT 25""", (scope.key, time.time() - 86400)))
+        gender, shown = self.gender(scope, text), self._only_shown(scope, catalog)
+        # «عمر7سماوه» is one glued word: the age still counts.
+        said = re.sub(r'(عمر\w{0,2}?)\s*(\d{1,2})(?=[ء-ي])', r'\1 \2 ', checkout.normalized(said))
+        candidate = None if state.get('cart') else shown if not state.get('focus_product_id') else \
+            catalog.products.get(state['focus_product_id'])
+        line_ready = stated_line(catalog, candidate, said) if candidate else None
+        question, field = next_question(state, catalog, missing, said, gender, shown, line_ready)
+        repeats = sum(p['question_field'] == field for p in asked)
+        if repeats >= 2:
+            return
+        if repeats:
+            question = re.sub(r'^باقي بس .*? الحجز، ', f'حتى ما يتأخر طلب{"ك" if gender == "male" else "ج"}، ', question)
+        part = dict(type='text', text=question, question_field=field, question_key=field)
+        if field == 'product' and shown:
+            part['offered_single_product'] = shown['product_id']
+        if field == 'purchase_intent' and line_ready:
+            part['checkout_net_line'] = line_ready
+        self.store.enqueue_reply(scope, f'checkout-net:{event_id}', snap['version'], [part])
+
+    def _only_shown(self, scope, catalog):
+        """The one available model in our latest pictures, if they show just one."""
+        latest, pictured = None, set()
+        for key, raw in self.store.db.execute("""SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=?
+                AND status='accepted' AND json_extract(payload,'$.type')='image' ORDER BY id DESC LIMIT 12""", (scope.key,)):
+            if latest not in (None, key):
+                break
+            latest = key
+            pictured.add(json.loads(raw).get('product_id'))
+        product = catalog.products.get(pictured.pop()) if len(pictured) == 1 else None
+        return product if product and product_albums.stock_state(product) == 'available' else None

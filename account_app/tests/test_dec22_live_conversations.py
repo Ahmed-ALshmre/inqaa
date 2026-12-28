@@ -17,6 +17,7 @@ from account_app.sales_runtime.copy_guard import strip_fake_scarcity, validate_c
 from account_app.sales_runtime.light_turns import build_light_reply
 from account_app.sales_runtime.known_facts import detect_post_sale_intent, late_delivery_complaint
 from account_app.sales_runtime.response import SHOW_ME, Responses, honest_follow_up, refused_order_complaint
+from account_app.sales_runtime import checkout_net
 from account_app.sales_runtime.second_item import _SINGLE_RE, leaves_upsell
 from account_app.tests import test_sales_runtime_handoff_replay as replay_fixtures
 from account_app.tests import test_sales_runtime_live as live_fixtures
@@ -51,6 +52,83 @@ class ConversationTests(unittest.TestCase):
         self.products[:] = [dict(p) for p in CATALOG]
         self.decide.side_effect = None
         self.decide.return_value = dict(intent='continue')
+
+    # Fake number; the store must never lose a customer who left one.
+    PHONE = '07700000000'
+
+    def talk(self, products, turns, store='baraah-kids'):
+        """Replay with a decision model that never helps: only the engine itself can save the sale."""
+        self.replay(store=store)
+        self.products[:] = [dict(p, store_id=store) for p in products]
+        self.decide.side_effect = None
+        self.decide.return_value = dict(intent='continue')
+        self.entry.responses.product_photos = lambda product, *_, **__: [
+            dict(type='image', url=product['image_url'], product_id=product['product_id'])] if product else []
+        said, sent = [''], []
+        self.entry.responses.writer = lambda _context: [dict(type='text', text=said[0])]
+        for text, reply in turns:
+            if reply.startswith('IMG:'):
+                pid, said[0] = reply[4:], 'متوفر'
+                self.entry.media = lambda *_: dict(status='matched', product_ids=[pid], latest_match=pid, product_id=pid)
+                outcome, parts = self.send('', kind='image', refs=[f'photo-{self.mid}'], ad=False)
+            else:
+                self.entry.media = lambda *_: None
+                said[0] = reply
+                outcome, parts = self.send(text, ad=False)
+            sent.append((outcome, parts))
+        return sent
+
+    def order_count(self):
+        return self.db.execute('SELECT COUNT(*) FROM orders').fetchone()[0]
+
+    def checkout_reviews(self):
+        return [row[0] for row in self.db.execute(
+            'SELECT status FROM human_reviews WHERE reason=?', (checkout_net.REASON,))]
+
+    def test_age_city_and_phone_in_one_word_reach_an_order(self):
+        jacket = model('Z', 'قمصلة z', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000, colors='اخضر', size_system='legacy')
+        sent = self.talk([jacket], [
+            ('', 'IMG:Z'), ('عمر7سماوه' + self.PHONE, 'متوفر والتوصيل للسماوة خلال يومين'),
+            ('السماوة حي المعلمين قرب الجامع', 'تدللين')])
+        self.assertIn('العنوان', self.text(sent[1][1]))
+        self.assertEqual(['pending'], self.checkout_reviews())
+        self.assertIn('أخضر قياس 7 سنوات هسه؟', self.text(sent[2][1]))
+        outcome, _ = self.send('اي', ad=False)
+        self.assertEqual(('booked', 1, ['reviewed']), (outcome['action'], self.order_count(), self.checkout_reviews()))
+
+    def test_the_only_model_shown_is_proposed_and_booked(self):
+        suit = model('N', 'تراك 3 قطع', 'tracksuits', 'children', 'من 6 الى 14 سنة', 16000,
+                     colors='رصاصي اسود', size_system='legacy')
+        sent = self.talk([suit], [('اريد عمر ١٢', 'تدللين'), ('اسود', 'تدللين'), ('هذه', 'اختيار يجنن'),
+                                  ('بصره الجزائر قرب الجامع', 'كل الهلا'), (self.PHONE, 'كل الهلا بيج بأهل البصرة')])
+        self.assertIn('تراك 3 قطع أسود قياس 12 سنة هسه؟', self.text(sent[-1][1]))
+        outcome, _ = self.send('اي', ad=False)
+        self.assertEqual(('booked', 1), (outcome['action'], self.order_count()))
+
+    def test_unknown_model_with_a_phone_is_asked_for_and_shown_to_staff(self):
+        skirt = model('Y', 'تنورة', 'skirts', 'women', '38 الى 48', 16000, colors='جوزي اسود', size_system='legacy')
+        sent = self.talk([skirt], [
+            ('السلام عليكم', 'هلا'), ('اريد احجز', 'تدللين'),
+            ('سماوه الوركاء على سريع قرب مدرسة البراعم الابتدائي', 'محجوزة لحضرتك'),
+            (self.PHONE, 'كل التفاصيل صارت كاملة يمي'), ('زين', 'التوصيل ياخذ يومين')], store='khuyoot')
+        said = ' '.join(self.text(parts) for _, parts in sent)
+        self.assertNotIn('محجوزة', said)
+        self.assertNotIn('صارت كاملة', said)
+        self.assertIn('الموديل', self.text(sent[3][1]))
+        self.assertEqual((0, ['pending']), (self.order_count(), self.checkout_reviews()))
+        self.assertEqual('active', self.mode())
+
+    def test_a_customer_who_declines_is_not_chased(self):
+        jacket = model('Z', 'قمصلة z', 'outerwear', 'children', 'من 4 الى 9 سنة', 18000, colors='اخضر', size_system='legacy')
+        sent = self.talk([jacket], [('', 'IMG:Z'), (self.PHONE, 'تدللين'), ('ما اريد خلص', 'تدللين عيوني')])
+        self.assertNotIn('أثبت', self.text(sent[2][1]))
+        self.assertNotIn('pending', self.checkout_reviews())
+
+    def test_photos_made_ready_are_not_a_false_booking(self):
+        for text in ('جهزتلج صور الألوان', 'جهزتلج كل الموديلات المتوفرة', 'اللون محجوز؟'):
+            self.assertEqual(text, checkout_net.honest_booking([dict(type='text', text=text)], {})[0]['text'])
+        self.assertNotIn('جهزت', checkout_net.honest_booking(
+            [dict(type='text', text='تدللين. جهزتلج نفس القطعة قياس 3XL.')], {})[0]['text'])
 
     def pending(self):
         return self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0]

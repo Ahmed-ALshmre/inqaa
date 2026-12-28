@@ -8,6 +8,7 @@ import json
 import re
 
 from .cart import CartService, Catalog
+from .checkout_net import CheckoutNet, accepted_line
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
@@ -61,6 +62,8 @@ class Entrypoint:
         self.responses = Responses(self.store,self.load_catalog,writer,self.policy_loader,backup=backup,
                                     product_photos=product_photos, history_loader=history_loader,
                                     allow_write=allow_write) if writer else None
+        self.checkout_net = CheckoutNet(self.store, self.load_catalog,
+                                        lambda scope, text: self.responses._customer_gender(scope, text))
 
     def migrate(self):
         self.store.migrate()
@@ -70,6 +73,19 @@ class Entrypoint:
         self.store.db.commit()
 
     def receive(self, **kwargs):
+        result = self._answer(**kwargs)
+        if self.responses:
+            scope = Scope(kwargs['store_id'], kwargs['channel'], kwargs['account_id'], kwargs['sender_id'])
+            if store_flag_enabled(self.store.db, scope.store, 'sales_checkout_net_enabled', default=True):
+                try:
+                    self.checkout_net.after_turn(scope, kwargs['message_id'], result)
+                except Conflict:
+                    pass  # A newer message or a member of staff took over; the reply itself stands.
+                except Exception as exc:  # A fault in the net must not cost the customer the reply already saved.
+                    print(f'[CheckoutNet] skipped: {type(exc).__name__}: {exc}', flush=True)
+        return result
+
+    def _answer(self, **kwargs):
         try:
             return self._receive(**kwargs)
         except BackupSuperseded:
@@ -547,7 +563,8 @@ class Entrypoint:
                 return dict(action='continue', event_id=event['id'], light_turn='emoji_or_sticker',
                             reply=dict(action='skipped', parts=0))
         if light_kind == 'ack' and not state.get('order_id') and (
-                accepted_shown_piece if state.get('cart') else accepted_two_children)(self.store.db, scope, text):
+                accepted_shown_piece(self.store.db, scope, text) if state.get('cart') else
+                accepted_two_children(self.store.db, scope, text) or accepted_line(self.store.db, scope, text)):
             return self.finish_turn(scope, event['id'])
         if light_kind in {'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker'}:
             return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)

@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 REASON = 'تعذر مؤقت في نموذج الرد'
 CREDIT_REASON = REASON + ' (رصيد الذكاء خالص؛ البوت ساكت لحد ما ينشحن)'
 LIKE = f'%{REASON}%'  # A customer who sent phone and address gets «🔥 حجز جاهز» in front of it.
+# The bot is still closing this sale itself; the review only shows it to staff.
+CHECKOUT_REASON = '🔥 حجز جاهز: الزبون أرسل الرقم وما تثبّت الطلب'
 PROBE_SECONDS = 60
 _last_probe = 0.0
 WINDOW_HOURS = 12
@@ -53,8 +55,8 @@ def candidates(module, db, store_id, now=None):
         if module.delivery_state.has_answer_after(db, sender_id, latest['id']):
             continue
         # Another open review (complaint, order change, cancellation) belongs to staff.
-        if db.execute("SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' AND COALESCE(reason,'') NOT LIKE ?",
-                      (sender_id, LIKE)).fetchone():
+        if db.execute("SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' AND COALESCE(reason,'') NOT LIKE ?"
+                      " AND COALESCE(reason,'')<>?", (sender_id, LIKE, CHECKOUT_REASON)).fetchone():
             continue
         if not module.is_platform_ai_enabled(db, store_id, sender_id=sender_id) or not module.is_customer_ai_enabled(db, sender_id):
             continue

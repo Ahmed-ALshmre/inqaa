@@ -10,6 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook
+from .checkout_net import honest_booking
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -5535,9 +5536,15 @@ class Responses:
         if not gender:
             gender = consistency.used_address(' '.join(p.get('text') or '' for p in parts)) or next(
                 filter(None, (consistency.used_address(p.get('text')) for p in parts)), '')
+        state = self.store.snapshot(scope)['data']
+        honest = honest_booking(parts, state, gender)
+        # «محجوزة» is true for a customer whose order staff saved.
+        if honest != parts and not self.store.db.execute(
+                "SELECT 1 FROM orders WHERE sender_id=? AND store_id=? AND status<>'cancelled' LIMIT 1",
+                (scope.sender, scope.store)).fetchone():
+            parts = honest
         step = ''
         if months:
-            state = self.store.snapshot(scope)['data']
             focus = self.catalog_loader(scope.store).products.get(state.get('focus_product_id'))
             if focus and focus.get('selection_mode') == 'age' and not state.get('order_id'):
                 step = self._age_step(focus, months, gender)

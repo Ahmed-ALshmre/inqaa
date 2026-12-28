@@ -8,6 +8,7 @@ from functools import partial
 from urllib.parse import urlsplit
 
 from .. import ad_attribution, checkout, delivery_state, inbox_queries, product_albums, sales_playbook, variant_inventory, video_frames
+from . import checkout_net
 from .backup import consultation_markers
 from .contracts import DecisionRejected, DecisionUnavailable
 from .delivery import deliver_confirmation, deliver_replies
@@ -1091,8 +1092,8 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
             review_id = result.get('review_id')
             if not review_id and result.get('action') == 'human':
                 existing = db.execute("""SELECT id,reason FROM human_reviews WHERE sender_id=? AND store_id=?
-                    AND status='pending' AND reason NOT LIKE 'تدقيق لون القطعة للطلب %' ORDER BY id DESC LIMIT 1""",
-                    (scope.sender, scope.store)).fetchone()
+                    AND status='pending' AND reason NOT LIKE 'تدقيق لون القطعة للطلب %' AND reason<>?
+                    ORDER BY id DESC LIMIT 1""", (scope.sender, scope.store, checkout_net.REASON)).fetchone()
                 if existing:
                     review_id = existing['id']
                     if 'customer_requested_human' in existing['reason']:

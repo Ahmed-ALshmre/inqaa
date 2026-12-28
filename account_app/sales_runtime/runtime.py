@@ -15,6 +15,7 @@ from .cart import CartService
 from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
+from .checkout_net import accepted_line
 from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
@@ -1902,7 +1903,7 @@ class Runtime:
             scope_closed_now = bool(text_turn and not state.get('order_id') and is_scope_closed(text_now))
             newly_rejected_colors = rejected_colors(text_now) if text_turn and not state.get('order_id') else []
             newly_rejected_cats = catalog_profile.excluded_types(text_now) if text_turn and not state.get('order_id') else []
-            pair_lines = (accepted_two_children(self.store.db, scope, text_now)
+            pair_lines = (accepted_two_children(self.store.db, scope, text_now) or accepted_line(self.store.db, scope, text_now)
                           if text_turn and not state['cart'] and not state.get('order_id') else
                           accepted_shown_piece(self.store.db, scope, text_now)
                           if text_turn and len(state['cart']) == 1 and not state.get('order_id') else [])
