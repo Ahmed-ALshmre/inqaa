@@ -117,6 +117,23 @@ def swap_answer(message, name, gender=''):
     return dict(type='text', text=f'وصلت، {what} بعده ما مسجل، راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')
 
 
+_NO_FUR = re.compile(r'(?:\s+بس)?\s*(?:ما\s*بي(?:ها|ه)|بدون|(?:مو|ما|مش)\s*مبطن(?:ة|ه)?)\s+(?:أي\s+|اي\s+)?(?:ال)?فرو(?!\w)')
+
+
+def fur_is_recorded(parts, product):
+    """«ما بيها فرو» about a piece whose card says it is lined with fur loses the sale over a false fact."""
+    card = ' '.join(str((product or {}).get(key) or '') for key in ('lining', 'fabric'))
+    if 'فرو' not in card or _NO_FUR.search(card):
+        return parts
+    result = []
+    for part in parts:
+        if part.get('type') == 'text' and _NO_FUR.search(part.get('text') or ''):
+            text = _NO_FUR.sub(' ومبطن فرو', part['text']).strip()
+            part = dict(part, text=re.sub(r'^ومبطن', 'مبطن', text))
+        result.append(part)
+    return result
+
+
 _ASKS_COST = re.compile(r'(?<!\w)(?:سعر\w*|شكد|اشكد|بيش|بكم|بشكد|كم|يصير)(?!\w)')
 
 

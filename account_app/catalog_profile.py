@@ -38,7 +38,7 @@ def shoe(product):
 _QUERY_TYPE_PATTERNS = {
     'shoes': r'حذاء|احذيه|جوتي|قندر|نعال|صندل|\bshoes?\b|sneaker',
     'bags': r'حقيب|حقائب|جنط|شنط|\bbags?\b',
-    'tracksuits': r'تراك(?:ات)?|tracksuit',
+    'tracksuits': r'تراك(?:ات)?|(?<!\w)(?:ال|و)?ترك(?:ات|سوت)(?!\w)|tracksuit',
     'dishdasha': r'دشداش|دشاديش',
     'robes': r'(?<!\w)(?:ال)?روب(?:ات)?(?!\w)',
     'dresses': r'فستان|فساتين|فساتن|فصاطين|\bdress',

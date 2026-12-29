@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import add_on_cost, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
+from .checkout_net import add_on_cost, fur_is_recorded, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -4687,7 +4687,7 @@ class Responses:
                 return [dict(type='text', question_field='product', text=(
                     'تدلل أخي، يا موديل تريد؟ دز صورته حتى أشوفلك المتوفر 🌷' if context.get('customer_gender') == 'male'
                     else 'تدللين عيوني، يا موديل تريدين؟ دزي صورته حتى أشوفلج المتوفر 🌷'))]
-            if (str(error or '').startswith('reply.question') and context.get('mode') == 'continue' and len(said) <= 40
+            if (str(error or '').startswith(('reply.question', 'reply.variant_stock')) and context.get('mode') == 'continue' and len(said) <= 60
                     and not state.get('order_id') and not state.get('cart')
                     and not re.search(r'[؟?]|(?<!\w)(?:شكد|سعر\w*|بيش|شوكت|وين|ليش|توصيل|لا|ما|مو)(?!\w)', said)):
                 # «ولد» after the age: every draft was refused, but the shelf already answers it.
@@ -5715,6 +5715,7 @@ class Responses:
             focus = self.catalog_loader(scope.store).products.get(state.get('focus_product_id'))
             if focus and focus.get('selection_mode') == 'age' and not state.get('order_id'):
                 step = self._age_step(focus, months, gender)
+        parts = fur_is_recorded(parts, self.catalog_loader(scope.store).products.get(state.get('focus_product_id')))
         result = []
         for part in parts:
             if isinstance(part.get('text'), str) and part['text'].strip():

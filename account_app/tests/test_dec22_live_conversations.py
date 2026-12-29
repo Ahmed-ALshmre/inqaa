@@ -1061,9 +1061,25 @@ class ConversationTests(unittest.TestCase):
                 return responses.write(context, responses.catalog_loader(self.scope.store), self.scope, turn, version)
         with patch.object(responses, 'recover_wording', return_value=None):
             parts = write('ولد')
+            self.assertEqual(['B1'], [p['product_id'] for p in write('تركات اطفال ولاديه عمر ٢ سنه') if p['type'] == 'image'])
             self.assertEqual(['B1'], [p['product_id'] for p in parts if p['type'] == 'image'])
             with self.assertRaises(Exception):
                 write('ليش التوصيل غالي؟')
+
+    def test_the_fur_on_the_card_is_never_denied(self):
+        from account_app.sales_runtime.checkout_net import fur_is_recorded
+        said = lambda text, **card: fur_is_recorded([dict(type='text', text=text)], card)[0]['text']
+        self.assertEqual('عيوني القمصلة قماشها تركي دافي ومبطن فرو.',
+                         said('عيوني القمصلة قماشها تركي دافي بس ما بيها فرو.', lining='مبطن فرو'))
+        self.assertEqual('قماش تركي دافي ومبطن فرو، تحبين؟', said('قماش تركي دافي بدون فرو، تحبين؟', lining='مبطن فرو'))
+        for card in (dict(lining='لا'), dict(lining='بدون فرو'), {}):
+            self.assertIn('ما بيها فرو', said('ما بيها فرو', **card))
+
+    def test_tracksuits_misspelled_are_understood(self):
+        from account_app import catalog_profile
+        self.assertEqual(['tracksuits'], catalog_profile.query_types('تركات اطفال بناتيه'))
+        for text in ('تركت الطلب', 'ماركات', 'تركي'):
+            self.assertEqual([], catalog_profile.query_types(text), text)
 
     def test_the_add_on_is_priced_from_its_own_card(self):
         self.booked_green_with_a_black_one_in_stock()
