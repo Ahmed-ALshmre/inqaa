@@ -1345,7 +1345,7 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(0, self.pending())
 
     def test_nudge_after_a_follow_up_promise_stays_with_staff(self):
-        for text in ('الوو', 'وينكم', 'هذا طلبي', 'شصار عيني'):
+        for text in ('الوو', 'وينكم', 'هذا طلبي', 'شصار عيني', '؟'):
             with self.subTest(text):
                 self.tearDown()
                 self.setUp()

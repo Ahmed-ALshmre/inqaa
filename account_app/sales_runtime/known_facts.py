@@ -75,7 +75,8 @@ _WAITING_NUDGE_RE = re.compile(
 
 def waiting_nudge(text: str) -> bool:
     """«الوو / وينكم / شصار / هذا طلبي»: only a reminder, with nothing new to answer."""
-    return bool(_WAITING_NUDGE_RE.fullmatch(checkout.normalized(text).strip()))
+    # A bare «؟» after «نتابع طلبج» is the same impatience, never a purchase question.
+    return bool(re.fullmatch(r'[\s.!]*[؟?][\s.؟?!]*', str(text or '')) or _WAITING_NUDGE_RE.fullmatch(checkout.normalized(text).strip()))
 
 
 def asks_for_our_answer(text: str) -> bool:
