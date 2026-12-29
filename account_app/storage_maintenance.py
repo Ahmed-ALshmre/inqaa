@@ -1,4 +1,4 @@
-"""Reusable uploads and bounded cleanup; conversation history is never pruned."""
+"""Reusable uploads and bounded cleanup. Old messages belong to message_retention."""
 import hashlib
 import json
 import os

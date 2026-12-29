@@ -25,9 +25,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 try:
-    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products
+    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products, message_retention
 except ImportError:
-    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products
+    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products, message_retention
 try:
     from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant, video_frames
     from .media import extract_media, media_type, message_media, known_sticker
@@ -18634,6 +18634,27 @@ def api_storage_cleanup():
     return jsonify(ok=True, **result)
 
 
+@app.post('/api/maintenance/messages/<action>')
+@_dash_require
+def api_message_retention(action):
+    """Owner-only through staff_access. Deletion runs in short calls; the page repeats until finished."""
+    db = get_db()
+    now = datetime.now(BAGHDAD_TZ)
+    if action == 'preview':
+        return jsonify(ok=True, daily=get_setting(db, message_retention.SETTING, '0') == '1',
+                       **message_retention.preview(db, now))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('confirm') != message_retention.cutoff(now).isoformat():
+        return jsonify(ok=False, error='افحص الرسائل القديمة أولاً ثم أكد الحذف'), 409
+    if action == 'delete':
+        return jsonify(ok=True, **message_retention.run(db, now, INCOMING_MEDIA_DIR, _incoming_media_lock))
+    if action == 'daily' and type(data.get('enabled')) is bool:
+        set_setting(db, message_retention.SETTING, '1' if data['enabled'] else '0')
+        set_setting(db, message_retention.LAST_FULL, '')
+        return jsonify(ok=True, daily=data['enabled'])
+    return jsonify(ok=False, error='طلب غير صحيح'), 400
+
+
 @app.route("/api/upload_image", methods=["POST"])
 @_dash_require
 def api_upload_image():
@@ -20396,6 +20417,10 @@ def tick_smart_reviewer():
             storage_maintenance.cleanup(db, UPLOADS_DIR, storage_maintenance.catalog_snapshot(PRODUCTS_FILE), product_root=PRODUCT_IMAGE_DIR)
     except Exception as cleanup_error:
         print(f"[Storage] Cleanup skipped: {type(cleanup_error).__name__}")
+    try:
+        message_retention.tick(db, datetime.now(BAGHDAD_TZ), INCOMING_MEDIA_DIR, _incoming_media_lock, get_setting, set_setting)
+    except Exception as retention_error:
+        print(f"[Retention] Cleanup skipped: {type(retention_error).__name__}")
     for store in stores:
         token = _current_store_id.set(store['store_id'])
         try:

@@ -210,6 +210,7 @@ async function initDeliveryPage() {
 }
 
 async function initMaintenancePage() {
+  previewOldMessages();
   const key = new URLSearchParams(location.search).get('key') || '';
   document.getElementById('fullBackupLink').href = `/api/export/full-backup?key=${encodeURIComponent(key)}`;
   const data = await getJSON('/api/settings/overview');
@@ -396,4 +397,58 @@ function previewStorageCleanup(){return storageAction('preview');}
 function runStorageCleanup(){
   if(!storageCleanupReady)return;
   if(confirm('تنظيف الملفات والسجلات غير اللازمة الظاهرة في الفحص؟ تبقى الرسائل والطلبات وصور المكتبة.'))return storageAction('cleanup');
+}
+
+let retentionInfo=null;
+async function retentionCall(action,body){
+  const key=new URLSearchParams(location.search).get('key') || '';
+  const response=await fetch(`/api/maintenance/messages/${action}?key=${encodeURIComponent(key)}`,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body || {})});
+  const data=await response.json();
+  if(!response.ok || !data.ok)throw Error(data.error || 'تعذر تنفيذ الطلب');
+  return data;
+}
+function retentionControls(busy){
+  document.getElementById('retentionPreview').disabled=busy;
+  document.getElementById('retentionDelete').disabled=busy || !retentionInfo?.rows;
+  document.getElementById('retentionDaily').disabled=busy || !retentionInfo;
+}
+async function previewOldMessages(){
+  const status=document.getElementById('retentionStatus');
+  retentionControls(true);status.textContent='جارٍ الفحص…';
+  try{
+    retentionInfo=await retentionCall('preview');
+    document.getElementById('retentionDaily').checked=retentionInfo.daily;
+    status.textContent=retentionInfo.rows?`سيُحذف ${retentionInfo.messages} رسالة قبل ${retentionInfo.before}، وتبقى ${retentionInfo.kept} رسالة.`:'لا توجد رسائل أقدم من 30 يوماً.';
+  }catch(error){retentionInfo=null;status.textContent=error.message;}
+  finally{retentionControls(false);}
+}
+async function deleteOldMessages(){
+  if(!retentionInfo?.rows)return;
+  if(!confirm(`حذف ${retentionInfo.messages} رسالة قبل ${retentionInfo.before} من جميع المتاجر نهائياً؟ لا يمكن التراجع بدون نسخة احتياطية.`))return;
+  const status=document.getElementById('retentionStatus');
+  let total=0;
+  retentionControls(true);
+  try{
+    for(;;){
+      status.textContent=`جارٍ الحذف… ${total} من ${retentionInfo.messages} رسالة. أبقِ الصفحة مفتوحة.`;
+      const data=await retentionCall('delete',{confirm:retentionInfo.before});
+      total+=data.messages;
+      if(data.finished)break;
+    }
+    retentionInfo.rows=0;
+    status.textContent=`تم حذف ${total} رسالة قديمة. لتصغير حجم قاعدة البيانات اضغط «تنظيف المساحة الآن» بوقت هادئ.`;
+  }catch(error){status.textContent=`توقف الحذف بعد ${total} رسالة: ${error.message}. أعد الفحص للمتابعة.`;retentionInfo=null;}
+  finally{retentionControls(false);}
+}
+async function toggleDailyRetention(input){
+  const status=document.getElementById('retentionStatus'),enabled=input.checked;
+  if(!retentionInfo){input.checked=!enabled;return;}
+  if(enabled && !confirm(`تشغيل الحذف اليومي؟ يبدأ خلال دقائق بحذف كل الرسائل قبل ${retentionInfo.before} من جميع المتاجر نهائياً.`)){input.checked=false;return;}
+  retentionControls(true);
+  try{
+    await retentionCall('daily',{enabled,confirm:retentionInfo.before});
+    status.textContent=enabled?'الحذف اليومي يعمل.':'الحذف اليومي متوقف.';
+  }catch(error){input.checked=!enabled;status.textContent=error.message;}
+  finally{retentionControls(false);}
 }
