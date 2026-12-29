@@ -16,11 +16,11 @@ from .contact import (capture as capture_contact, checkout_followup, checkout_in
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, only_the_booked_piece, points_without_naming, missing_second_child
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
-from .intent import (accepts_purchase_prompt, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
+from .intent import (accepts_purchase_prompt, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
                      points_at_photo, referred_photo_color, rejected_colors)
 from .orders import only_color_missing
@@ -1319,7 +1319,7 @@ class Runtime:
                         clean_u,
                     ))
                     offered_u = catalog.products[active_upsell['product_id']]
-                    declines_u = declines_u or only_the_booked_piece(text_now, state['cart'], offered_u)
+                    declines_u = declines_u or no_child_for_it(text_now) or only_the_booked_piece(text_now, state['cart'], offered_u)
                     if points_without_naming(text_now) and not moved_on:
                         return dict(action='continue', state_version=snap['version'], post_booking_upsell_reply=dict(
                             active_upsell, order_id=state['order_id'], unclear=True))
@@ -1345,7 +1345,7 @@ class Runtime:
                             or not moved_on and re.search(r'(?<!\w)(?:نعم|اي|اوكي?|تمام)(?!\w)', clean_u)
                             or re.search(
                                 r'(?:ضيف|اضيف|اضاف[هة]|(?<!\w)(?:اريد[هها]?|خلي[هها]?|دز(?:لي|يلي|ه|ها))(?!\w)|وي[اه]?\s+(?:ال)?طلب'
-                                r'|نفس\s+(?:ال)?صور[هة]|اللون\s+(?:اللي|الي)\s+بالصور[هة]|(?:هذا|هاي)\s+(?:ال)?لون)',
+                                + ('' if moved_on else r'|نفس\s+(?:ال)?صور[هة]') + r'|اللون\s+(?:اللي|الي)\s+بالصور[هة]|(?:هذا|هاي)\s+(?:ال)?لون)',
                                 clean_u,
                             )
                         )
@@ -2064,11 +2064,20 @@ class Runtime:
                         age_lbl = f'{int(parsed_age) if float(parsed_age).is_integer() else parsed_age} سنوات'
                         if not product_variants.order_choice_error(focus_product, 'size', age_lbl):
                             explicit_size = age_lbl
+                elif parsed_age is None and wants_largest_size(text_now):
+                    largest = largest_age(focus_product)
+                    if largest and focus_product.get('size_system') == 'age':
+                        explicit_age_months = largest * 12
+                    elif largest:
+                        explicit_size = f'{largest} سنوات'
             stated_photo_age_months = None
             if size_mode == 'age' and focus and not state.get('order_id'):
                 photo_parsed_age = product_variants.child_age(text_now)
                 if photo_parsed_age is not None and len(product_variants.child_ages(text_now)) == 1:
                     stated_photo_age_months = round(float(photo_parsed_age) * 12)
+                elif same_product and wants_largest_size(text_now) and largest_age(focus_product):
+                    # The size chosen replaces the child's age, or checkout would go back to the age.
+                    stated_photo_age_months = largest_age(focus_product) * 12
                 elif (explicit_age_months is None and same_product
                       and (chosen_color or photo_choice or purchase_selected(text_now) or bool(captured.get('fields')))):
                     saved_age_rec = state.get('stated_child_age_months')

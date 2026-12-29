@@ -106,6 +106,14 @@ def second_item_already_offered(accepted_replies, state: dict | None = None) -> 
     return False
 
 
+# «هذا ولادي ماعندي ولد بس بنيه»: no child for the piece we offered after booking.
+_NO_CHILD_FOR_IT = re.compile(r'(?<!\w)ما\s*عندي\s+(?:اطفال|جهال|اولاد|ولد|ولاد|بنات|بنت|بني[هة])(?!\w)')
+
+
+def no_child_for_it(text):
+    return bool(_NO_CHILD_FOR_IT.search(checkout.normalized(text)))
+
+
 def declined_second_item(text: str) -> bool:
     clean = checkout.normalized(text)
     if not clean:

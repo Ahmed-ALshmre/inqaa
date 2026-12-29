@@ -1,6 +1,6 @@
 """Evidence-backed purchase constraints; questions are not purchase conditions."""
 import re
-from .. import product_variants
+from .. import child_size_index, product_variants
 from ..checkout import normalized,explicit_purchase,is_confirmation
 from .contact import contact_only, delivery_note, shipping_selection
 from .store import digest
@@ -371,6 +371,23 @@ def is_scope_closed(text):
         r'|كافي\s+(?:بس\s+)?(?:هذا|هاي|هذني|القطعتين)|لا\s+تضيف(?:ين)?\s+شي)(?!\w)',
         value,
     ))
+
+
+def wants_largest_size(text):
+    """«اكبر قياس عدكم دزولي» chooses it; «شنو اكبر قياس؟» only asks."""
+    value = normalized(text)
+    return bool(re.search(r'(?<!\w)(?:ال)?اكبر\s+(?:قياس|سايز|نمر[هة])(?!\w)', value)
+                and re.search(r'(?<!\w)(?:دز|ارسل|ثبت|اريد|احجز|خلي|انط|نطي)', value)
+                and not re.search(r'[؟?]|(?<!\w)(?:شنو|شكد|كم|لو|اذا|ما\s*اريد|مو|صور[هة]?)(?!\w)|متوفر|موجود', value))
+
+
+def largest_age(product):
+    """The largest whole-year size that can really be sold, or None."""
+    for years in range(17, 0, -1):
+        if (child_size_index.available_for_age(product, years * 12)
+                and not product_variants.order_choice_error(product, 'size', f'{years} سنوات')):
+            return years
+    return None
 
 
 def purchase_declined(text):

@@ -19,7 +19,7 @@ from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
 from .runtime import Runtime
-from .second_item import accepted_shown_piece, accepted_two_children, wants_other_colour
+from .second_item import accepted_shown_piece, accepted_two_children, no_child_for_it, wants_other_colour
 from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
@@ -360,12 +360,13 @@ class Entrypoint:
                 and not prior_order and not carrier_request and not explicit_cancellation(text)
                 and not sales_answers.same_day_delivery(text)
                 and re.fullmatch(
-                    r'(?:(?:السلام\s+عليكم|سلام\s+عليكم|عيني|حبيبتي|حياتي|بلا\s+زحم[ةه]|لو\s+سمحت(?:ي)?|بس|طيب|زين|اوكي?)\s*)*'
+                    r'(?:(?:السلام\s+عليكم|سلام\s+عليكم|عيني|حبيبتي|حياتي|بلا\s*زحم[ةه](?:\s+عليكم)?|لو\s+سمحت(?:ي)?|بس|طيب|زين|اوكي?)\s*)*'
                     r'(?:شوكت|اشوكت|يمت[ىه]|متى|كم\s+يوم|شكد\s+ياخذ|بعد\s+شكد)\s+'
                     r'(?:راح\s+)?(?:يجي|يوصل(?:ني|نا)?|يصل|توصل(?:ني)?|تصل|ويوصل)'
                     r'(?:\s+(?:ال)?(?:طلب|طلبي|طلبي[ةه]|الطلبي[ةه]|حجز|حجزي|توصيل))?'
-                    r'(?:\s*(?:عيني|حبيبتي|حياتي|بلا\s+زحم[ةه]|لطفا|شكرا|شكراً|🌸|🌹|🙏))*[؟?!.\s]*',
-                    clean,
+                    r'(?:\s*(?:عيني|حبيبتي|حياتي|بلا\s*زحم[ةه](?:\s+عليكم)?|لطفا|شكرا|شكراً|🌸|🌹|🙏))*[؟?!.\s]*',
+                    # «هذا ولادي ما عندي ولد» refuses our add-on; the question under it is still only about arrival.
+                    '\n'.join(line for line in clean.split('\n') if not no_child_for_it(line)).strip(),
                 )):
             fresh_order = False
             try:

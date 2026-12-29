@@ -129,6 +129,20 @@ def known_ages(facts, texts):
     return list(dict.fromkeys(months))
 
 
+_BARE_AGES = re.compile(r'(?:(يلبس|تلبس|يلبسون|عمر\w*)\s+)?\d{1,2}(?:\s*و\s*\d{1,2}){0,2}')
+
+
+def bare_ages(texts):
+    """«يلبس 7 و8», or just «7» after our question: enough not to ask again, not enough to choose a size."""
+    for text in texts[:12]:
+        clean = checkout.normalized(text).strip()
+        bare = _BARE_AGES.fullmatch(clean)
+        numbers = [int(n) for n in re.findall(r'\d+', clean)] if bare else []
+        if numbers and all((1 if bare[1] else 5) <= n <= 17 for n in numbers):
+            return [n * 12 for n in numbers]
+    return []
+
+
 def ages_label(months):
     return ' و'.join(child_fit.age_label(month) for month in months[:3])
 

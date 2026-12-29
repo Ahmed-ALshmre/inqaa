@@ -117,12 +117,18 @@ def swap_answer(message, name, gender=''):
     return dict(type='text', text=f'وصلت، {what} بعده ما مسجل، راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')
 
 
+# «ما بيه بطانة إضافية لأن قماشه ثقيل» about a coat whose card says it is lined.
+_NO_LINING = re.compile(r'\s*(?<!\w)و?(?:ما\s*بي(?:ها|ه)|بدون|ماكو\s+بي(?:ها|ه))\s+(?:أي\s+|اي\s+)?(?:ال)?بطان[ةه](?:\s+[إا]ضافي[ةه])?(?!\w)(?:\s+ل[أا]ن\w*\s+[^.،؟\n]*)?')
 _NO_FUR = re.compile(r'(?:\s+بس)?\s*(?:ما\s*بي(?:ها|ه)|بدون|(?:مو|ما|مش)\s*مبطن(?:ة|ه)?)\s+(?:أي\s+|اي\s+)?(?:ال)?فرو(?!\w)')
 
 
 def fur_is_recorded(parts, product):
     """«ما بيها فرو» about a piece whose card says it is lined with fur loses the sale over a false fact."""
     card = ' '.join(str((product or {}).get(key) or '') for key in ('lining', 'fabric'))
+    lining = re.search(r'مبطن[ةه]?\s+(?!مو|ما|بدون)[\u0621-\u064a]+', str((product or {}).get('lining') or ''))
+    if lining:
+        parts = [dict(part, text=_NO_LINING.sub(f' و{lining[0]}', part['text']).strip())
+                 if part.get('type') == 'text' and _NO_LINING.search(part.get('text') or '') else part for part in parts]
     if 'فرو' not in card or _NO_FUR.search(card):
         return parts
     result = []

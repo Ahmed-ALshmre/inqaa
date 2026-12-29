@@ -27,7 +27,7 @@ from .known_facts import (
 )
 from .second_item import (
     agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
-    declined_second_item, pieces_label, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
+    declined_second_item, no_child_for_it, pieces_label, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
     without_unfillable_bundles,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -1074,7 +1074,9 @@ class Responses:
             salutation = 'أخي' if eta_gender == 'male' else 'عيوني'
             text = (f'{format_delivery_time(window, suffix=salutation)} 🌷' if window
                     else f'التوصيل خلال 24 إلى 48 ساعة {salutation} 🌷')
-            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text)])
+            refused = (dict(post_booking_upsell_done_order_id=snap['data'].get('order_id'))
+                       if snap['data'].get('order_id') and no_child_for_it(ev_payload.get('text') or '') else {})
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text, **refused)])
         swap = (self._add_on_cost(scope, turn_id, snap['data'])
                 or self._other_piece_after_booking(scope, turn_id, snap['data'])) if mode == 'continue' else None
         if swap:
@@ -5699,7 +5701,8 @@ class Responses:
                 policy=self.policy_loader(scope.store) or {}, recent=recent,
                 gender=consistency.used_address(' '.join(p.get('text') or '' for p in parts))
                 or self._customer_gender(scope, message),
-                ages=self._known_ages(scope), size_told=bool(pid and self._size_is_told(scope, state, pid)),
+                ages=self._known_ages(scope) or consistency.bare_ages(
+                    consistency.customer_texts(self.store.db, scope.key, 12)), size_told=bool(pid and self._size_is_told(scope, state, pid)),
                 photos=self.product_photos)
         except Exception as exc:
             print(f'[ReplyStyle] reply kept: {type(exc).__name__} {str(exc)[:60]}', flush=True)
