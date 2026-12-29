@@ -27,7 +27,7 @@ from .known_facts import (
 )
 from .second_item import (
     agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
-    declined_second_item, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
+    declined_second_item, pieces_label, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
     without_unfillable_bundles,
 )
 from .settings import get_store_setting, store_flag_enabled
@@ -112,6 +112,7 @@ NAMED_PHOTO = re.compile(r'(?=.*(?:صور|اشوف(?:ه|ها)(?!\w)|وين(?:ه|
 YES_PLEASE = re.compile(r'(?:اي|نعم|تمام|اوكي?|يا ?ريت|اكيد|ممكن)(?: (?:و ?الله|ولله|يا ?ريت|عيني|عيوني|حبيبتي|عفي[هة]|فدو[هة]|اكيد|رجاء|بلا زحم[هة]))*')
 # «بس هذني موديلات عدكم؟»: asks whether anything beyond the shown pictures exists.
 ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|هاي|هذي|هذن)(?!\w).{0,12}(?:موديل|مديل|مودل|مدل|عدكم|عندكم|موجود|متوفر)')
+ALBUM_TOTAL = re.compile(r'مجموع|حساب(?:هم|هن)|(?:شكد|اشكد|كم|بيش)\s+(?:يصيرن|يصيرون|يطلعن|كلهن|كلهم)|(?:يصيرن|يصيرون|كلهن|كلهم)\s+(?:ال)?(?:حساب|شكد|بيش|بكم)')
 STATED_TOTAL = re.compile(r'(?:يعني |اي |زين )?(?:(?:المجموع|الحساب|كله|كلها) )?(?:هو )?(?:يعني |يصير |تصير |صير |يطلع |تطلع |المجموع |الحساب )'
                           r'(?:عليه |علي |كله |كلها |المجموع |الحساب )?(?:(?:مع|ويا|ويه) (?:ال)?توصيل )?(?:ب ?)?(\d{2,3})(?: ?الف)?'
                           r'(?: (?:مع|ويا|ويه) (?:ال)?توصيل)?'
@@ -1968,7 +1969,7 @@ class Responses:
                 and len(lines) == 1 and sum(int(l.get('quantity') or 1) for l in lines) == 1
                 and not any(f.startswith('cart.') for f in readiness['missing_fields'])
                 and not readiness['conditions']
-                and not declined_second_item(current)
+                and not any(declined_second_item(m.get('text') or '') for m in messages if m.get('actor') == 'customer')
                 and not second_item_already_offered(accepted, state)
                 and store_flag_enabled(self.store.db, scope.store, 'sales_second_item_offer_enabled', default=True)
                 and real_two_piece_offer(product)):
@@ -4560,6 +4561,28 @@ class Responses:
             else:
                 numbers = ' و'.join(unknown)
                 parts.append(dict(type='text', text=f'عيوني، ممكن تدزّيلي لقطة أوضح لرقم {numbers} بس؟'))
+        if (len(matched_products) >= 2 and not partial and parts and parts[-1].get('type') == 'text'
+                and ALBUM_TOTAL.search(checkout.normalized(current))
+                and all(item['stock'] == 'available' and not str(item.get('age_answer') or '').startswith('ما ')
+                        for item in matched_products)):
+            # «هذني الاربع قطع شكد حسابهن»: a price beside each photo is not the sum they asked for.
+            chosen = [catalog.products[item['product_id']] for item in matched_products]
+            try:
+                quoted = pricing.quote([dict(product_id=p['product_id'], quantity=1) for p in chosen], chosen, None)
+            except (ValueError, TypeError):
+                quoted = None
+            if quoted:
+                label = pieces_label(len(chosen))
+                saved = ' بعد خصم التصفية' if quoted['total_addon_discount_iqd'] else ''
+                fees = (self.policy_loader(scope.store) or {}).get('delivery_fee')
+                fees = set(fees.values()) if isinstance(fees, dict) else set()
+                after_fee = (f"، ومع التوصيل {customer_copy.chat_amount(quoted['product_total'] + next(iter(fees)))}"
+                             if len(fees) == 1 and type(next(iter(fees))) is int
+                             and not any(pricing.delivery_terms(p)[0] or pricing.delivery_terms(p)[1] is not None for p in chosen)
+                             else ' بدون التوصيل')
+                ask = 'تحب أثبتلك' if self._customer_gender(scope, current, messages) == 'male' else 'تحبين أثبتلج'
+                parts[-1] = dict(parts[-1], album_total=True,
+                                 text=f"مجموع {label} {customer_copy.chat_amount(quoted['product_total'])}{saved}{after_fee}. {ask} {label}؟")
         for part in parts:
             part['reference_clarification'] = True
         parts[-1].update(question_field='product', question_key='product', question_stage=stage)

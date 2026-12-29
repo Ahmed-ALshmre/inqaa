@@ -12,8 +12,10 @@ class SecondChildMissing(Exception):
 
 
 _DECLINED_SECOND_RE = re.compile(
-    r'(?<!\w)(?:لا|بس|فقط|يكفي|كافي)\s*(?:قطع[هة]\s*وحد[هة]|وحد[هة]|واحد[هة]?|هاي\s*بس|ما\s*اريد\s*ثاني)(?!\w)'
+    r'(?<!\w)(?:لا|بس|فقط|يكفي|كافي)\s*(?:(?:اريد\s*)?قطع[هة]\s*(?:وحد|واحد)[هة]|وحد[هة]|واحد[هة]?|هاي\s*بس|ما\s*اريد\s*ثاني)(?!\w)'
     r'|(?:^|\s)(?:لا\s+شكراً?|لا\s+شكرا|ما\s*اريد\s*(?:ثاني[هة]?|قطعتين|عرض))(?!\w)'
+    # «قطعة واحدة» answering «وحدة لو قطعتين؟».
+    r'|^(?:\w+\s+)?(?:اريد\s+)?قطع[هة]\s+(?:وحد|واحد)[هة]$'
 )
 
 
@@ -265,8 +267,7 @@ def missing_second_child(db, scope, state: dict) -> dict | None:
     First time: the quote to confirm. After the customer confirms both and the cart
     still holds one piece: dict(staff=True), so half an order is never booked.
     """
-    if sum(int(line.get('quantity') or 1) for line in state.get('cart') or []) >= 2:
-        return None
+    pieces = sum(int(line.get('quantity') or 1) for line in state.get('cart') or [])
     rows = [(key, json.loads(payload)) for key, payload in db.execute(
         """SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? AND (
            json_extract(payload,'$.two_children_quote') OR json_extract(payload,'$.two_children_check'))
@@ -275,7 +276,7 @@ def missing_second_child(db, scope, state: dict) -> dict | None:
         return None
     key, part = rows[0]
     turn = re.match(r'answer:(\d+)', key)
-    if not turn or not part.get('two_children_items'):
+    if not turn or not part.get('two_children_items') or pieces >= len(part['two_children_items']):
         return None
     later = ' '.join(checkout.normalized(json.loads(row[0]).get('text') or '') for row in db.execute(
         """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
@@ -296,10 +297,14 @@ def missing_second_child(db, scope, state: dict) -> dict | None:
     return dict(items=part['two_children_items'], total=part.get('quoted_total'))
 
 
+def pieces_label(count: int) -> str:
+    return 'القطعتين' if count == 2 else f'الـ{count} قطع'
+
+
 def two_children_check_part(missing: dict, *, gender: str = 'female') -> dict:
     total = f' والمجموع {customer_copy.chat_amount(missing["total"])}' if missing.get('total') else ''
     want = 'تريد' if gender == 'male' else 'تريدين'
-    return dict(type='text', text=f'{want} القطعتين: {" و".join(missing["items"])}{total}، لو قطعة وحدة بس؟',
+    return dict(type='text', text=f'{want} {pieces_label(len(missing["items"]))}: {" و".join(missing["items"])}{total}، لو قطعة وحدة بس؟',
                 two_children_check=True, two_children_items=missing['items'], question_field='cart.quantity')
 
 
@@ -359,7 +364,7 @@ def audience_per_age(text) -> dict:
 def build_two_children_parts(db, store_id: str, catalog, product: dict | None, text: str,
                              *, product_photos=None, delivery_fee: int | None = None,
                              gender: str = 'female', wanted=(), shown=(), pointed='') -> list[dict] | None:
-    """When customer states 2 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py.
+    """When customer states 2 to 4 child ages (e.g. 'عمر 4 وعمر 7'), propose 1 piece per age and compute exact total via pricing.py.
 
     wanted: garment families the customer last asked for; «تراك» is never answered with a jacket that fits.
     """
@@ -382,7 +387,8 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
     ages = [age for _, age in pairs] or product_variants.child_ages(text)
     if len(ages) < 2 or re.search(r'(?<!\w)(?:[3-9]|ثلاث[هة]?|اربع[هة]?)\s*(?:قطع|قماصل|تراكات|وحد)', checkout.normalized(text)):
         return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
-    ages = ages[:2]
+    if len(ages) > 4:
+        return None  # A list of sizes, not a family; quoting only some of them would drop a child.
     age_months_list = [round(float(a) * 12) for a in ages]
     children = {round(age * 12): kind for age, kind in audience_per_age(text).items()}
 
@@ -448,12 +454,13 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         f'قطعة لعمر {lbl} ({customer_copy.fact(prod.get("product_name") or "") or prod["product_id"]})'
         for lbl, (_, prod) in zip(age_labels, chosen_products)
     )
+    label = pieces_label(len(ages))
     q_amounts = quote_amounts(q)
     subtotal_txt = customer_copy.chat_amount(q['product_total'])
     if q_amounts.get('total') is not None:
-        total_phrase = f'مجموع القطعتين {subtotal_txt} ومع التوصيل يصير {customer_copy.chat_amount(q_amounts["total"])}'
+        total_phrase = f'مجموع {label} {subtotal_txt} ومع التوصيل يصير {customer_copy.chat_amount(q_amounts["total"])}'
     else:
-        total_phrase = f'مجموع القطعتين {subtotal_txt}'
+        total_phrase = f'مجموع {label} {subtotal_txt}'
     male = gender == 'male'
     ask = 'يا ألوان تختار لكل طفل؟' if male else 'يا ألوان تختارين لكل طفل؟'
     def palette_for(months, prod):
@@ -474,10 +481,10 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         missing = []
     if all(len(palette) == 1 for palette in palettes):
         # One colour each: nothing to choose, so ask only whether to book both.
-        shade = (f'{palettes[0][0]} لعمر {age_labels[0]} و{palettes[1][0]} لعمر {age_labels[1]}، '
+        shade = (' و'.join(f'{palette[0]} لعمر {lbl}' for palette, lbl in zip(palettes, age_labels)) + '، '
                  if all(said.get(age) for age in ages) and not missing
-                 else f'اللون المتوفر {palettes[0][0]}، ' if palettes[0] == palettes[1] else '')
-        ask = shade + ('تحب أثبتلك القطعتين؟' if male else 'تحبين أثبتلج القطعتين؟')
+                 else f'اللون المتوفر {palettes[0][0]}، ' if all(palette == palettes[0] for palette in palettes) else '')
+        ask = shade + (f'تحب أثبتلك {label}؟' if male else f'تحبين أثبتلج {label}؟')
         field = 'cart.quantity'
         # A model sold by age alone takes the months; a text size would be refused after «اي».
         accepted = [dict(product_id=prod['product_id'], color=palette[0], quantity=1,
@@ -497,7 +504,7 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
                 if ph.get('url') and ph['url'] not in seen:
                     seen.add(ph['url'])
                     photos.append(dict(ph))
-    return [*photos[:2], dict(
+    return [*photos[:4], dict(
         type='text', text=reply,
         two_children_quote=True,
         two_children_items=[f'قطعة لعمر {lbl} ({customer_copy.fact(prod.get("product_name") or "") or prod["product_id"]})'

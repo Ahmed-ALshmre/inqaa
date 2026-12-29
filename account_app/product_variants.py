@@ -124,6 +124,8 @@ def normalize_age_words(value):
         return '\n'.join(f'{number} {unit}' for number, unit in zip(numbers, units)) + '\n'
     text = re.sub(r'(?m)((?:^[ \t]*\d{1,2}[ \t]*\n){2,4})((?:^[ \t]*(?:سن[هة]|سنوات|سنين)[ \t]*(?:\n|\Z)){2,4})',
                   pair_units, text)
+    # «ثالث.سنوات» / «ثالث سنين» is «ثلاث» misspelt; «الثالث» stays the third child.
+    text = re.sub(r'(?<!\w)ثالث[\s.]*(?=(?:سنوات|سنين)(?!\w))', 'ثلاث ', text)
     text = shared_age_unit(text)
     # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال", "4 سنە")
     # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
@@ -387,6 +389,13 @@ def child_age_mentions(value):
     amount = r'(?:\d{1,2}(?:\.\d+)?\s*' + unit + r'|سنتين|سنتان|عامين|سن[هة]|شهرين|شهر)'
     extra = r'(?:\s*و\s*(?:\d+\s*(?:اشهر|شهور|شهر)|شهرين|شهر|نصف|نص|ربع))?'
     expression = r'(?:(?:(?:ال|[لب])?عمر(?:ه|ها)?\s*)?' + amount + extra + r'|(?:ال|[لب])?عمر(?:ه|ها)?\s*\d{1,2}(?:\.\d+)?)'
+    # «عمر 7 وعندي عمر 9 وعندي 11»: a bare number joined to a stated age is one more child.
+    chain = re.compile(r'(عمر(?:ه|ها)?\s*\d{1,2}(?:\s*(?:سنوات|سن[هة]))?\s*و\s*(?:عندي\s*)?)(1[0-7]|[1-9])(?=\s*(?:[.،,؟?\n]|$|و\s*(?:عندي|\d)))')
+    while True:
+        joined = chain.sub(r'\1عمر \2', text, count=1)
+        if joined == text:
+            break
+        text = joined
     ages = []
     for hit in re.finditer(r'(?<!\w)(?:و)?' + expression + r'(?=\W|$|و)', text):
         age = child_age(hit[0][1:] if hit[0].startswith('و') else hit[0])

@@ -12,7 +12,7 @@ from . import hybrid_playbook, intent, objections
 from .facts import weight_limit_question
 
 # Quotes and receipts whose words are read back later: only pet names and scarcity may be touched.
-_FIXED = ('two_children_quote', 'two_children_lines', 'two_children_check', 'service_reassurance', 'shown_piece_line',
+_FIXED = ('album_total', 'two_children_quote', 'two_children_lines', 'two_children_check', 'service_reassurance', 'shown_piece_line',
           'checkout_net_line', 'offered_match_ids', 'proactive_offer', 'photo_offer_product')
 _CONFIRMED = re.compile(r'^\s*تم\s+(?:تثبيت|تسجيل|حجز|تأكيد|تاكيد)')
 
