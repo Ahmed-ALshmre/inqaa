@@ -79,6 +79,12 @@ def seed(db, now):
         for key, value in defaults.items():
             db.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
                        (f"store:{store_id}:{key}", value, now))
+    # The new store answers with the models already proven on the first one, not the untested code defaults.
+    for name in ("main_model", "vision_model", "catalog_match_model", "checker_model", "improve_model"):
+        db.execute("""INSERT INTO app_settings(key,value,updated_at)
+                      SELECT ?,value,? FROM app_settings WHERE key=? AND TRIM(COALESCE(value,''))!=''
+                      ON CONFLICT(key) DO NOTHING""",
+                   (f"store:{NASMA_ID}:ai_{name}", now, f"store:{STORE_ID}:ai_{name}"))
     for inbox, store in INBOXES.items():
         db.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
                    (f"chatwoot_inbox_store:{inbox}", store, now))

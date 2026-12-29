@@ -50,6 +50,19 @@ class NasmatTiflStore(test_zernio.ZernioTests):
             self.assertNotIn('عالم البراءة', baraah.guide(NASMA))
             self.assertIn('عالم البراءة', baraah.guide())
 
+    def test_new_store_starts_with_the_models_of_the_first(self):
+        with m.app.app_context():
+            db = m.get_db()
+            m.set_store_setting(db, 'ai_main_model', 'google/gemini-3.8-flash', KIDS)
+        m.init_db()
+        with m.app.app_context():
+            db = m.get_db()
+            self.assertEqual('google/gemini-3.8-flash', m.get_app_setting('ai_main_model', '', db, NASMA))
+            m.set_store_setting(db, 'ai_main_model', 'google/gemini-3-flash-preview', NASMA)
+        m.init_db()
+        with m.app.app_context():
+            self.assertEqual('google/gemini-3-flash-preview', m.get_app_setting('ai_main_model', '', m.get_db(), NASMA))
+
     def test_each_account_reaches_its_own_store_from_either_webhook(self):
         for path in ('/zernio/webhook', '/zernio/webhook/' + NASMA, '/zernio/webhook/' + KIDS):
             self.assertEqual(200, self.post(self.event(self.page), path=path).status_code, path)
