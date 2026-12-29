@@ -25,7 +25,7 @@ ALIASES = {alias: color for color, aliases in COLORS.items() for alias in aliase
 ALIASES.update({stem + end: color for color, stem in FEMININE.items()
                 for end in ('ا', 'اء') + (() if stem == 'بيض' else ('ه', 'ة'))})
 # «كرمة بني سعيد» and «حي الخضراء» are addresses.
-_PLACE = ''.join(f'(?<!{word} )' for word in ('حي', 'منطقه', 'منطقة', 'شارع', 'قريه', 'قرية', 'كرمه', 'كرمة', 'ناحيه', 'ناحية', 'عشيره', 'عشيرة'))
+_PLACE = ''.join(f'(?<!{word} )' for word in ('الانوار', 'الدار', 'حي', 'منطقه', 'منطقة', 'شارع', 'قريه', 'قرية', 'كرمه', 'كرمة', 'ناحيه', 'ناحية', 'عشيره', 'عشيرة'))
 # «بيجي الشارع العام قرب المحطة» is the town in صلاح الدين.
 _BAIJI = r'(?!\s+(?:ال)?(?:حي|شارع|قرب|مقابل|محط[هة]|منطق[هة]|قضاء|مركز|خلف|مصفى|صلاح)(?!\w))'
 _TRIBE = r'(?!\s+(?:سعيد|سعد|مسلم|هاشم|تميم|ركاب|اسد|خيكان|حسن|مالك|لام|زيد|حجيم|عارض|خالد|كعب|ويس|زيج|طرف)(?!\w))'
@@ -116,6 +116,8 @@ def normalize_age_words(value):
     """Written numbers need an age unit; prices and unrelated counts stay intact."""
     # "٧ـ٨" uses the Arabic stretch mark as a dash; dropping it would read 78.
     text = normalized(re.sub(r'(?<=\d)\s*ـ+\s*(?=\d)', '-', str(value or ''))).replace('ە', 'ه')
+    # «لعمر (٩) سنه»: the brackets hid the number and left «سنه», one year.
+    text = re.sub(r'\(\s*(\d{1,2})\s*\)', r' \1 ', text)
     # «العمر 14الوزن50الطول130» is written without spaces.
     text = re.sub(r'(\d)(?=(?:ال)?(?:وزن|طول|عمر)(?!\w*(?:ي|ك)\w))', r'\1 ', text)
     # «٣» «٧» «سنه» «سنه» sent as four messages: each number owns one unit.
