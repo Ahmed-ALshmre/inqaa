@@ -144,12 +144,16 @@ def topics(question):
             evidence = re.sub(r'(?:شارع|فرع|حي|مقابل|قرب|مجاور)\s+[^.!؟?\n]{0,25}غسل\w*', '', evidence)
         elif key == 'wholesale':
             evidence = re.sub(r'(?<!\w)(?:مو|ما|لا|بدون|غير)\s+(?:ال)?(?:درزن|دزين[ةه]|سيري[ةه]|جمل[ةه])(?!\w)', '', evidence)
+            # «دزينه صوره» = send it to us, not a dozen.
+            evidence = re.sub(r'(?<!\w)دزين[ةه]\s+(?:ال)?(?:صور|فيديو|موديل|الوان|عنوان|رقم|رابط)\w*', '', evidence)
         elif key == 'length':
             # «طوله الطفل ٩٦ سم ووزنه ١٧»: the child's height, not the garment's.
             evidence = re.sub(r'(?<!\w)و?طول(?:ه|ها)?\s+(?:(?:ال)?(?:طفل|ولد|بنت|بنوت)\w*|ابني|بنتي|ولدي)(?!\w)', '', evidence)
             if re.search(r'(?<!\w)و?(?:وزنه|وزنها|عمره|عمرها)(?!\w)', evidence):
                 evidence = re.sub(r'(?<!\w)و?طول(?:ه|ها)\s*[4-9٤-٩][\d٠-٩](?![\d٠-٩])', '', evidence)
             # Customer's own body height (140-205 cm) is not a garment-length fact question.
+            if re.search(r'(?<!\w)و?وزن(?:ه|ها)(?!\w)', evidence):
+                evidence = re.sub(r'(?<!\w)و?طول(?:ه|ها)\s*(?:1|١)[\d٠-٩]{2}(?![\d٠-٩])', '', evidence)
             evidence = re.sub(
                 r'(?<!\w)(?:(?:امي|بنتي|ابني|اني|انا|اختي|زوجتي)\s+)?(?:طول(?:ي|ها|ه)|الطول)\s*(?:تقريبا|حوالي)?\s*1[4-9]\d(?!\d)',
                 '', evidence,

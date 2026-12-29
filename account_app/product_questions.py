@@ -171,7 +171,10 @@ def dashboard_gap(row, product):
         return None
 
     if topic == 'fit':
-        return None if str(product.get('fit_guidance') or '').strip() else (question, ['fit'])
+        if str(product.get('fit_guidance') or '').strip():
+            return None
+        # The customer only wrote an age; staff need to see what the bot is actually missing.
+        return 'هل قالب الموديل صغير، مضبوط، لو راهي على العمر؟\nرسالة الزبون: ' + question, ['fit']
 
     excerpts, gaps = [], []
     product_family = catalog_profile.effective_family(product)
@@ -193,6 +196,8 @@ def dashboard_gap(row, product):
             candidates = [field for field in candidates
                           if (topic != 'details' and field == topic)
                           or (field in YES_NO_SPECIFICATIONS and re.search(YES_NO_SPECIFICATIONS[field], clean))]
+            if re.search(r'(?<!\w)شبر(?:ين)?(?!\w)', clean):  # «الطول شبرين ونص» states what the child needs.
+                candidates = [field for field in candidates if field not in {'length', 'width'}]
         if refers_to_photo_colors(clean):
             candidates = [field for field in candidates if field not in {'colors', 'availability'}]
         if re.search(r'خصم|تخفيض|ميزاني|ارخص|غالي', clean):
@@ -268,8 +273,8 @@ def apply(db, store, products, *, sender=None):
         if factual:
             product['_staff_answers'] = [{key:row[key] for key in ('topic','question_key','answer')} for row in factual]
             product['_catalog_faq'] = product.get('_catalog_faq',str(product.get('faq') or ''))
-            product['faq'] = product['_catalog_faq'] + '\n' + '\n'.join(
-                LABELS.get(row['topic'], 'معلومة') + ': ' + row['answer'] for row in factual)
+            product['faq'] = product['_catalog_faq'] + '\n' + '\n'.join(dict.fromkeys(
+                LABELS.get(row['topic'], 'معلومة') + ': ' + row['answer'] for row in factual))
         # Only the latest teaching for each topic is active. Details and
         # case-specific service notes require the same normalized question.
         notes = {}
@@ -288,7 +293,10 @@ def apply_fact(product, topic, answer):
     if field:
         product[field] = answer
     elif topic in {'length', 'width', 'thigh_width'}:
-        product['measurements'] = str(product.get('measurements') or '') + '\n' + LABELS[topic] + ': ' + answer
+        line = LABELS[topic] + ': ' + answer
+        current = str(product.get('measurements') or '')
+        if line not in current.split('\n'):
+            product['measurements'] = current + '\n' + line
 
 
 def guidance_for(product, question):
@@ -417,11 +425,29 @@ def seed_owner_facts(db, products, now):
         ('baraah-kids', 'P029', 'قمصلة محير', 'cut', 'قالب عملي ومريح للحركة', 'الموظف — أدوات الأعمال 8 ديسمبر'),
         ('baraah-kids', 'P025', 'تراك ولادي فرو', 'season', 'شتوي', 'الموظف — أدوات الأعمال 8 ديسمبر'),
         ('baraah-kids', 'P025', 'تراك ولادي فرو', 'fabric_feel', 'قماش تركي دافي ومبطن فرو من الداخل ومريح للطفل', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        # Reviewed 29 December at the owner's request: staff replies in the chats, or plainly visible in the photo.
+        ('baraah-kids', 'P024', 'تراك بناتي سحاب', 'fit', 'قالبه راهي ومريح', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P028', 'تراك ولادي بناتي', 'fit', 'قالبه راهي ومريح', 'الموظف — أدوات الأعمال 8 ديسمبر'),
+        ('baraah-kids', 'P038', 'فستان كروهات', 'length', 'طوله يوصل للركبة', 'رد الموظف 16 ديسمبر'),
+        ('baraah-kids', 'P021', 'بدلة احمر', 'composition', 'فستان قطعة وحدة، مو تنورة وبلوز', 'صورة المنتج'),
+        ('default', 'P017', 'تراك فرو كاروهات', 'stretch', 'غير مطاط', 'رد الموظف 29 ديسمبر'),
+        ('default', 'P009', 'دشداشة قديفة', 'closure', 'الصدر لاستيك مطاط', 'صورة المنتج'),
+        ('default', 'P009', 'دشداشة قديفة', 'cut', 'كلوش واسعة من تحت الصدر', 'صورة المنتج'),
+        ('default', 'P013', 'سوت فرو اخر قطعتين', 'cut', 'بلوزة طويلة وبنطرون بقصة عدلة، مو كلوش', 'صورة المنتج'),
+        ('khuyoot', 'P019', 'سوت قطعتين', 'length', 'طول التنورة 105 سم', 'رد الموظف 12 ديسمبر'),
+        ('khuyoot', 'P019', 'سوت قطعتين', 'season', 'شتوي', 'رد الموظف 12 ديسمبر'),
+        ('khuyoot', 'P019', 'سوت قطعتين', 'cut', 'القميص كلوش من الأمام ومن الخلف', 'رد الموظف 12 ديسمبر'),
+        ('khuyoot', 'P007', 'تنورة تركي', 'cut', 'كلوش واسعة بكسرات', 'صورة المنتج'),
+        ('al-fatena', 'P015', 'عباء لمسة', 'cut', 'كلوش واردانها واسعة', 'صورة المنتج'),
     ]
     for store, pid, name, topic, answer, author in confirmed:
         if not any(p.get('store_id')==store and p.get('product_id')==pid and p.get('product_name')==name for p in products):
             continue
         question = 'معلومة أكدها المالك: ' + LABELS[topic]
-        db.execute('''INSERT OR IGNORE INTO product_questions(store_id,product_id,product_name,topic,question,question_key,
+        added = db.execute('''INSERT OR IGNORE INTO product_questions(store_id,product_id,product_name,topic,question,question_key,
                       answer,status,created_at,updated_at,answered_by) VALUES(?,?,?,?,?,?,?,'answered',?,?,?)''',
-                   (store,pid,name,topic,question,question_key(question),answer,now,now,author))
+                   (store,pid,name,topic,question,question_key(question),answer,now,now,author)).rowcount
+        if added:  # Close the waiting cards about the same fact once; a later question opens a new card.
+            db.execute('''UPDATE product_questions SET answer=?,status='answered',answered_by=?,updated_at=?
+                          WHERE store_id=? AND product_id=? AND topic=? AND status='pending' ''',
+                       (answer, author, now, store, pid, topic))
