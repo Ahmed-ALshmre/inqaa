@@ -25,9 +25,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 try:
-    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages
+    from . import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products
 except ImportError:
-    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages
+    import outage_recovery, vision_payload, delivery_state, catalog_browsing, product_links, delivery_copy, product_discussion, child_availability, color_choices, inbound_voice, catalog_profile, owner_sales, product_questions, sales_voice, sales_progress, manual_checkout, inbox_queries, live_access, catalog_taxonomy, catalog_linking, child_fit, menger_messages, menger_products
 try:
     from . import baraah, sales_engagement, menger, chatwoot, zernio, ad_attribution, ai_efficiency, ai_transport, ai_jobs, rewrite_guard, rewards, sales_recovery, inbound_media, reply_consultant, video_frames
     from .media import extract_media, media_type, message_media, known_sticker
@@ -18399,6 +18399,23 @@ def api_update_product(product_id):
     return jsonify({"error": "product not found"}), 404
 
 
+def remove_catalog_product(db, store, product_id):
+    """Drop one product, its links and its stock rows. The caller holds the products file lock."""
+    products = load_products_from_file(all_stores=True)
+    remaining = [p for p in products if not (p.get("product_id") == product_id and p.get("store_id") == store)]
+    if len(remaining) == len(products):
+        return False
+    for peer in remaining:
+        if peer.get("store_id") == store:
+            peer["related_product_ids"] = [item for item in product_links.normalize_related_ids(
+                peer.get("related_product_ids")) if item != product_id]
+    save_products_to_file(remaining)
+    with variant_inventory.transaction(db):
+        for table in ('product_variant_stock', 'order_variant_stock', 'general_product_stock'):
+            db.execute(f'DELETE FROM {table} WHERE store_id=? AND product_id=?', (store, product_id))
+    return True
+
+
 @app.route("/api/products/manage/<product_id>", methods=["DELETE"])
 @_dash_require
 def api_delete_product(product_id):
@@ -18408,22 +18425,8 @@ def api_delete_product(product_id):
 
     db = get_db()
     with _products_file_lock:
-        products = load_products_from_file(all_stores=True)
-        remaining = [p for p in products if not (p.get("product_id") == product_id and p.get("store_id") == current_store_id())]
-        if len(remaining) == len(products):
+        if not remove_catalog_product(db, current_store_id(), product_id):
             return jsonify({"error": "product not found"}), 404
-        for peer in remaining:
-            if peer.get("store_id") == current_store_id():
-                peer["related_product_ids"] = [item for item in product_links.normalize_related_ids(
-                    peer.get("related_product_ids")) if item != product_id]
-        save_products_to_file(remaining)
-        with variant_inventory.transaction(db):
-            db.execute('DELETE FROM product_variant_stock WHERE store_id=? AND product_id=?',
-                       (current_store_id(), product_id))
-            db.execute('DELETE FROM order_variant_stock WHERE store_id=? AND product_id=?',
-                       (current_store_id(), product_id))
-            db.execute('DELETE FROM general_product_stock WHERE store_id=? AND product_id=?',
-                       (current_store_id(), product_id))
     return jsonify({"ok": True, "deleted": product_id})
 
 
@@ -21892,6 +21895,7 @@ chatwoot.install(sys.modules[__name__])
 zernio.install(sys.modules[__name__])
 live_access.install(sys.modules[__name__])
 menger_messages.install(sys.modules[__name__])
+menger_products.install(sys.modules[__name__])
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 
