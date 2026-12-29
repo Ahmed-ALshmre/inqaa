@@ -26,8 +26,10 @@ ALIASES.update({stem + end: color for color, stem in FEMININE.items()
                 for end in ('ا', 'اء') + (() if stem == 'بيض' else ('ه', 'ة'))})
 # «كرمة بني سعيد» and «حي الخضراء» are addresses.
 _PLACE = ''.join(f'(?<!{word} )' for word in ('حي', 'منطقه', 'منطقة', 'شارع', 'قريه', 'قرية', 'كرمه', 'كرمة', 'ناحيه', 'ناحية', 'عشيره', 'عشيرة'))
+# «بيجي الشارع العام قرب المحطة» is the town in صلاح الدين.
+_BAIJI = r'(?!\s+(?:ال)?(?:حي|شارع|قرب|مقابل|محط[هة]|منطق[هة]|قضاء|مركز|خلف|مصفى|صلاح)(?!\w))'
 _TRIBE = r'(?!\s+(?:سعيد|سعد|مسلم|هاشم|تميم|ركاب|اسد|خيكان|حسن|مالك|لام|زيد|حجيم|عارض|خالد|كعب|ويس|زيج|طرف)(?!\w))'
-COLOR_RE = re.compile(_PLACE + r'(?<!\w)(?:و?ال|و?لل|و?ل|و)?(' + '|'.join(re.escape(x) + (_TRIBE if x == 'بني' else '') for x in sorted(ALIASES,key=len,reverse=True)) + r')(?!\w)', re.I)
+COLOR_RE = re.compile(_PLACE + r'(?<!\w)(?:و?ال|و?لل|و?ل|و)?(' + '|'.join(re.escape(x) + {'بني': _TRIBE, 'بيجي': _BAIJI}.get(x, '') for x in sorted(ALIASES,key=len,reverse=True)) + r')(?!\w)', re.I)
 SIZE_RE = re.compile(r'(?<!\w)(?:[2-6]xl|xxxl|xxl|xl|xs|s|m|l)(?!\w)',re.I)
 FREE_SIZE_RE = re.compile(r'(?<!\w)(?:فري\s*سايز|free\s*size|قياس\s*موحد|مقاس\s*موحد)(?!\w)', re.I)
 RANGE_RE = re.compile(r'(\d{1,3})\s*(?:(?:كيلو(?:\s*[غج]رام)?|كغم|كجم|kg)\s*)?(?:الي|[-–—]|لحد)\s*(\d{1,3})')

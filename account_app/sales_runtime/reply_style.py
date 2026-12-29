@@ -16,6 +16,7 @@ _FIXED = ('album_total', 'two_children_quote', 'two_children_lines', 'two_childr
           'checkout_net_line', 'offered_match_ids', 'proactive_offer', 'photo_offer_product')
 _CONFIRMED = re.compile(r'^\s*تم\s+(?:تثبيت|تسجيل|حجز|تأكيد|تاكيد)')
 
+_GARMENT = re.compile(r'(?<!\w)(?:ال)?(قمصل|كوت|قبوط|تراك|فستان|طقم|سوت|تنور|كيلوت|جاكيت|دشداش|قميص|بنطرون|بدل[هة]|حذاء|عبا)')
 _PET = re.compile(r'(?<!\w)(?:(من\s+)عيوني(?:\s+وتدلل(?:ين)?)?|(?:حبيبتي|حياتي|عيوني|عمري|گلبي|غاليتي|أخي|اخي|عيني)'
                   r'(?:\s+(?:الغالي|الغالية|العزيز))?|و?تدلل(?:ين)?(?!(?:\s+\w+)?\s+ب[أا]ي\s+وقت))(?!\w)')
 _NAME = re.compile(r'(?<!\w)(?:حبيبتي|حياتي|عيوني|عمري|گلبي|غاليتي|أخي|اخي|عيني)(?!\w)')
@@ -361,7 +362,11 @@ class Style:
                 part['text'] = re.sub(r'(?:يعني\s+)?يطلع\s+(?:عليج|عليك)\s+أوفر', saved[0], part['text'])
 
         denied = bool(_DENIES.search(blob))
-        if self.in_stock and price and not denied and not paused and len(blob) < 110 and 'الف' not in blob and 'الاف' not in blob:
+        # «القمصلة متوفرة بالبنفسجي» while the coat is in focus: the coat's price is not hers.
+        garments = set(_GARMENT.findall(blob))
+        elsewhere = bool(garments) and not garments & set(_GARMENT.findall(checkout.normalized(
+            f"{(self.product or {}).get('product_name') or ''} {(self.product or {}).get('reply_category') or ''}")))
+        if self.in_stock and price and not elsewhere and not denied and not paused and len(blob) < 110 and 'الف' not in blob and 'الاف' not in blob:
             enquiry = _AVAILABLE.search(self.clean) and _CONFIRMS.search(blob)
             if enquiry and checkout.normalized(price.split(' وال')[0].split('بـ')[1]) not in self.told or only_greeting:
                 hook = next((p for p in texts if not re.search(r'[؟?]', p['text'])), None)

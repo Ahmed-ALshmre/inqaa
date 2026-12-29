@@ -153,13 +153,25 @@ def checkout_declaration(text):
 
 
 _COAT_AFTER = re.compile(
-    r'\s+(?:ك(?:ا)?روهات|ولادي|بناتي|رجالي|نسائي|نسواني|اطفال|شتوي|فرو|جلد|جوخ|طويل|قصير|عمر|قياس|عدد|لعمر|'
-    r'اسود|ابيض|احمر|ازرق|اخضر|بني|جوزي|رصاصي|بيجي|وردي|نيلي)(?!\w)')
+    r'\s+(?:و?(?:ال)?(?:ك(?:ا)?روهات|ولادي|بناتي|رجالي|نسائي|نسواني|اطفال|شتوي|فرو|جلد|جوخ|طويل|قصير|سحاب|مبطن|'
+    r'اسود|ابيض|احمر|ازرق|اخضر|بني|جوزي|رصاصي|بيجي?|وردي|نيلي|كحلي|سود[هة]|عمر|قياس|عدد|سعر|لون|الوان|صور[هة]?|قماش\w*|موجود|متوفر)|'
+    r'لعمر|بعمر|ل?بنتي|لابني|لولدي|ا?لل?ي(?=\s+(?:عندكم|عدكم|ب|شفت|نازل|معروض|دزيت))|حلو|شنو|شلون|لو|لان|طوله|قياسه|سعره|لونه|بيش|بشكد|بكم|'
+    r'بي[هة]?|بيهن|ماكو|يلبس|يجي|يدفي|وياه|فقط|بس|هذا|تخفيض|(?:شكد|كم)(?!\s+(?:ال)?(?:توصيل|اجور|يصير\s+(?:ال)?توصيل)))(?!\w)')
+_COAT_BEFORE = re.compile(
+    r'(?<!\w)(?:سعر|هذا|هاذا|هذ[هة]|هاي|هيج|هيجي|نفس|بس|فقط|يكون|اكو|عدكم|عندكم|اثنين|ثنين|قطعتين|شفت|قياس|صور[هة]|مال|بخصوص|'
+    r'(?:ا?ثبت\w*|احجز\w*|نثبت\w*)(?:\s+(?:لي|على))?|عجبني|اخذ|ناخذ|اريد|اشتري|اطلب|رايد[هة]?)\s+(?:هذا\s+)?$')
+_TOWN_BEFORE = re.compile(r'(?<!\w)(?:واسط|محافظ[هة]|مدين[هة]|عنوان\w*|العنوان|ساكن\w*|سكن\w*|من|توصيل(?:\s+(?:الى|الي|على))?|شحن)\s+$')
+_TOWN_AFTER = re.compile(r'\s+(?:ال)?(?:حي|شارع|منطق[هة]|قرب|مقابل|محل[هة]|قضاء|ناحي[هة]|مركز|خلف|يم|واسط)(?!\w)')
 
 
 def names_a_coat(clean, match):
-    """«كوت كروهات عدد اثنين عمر 4» is the garment; «كوت الحيدرية» and «الكوت» stay the city."""
-    return match.group() == 'كوت' and bool(_COAT_AFTER.match(clean, match.end()))
+    """«الكوت النيلي», «شفت الكوت اللي عندكم» are the garment; «الكوت شارع النهر», «اني من الكوت» are the city."""
+    if match.group() not in {'كوت', 'الكوت'}:
+        return False
+    before, end = clean[:match.start()], match.end()
+    if _TOWN_AFTER.match(clean, end) or _TOWN_BEFORE.search(before):
+        return False
+    return bool(_COAT_AFTER.match(clean, end) or _COAT_BEFORE.search(before))
 
 
 def contact_fields(text, previous=None):
@@ -199,7 +211,9 @@ def contact_fields(text, previous=None):
                     # "حي القادسية" is a common neighborhood in Tikrit/Baghdad/Karbala, not Al-Diwaniyah province.
                     if alias == "القادسية" and re.search(r'(?<!\w)حي\s+$', locality[:m.start()]):
                         continue
-                    if names_a_coat(locality, m):
+                    # The text was cut at «شارع» or «قرب»: a street follows, so this is the city.
+                    street_next = locality_raw != clean and not locality[m.end():].strip()
+                    if not street_next and names_a_coat(locality, m):
                         continue
                     province_hits.append((m.start(), canonical))
         if province_hits:

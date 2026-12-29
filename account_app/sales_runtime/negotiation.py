@@ -2,7 +2,7 @@
 import math
 import re
 from collections import Counter
-from ..checkout import normalized,is_confirmation,PROVINCES
+from ..checkout import normalized,is_confirmation,names_a_coat,PROVINCES
 from .store import digest
 
 
@@ -171,5 +171,6 @@ def delivery_accepts_offer(state, quote, recent_replies, text, event_id):
 def destination(text):
     value=normalized(text)
     candidates=[province for province,aliases in PROVINCES.items() if any(
-        re.search(r'(?<!\w)(?:ل|ب|بال)?'+re.escape(normalized(alias))+r'(?!\w)',value) for alias in aliases)]
+        not names_a_coat(value,hit) for alias in aliases
+        for hit in re.finditer(r'(?<!\w)(?:ل|ب|بال)?'+re.escape(normalized(alias))+r'(?!\w)',value))]
     return candidates[0] if len(candidates)==1 else None
