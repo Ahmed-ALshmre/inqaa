@@ -8274,7 +8274,7 @@ def auto_reply_after_product_link(db, sender_id, matched_product, conversation_h
         ev['_staff_retry'] = True
         ev['_manual_product_id'] = matched_product['product_id']
         ev['image_url'], ev['attachments'] = None, []
-        if current_store_id() == baraah.STORE_ID and not latest.get('text'):
+        if current_store_id() in baraah.KIDS_STORES and not latest.get('text'):
             pending_age_question = next((item.get('text') for item in reversed(history)
                 if item.get('direction') == 'incoming' and product_variants.child_ages(item.get('text'))), None)
             if pending_age_question:
@@ -8423,8 +8423,8 @@ def auto_reply_after_product_link(db, sender_id, matched_product, conversation_h
 
 
 def load_ai_config(db, sender_id=None):
-    if current_store_id() == baraah.STORE_ID:
-        instructions, rules = baraah.ai_config(db, sender_id, get_delivery_policy_text(db))
+    if current_store_id() in baraah.KIDS_STORES:
+        instructions, rules = baraah.ai_config(db, sender_id, get_delivery_policy_text(db), current_store_id())
         return instructions + "\n\n" + sales_engagement.guide(current_store_id()), rules
     instructions = db.execute(
         "SELECT content FROM ai_instructions WHERE active=1"
@@ -8672,7 +8672,7 @@ def format_customer_reply(result, reply, *, customer=None, history=()):
         # Long sales shortcuts still use semantic sections; the planner keeps
         # receipt and service phases atomic.
         result = dict(result, _single_message=False)
-    if current_store_id() == baraah.STORE_ID:
+    if current_store_id() in baraah.KIDS_STORES:
         age_formatted = product_variants.age_wording(formatted)
         if age_formatted != formatted:
             formatted = age_formatted
@@ -8922,7 +8922,7 @@ def handle_post_order_message(db, ev, customer, history, products, customer_prod
                 result = {'reply': '', 'requires_human': True,
                           'handoff_reason': 'الرد ينفي قياساً متوفراً ببطاقة المنتج'}
     reply = str(result.get("reply") or "").strip()
-    if current_store_id() == baraah.STORE_ID:
+    if current_store_id() in baraah.KIDS_STORES:
         reply = product_variants.age_wording(reply)
     # Nobody contacted the courier or the department from this path; keep the rest of the answer.
     honest = [part for part in re.findall(r'[^.!؟?\n]+[.!؟?\n]*', reply) if not re.search(
@@ -8967,7 +8967,7 @@ def handle_post_order_message(db, ev, customer, history, products, customer_prod
                     check = check_reply(reply, event, matched, None, instructions, rules, history, products, customer_products=customer_products)
                 if not check.get("approved", True):
                     reason = "جواب ما بعد الحجز لم يجتز التحقق بعد التصحيح"
-    if current_store_id() == baraah.STORE_ID:
+    if current_store_id() in baraah.KIDS_STORES:
         reply = product_variants.age_wording(reply)
     if event.get('_post_order_discussion') and catalog_truth.identity_error(reply, matched):
         reason = 'الرد يناقض هوية المنتج المحدد للاستفسار الحالي'
@@ -9412,7 +9412,7 @@ def store_policy_parts(topics, text='', matched_product=None):
                     charged_delivery = fixed_fee > 0
             except (ValueError, TypeError, KeyError):
                 pass
-        if current_store_id() == baraah.STORE_ID and charged_delivery and owner_sales.delivery_objection(text):
+        if current_store_id() in baraah.KIDS_STORES and charged_delivery and owner_sales.delivery_objection(text):
             delivery = delivery_copy.carrier_quote(delivery)
         parts.append(delivery)
     policy = delivery_copy.inspection_policy(matched_product, settings.get('inspection_message'))
@@ -9620,7 +9620,7 @@ def factual_customer_request(ev, products, matched_product=None, *, customer=Non
             return dict(result, reply="الدفع يصير عند الاستلام، وتكدر تفحص القطعة ويا المندوب قبل الدفع. التوصيل مجاني حسب العرض.")
         return dict(result, reply=f"الدفع يصير عند الاستلام، والفحص يكون ويا المندوب قبل الدفع. {price_text}")
     age = conversation_quality.child_age(text)
-    if current_store_id() == baraah.STORE_ID and age is not None and age < 1:
+    if current_store_id() in baraah.KIDS_STORES and age is not None and age < 1:
         # Only reject when every age-described product starts at one year.
         relevant = [p for p in products if _stock_state(p) == "available"]
         if relevant and all("سنة" in str(p.get("sizes")) and not re.search(r"اشهر|أشهر|شهر", str(p.get("sizes"))) for p in relevant):
@@ -10059,7 +10059,7 @@ def _call_main_ai_with_context(
     # model is unavailable. Buying captions still use the checkout pipeline.
     caption = str(ev.get('text') or '')
     buying_caption = bool(re.search(r'ثبت|احجز|أحجز|اطلب|طلبية|اريد.{0,30}(?:الاول|الأول|الثاني|الثالث|كلهن|ثنين)', caption))
-    if (current_store_id() == baraah.STORE_ID and matched_product and not ev.get('_post_order')
+    if (current_store_id() in baraah.KIDS_STORES and matched_product and not ev.get('_post_order')
             and not sales_strategy.purchase_block_reason(caption) and not unresolved_condition(history, caption)
             and not context.get('open_details')
             and not sales_recovery.simple_photo_request(caption)
@@ -10069,7 +10069,7 @@ def _call_main_ai_with_context(
         colors_reply = color_choices.reply(matched_product, caption, context, customer)
         if colors_reply:
             return colors_reply
-    if (current_store_id() == baraah.STORE_ID and matched_product and not ev.get('_post_order')
+    if (current_store_id() in baraah.KIDS_STORES and matched_product and not ev.get('_post_order')
             and not buying_caption and not sales_strategy.purchase_block_reason(caption)
             and not unresolved_condition(history, caption)
             and len({p.get('product_id') for p in positions if p.get('product_found')}) <= 1
@@ -10134,7 +10134,7 @@ def _call_main_ai_with_context(
             parts.append('، '.join(details) + '.')
         return dict(reply='\n\n'.join(parts), reply_parts=parts, _semantic_parts=True,
                     create_order=False, order={}, _local_reply=True)
-    if (current_store_id() == baraah.STORE_ID and age is not None and years
+    if (current_store_id() in baraah.KIDS_STORES and age is not None and years
             and not ev.get('_post_order') and not ev.get('_image_matches')
             and not sales_strategy._explicit_purchase(question)
             and not set(sales_answers.topics(question)) - {'sizes', 'colors', 'availability'}
@@ -10801,7 +10801,7 @@ def _call_main_ai_primary(ev, message_type, customer, history, products, matched
     if chosen and not ev.get('_post_order') and (len(ev.get('_image_matches') or [])<=1 or factual_album) and not album_question:
         if re.search(r'ماكو.{0,12}غير.{0,8}(?:هاي|هال).*صور|صوري(?:ه|ها)|تدزين نفس',sales_strategy.normalized(ev.get('text'))):
             return unanswered_product_handoff(ev,chosen,['service'])
-        if current_store_id() == baraah.STORE_ID and has_app_context() and not notes:
+        if current_store_id() in baraah.KIDS_STORES and has_app_context() and not notes:
             policy = delivery_copy.inspection_policy(chosen, get_delivery_settings(get_db()).get('inspection_message'))
             detail = sales_voice.child_detail_reply(ev.get('text') or '', chosen, policy)
             if detail:
@@ -10828,7 +10828,7 @@ def _call_main_ai_primary(ev, message_type, customer, history, products, matched
     continuation = sales_context.continuation(ev.get('text'), context)
     if chosen and continuation and continuation['intent'] == 'browse' and re.search(r'بديل|اقترح|موديلات ثاني|موديل ثاني', continuation['question']):
         selected = sales_playbook.customer_selection(context, customer)
-        child = not (catalog_profile.shoe(chosen) or catalog_profile.no_size(chosen)) and (current_store_id() == baraah.STORE_ID or bool(product_variants.size_data(chosen.get('sizes'))['years']))
+        child = not (catalog_profile.shoe(chosen) or catalog_profile.no_size(chosen)) and (current_store_id() in baraah.KIDS_STORES or bool(product_variants.size_data(chosen.get('sizes'))['years']))
         if not catalog_profile.no_size(chosen) and (selected['age'] is None if child else not selected['size']):
             result = owner_sales.result('شنو قياس الحذاء المطلوب؟' if catalog_profile.shoe(chosen) else 'شكد العمر المطلوب؟' if child else 'شكد قياس تلبسين؟')
             return owner_result_surface(result, ev, customer, history)
@@ -12136,7 +12136,7 @@ def create_order_if_valid(db, sender_id, ai_result, matched_product, *, cart_con
 
 
 def saved_checkout_reply(db, ev, reply, meta, payload=None):
-    if current_store_id() == baraah.STORE_ID:
+    if current_store_id() in baraah.KIDS_STORES:
         reply = product_variants.age_wording(reply)
     if not re.match(r'^تم\s+(?:تثبيت|تأكيد|تاكيد|تسجيل)', reply):
         reply = delivery_copy.compact_repetition(reply)
@@ -12259,7 +12259,7 @@ def requested_catalog_alternatives(db, ev, products, customer, customer_products
     selected = sales_playbook.customer_selection(context, customer)
     unsized=catalog_profile.no_size(source)
     footwear=catalog_profile.shoe(source)
-    child = not (unsized or footwear) and (current_store_id() == baraah.STORE_ID or bool(product_variants.size_data(source.get('sizes'))['years']))
+    child = not (unsized or footwear) and (current_store_id() in baraah.KIDS_STORES or bool(product_variants.size_data(source.get('sizes'))['years']))
     rejected = [row[0] for row in db.execute(
         "SELECT product_id FROM customer_product_interests WHERE sender_id=? AND status='rejected'", (ev['sender_id'],))]
     source_models = [p for p in customer_products if p] or [source]
@@ -17725,6 +17725,7 @@ def api_stores():
             LAMSA_WEBHOOK_KEY: ("لمسة ستور", LAMSA_WEBHOOK_KEY),
             KHUYOOT_STORE_ID: (KHUYOOT_STORE_NAME, KHUYOOT_STORE_ID),
             baraah.STORE_ID: (baraah.STORE_NAME, baraah.STORE_ID),
+            baraah.NASMA_ID: (baraah.NASMA_NAME, baraah.NASMA_ID),
         }
         requested = _safe_store_id(data.get("store_id") or webhook_key)
         if requested not in allowed:
@@ -18145,10 +18146,10 @@ def _fallback_ai_classify_product(product, schema):
         if re.search(r"ولاد[يى]|صبيان|بنين", text) and "boys" in audiences:
             audience = "boys"
         elif re.search(r"بنات[يى]|بنوت|فستان|صدري[هة]", text) and (
-            re.search(r"اطفال|طفل|بيبي|عمر\s*\d|سن[هة]|سنوات|اشهر", text) or product.get("store_id") == "baraah-kids"
+            re.search(r"اطفال|طفل|بيبي|عمر\s*\d|سن[هة]|سنوات|اشهر", text) or product.get("store_id") in baraah.KIDS_STORES
         ) and "girls" in audiences:
             audience = "girls"
-        elif re.search(r"اطفال|طفل|بيبي|عمر\s*\d|سن[هة]|سنوات|اشهر", text) or product.get("store_id") == "baraah-kids":
+        elif re.search(r"اطفال|طفل|بيبي|عمر\s*\d|سن[هة]|سنوات|اشهر", text) or product.get("store_id") in baraah.KIDS_STORES:
             audience = "children" if "children" in audiences else ("girls" if "girls" in audiences else next(iter(audiences), ""))
         elif "women" in audiences:
             audience = "women"

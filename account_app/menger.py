@@ -19,6 +19,7 @@ REMOTE_STORE_NAMES = {
     'khuyoot': 'خيوط ستور',
     'al-fatena': 'ملابس الفاتنة',
     'baraah-kids': 'عالم البراءة لملابس الأطفال',
+    'nasmat-tifl': 'نسمة طفل',
 }
 EMPLOYEE_NAME = 'صوف'
 TELEGRAM_ONLY_STORES = {'golden-threads'}

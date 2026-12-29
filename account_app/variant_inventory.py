@@ -188,7 +188,7 @@ def size_key(product, value='', age_months=None, *, allow_explicit_clothing=Fals
     data = variants.size_data(product.get('sizes'))
     is_kids_product = bool(
         product.get('audience') in {'boys', 'girls', 'children'}
-        or product.get('store_id') == 'baraah-kids'
+        or product.get('store_id') in ('baraah-kids', 'nasmat-tifl')
     )
     is_age_product = bool(
         mode == 'age'

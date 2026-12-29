@@ -549,9 +549,9 @@ function renderConversations({resetScroll = false} = {}) {
           : '';
     const preview = esc(c.last_message || (c.last_image_id ? 'صورة مرفقة' : 'مرفق أو رسالة جديدة'));
     const storeId = c.store_id || 'default';
-    const knownStoreNames = {default: 'لمسة ستور', khuyoot: 'خيوط', 'golden-threads': 'خيوط الذهب جملة', 'al-fatena': 'الفاتنة', 'baraah-kids': 'عالم البراءة'};
+    const knownStoreNames = {default: 'لمسة ستور', khuyoot: 'خيوط', 'golden-threads': 'خيوط الذهب جملة', 'al-fatena': 'الفاتنة', 'baraah-kids': 'عالم البراءة', 'nasmat-tifl': 'نسمة طفل'};
     const storeName = c.store_name || knownStoreNames[storeId] || storeId;
-    const storeBadgeClass = {'khuyoot':'store-khuyoot', 'golden-threads':'store-golden-threads', 'al-fatena':'store-fatena', 'baraah-kids':'store-baraah'}[storeId] || 'store-lamsa';
+    const storeBadgeClass = {'khuyoot':'store-khuyoot', 'golden-threads':'store-golden-threads', 'al-fatena':'store-fatena', 'baraah-kids':'store-baraah', 'nasmat-tifl':'store-nasma'}[storeId] || 'store-lamsa';
     let followupBadge = '';
     if (c.pending_followup_at || c.latest_followup_status === 'pending' || c.latest_followup_status === 'sending') {
       let whenText = 'قيد العمل';

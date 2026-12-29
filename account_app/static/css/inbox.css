@@ -89,6 +89,7 @@
 .messenger-page #customerList .store-khuyoot {background:#eaf3ef;color:#4a7562}
 .messenger-page #customerList .store-golden-threads {background:#f8f1df;color:#856b2c}
 .messenger-page #customerList .store-baraah {background:#eaf0fa;color:#536e96}
+.messenger-page #customerList .store-nasma {background:#e6f5f1;color:#2f7564}
 #customerList .cust-source {font-size:10px;line-height:1.6;color:#7e658e;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .messenger-page #customerList .customer-item.flash-image {animation:none;box-shadow:inset -3px 0 #b89b63}
 .inbox-pagination {flex-shrink:0;min-height:75px;padding:7px 14px 10px;background:#fff;border-top:1px solid var(--inbox-line)}

@@ -181,9 +181,9 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.product: internal product IDs are not customer-facing names')
     if re.search(r'(?:نظامنا|النظام)\s+(?:هنا\s+)?(?:يشتغل|يعمل|مبني|يعتمد)|البيانات\s+المتوفرة\s+عندي|باقي[هة]?\s+بالمخزن|آخر\s+حبات|اخر\s+حبات|يا\s+قياس\s+يلوكل[جچك]', text):
         raise ValueError('reply.meta: never expose internal warehouse/system wording or unnatural Iraqi phrasing')
-    if proof.get('store_id') == 'baraah-kids' and re.search(r'(?<!\w)(?:(?:[وبل])?ال|و)?(?:كيلوت|عباي[هة]|دشداش[هة])(?!\w)', text):
+    if proof.get('store_id') in ('baraah-kids', 'nasmat-tifl') and re.search(r'(?<!\w)(?:(?:[وبل])?ال|و)?(?:كيلوت|عباي[هة]|دشداش[هة])(?!\w)', text):
         raise ValueError('reply.store_scope: baraah-kids sells children wear only; never mention women garments')
-    if proof.get('store_id') == 'baraah-kids' and re.search(r'(?<!\w)(?:[2-5]?\s*x+l|xx+l)(?!\w)', text, re.I):
+    if proof.get('store_id') in ('baraah-kids', 'nasmat-tifl') and re.search(r'(?<!\w)(?:[2-5]?\s*x+l|xx+l)(?!\w)', text, re.I):
         raise ValueError('reply.store_scope: baraah-kids uses child ages, never adult XL/XXL/XXXL labels')
     # Match ONLY requests asking the CUSTOMER to send a photo/screenshot/name — NEVER the bot
     # saying "دزيتلج صورة" / "دزيتلج بالصورة" / "ارسلتلج صورة" ("I just sent you the photo")!

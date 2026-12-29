@@ -765,7 +765,7 @@ def _is_kids_age_product(product):
         return True
     if product.get('audience') in {'boys', 'girls', 'children'}:
         return True
-    if product.get('store_id') == 'baraah-kids':
+    if product.get('store_id') in ('baraah-kids', 'nasmat-tifl'):
         return product.get('size_system') not in {'shoe', 'none', 'weight'}
     return False
 
@@ -839,7 +839,7 @@ def _kids_warehouse_size_map(product, raw_variants):
         # Missing zero-stock rows must not silently resize every remaining garment.
         # The documented 1–4 ladder ends at XXL, the 2–7 ladder at XXXL.
         top = {('P035', 1, 4): 'XXL', ('P026', 2, 7): 'XXXL'}.get(
-            (product.get('product_id'), lo_y, hi_y)) if product.get('store_id') == 'baraah-kids' else None
+            (product.get('product_id'), lo_y, hi_y)) if product.get('store_id') in ('baraah-kids', 'nasmat-tifl') else None
         max_rk = max(rk for _, rk in letter_items)
         if top:
             max_rk = max(max_rk, _kids_letter_rank(top))

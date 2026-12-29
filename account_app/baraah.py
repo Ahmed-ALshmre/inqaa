@@ -1,6 +1,10 @@
 """Isolated children's store defaults and verified Chatwoot inbox bindings."""
 STORE_ID = "baraah-kids"
 STORE_NAME = "عالم البراءة"
+NASMA_ID = "nasmat-tifl"
+NASMA_NAME = "نسمة طفل"
+# Children's stores share the age/size sales rules; catalogue, customers and settings stay separate.
+KIDS_STORES = (STORE_ID, NASMA_ID)
 DESCRIPTION = "متجر عراقي متخصص بملابس الأطفال، يعتمد المنتجات والألوان والمقاسات المتاحة في كتالوجه الخاص فقط."
 # Verified from the connected Chatwoot account's inbox API on 2026-09-20.
 INBOXES = {"184605:139094": STORE_ID, "184605:139098": STORE_ID}
@@ -58,27 +62,34 @@ def age_answer(product, age, text=''):
     return {'reply': reply, 'supported': False}
 
 
+def guide(store_id=STORE_ID):
+    return GUIDE.replace(STORE_NAME, NASMA_NAME) if store_id == NASMA_ID else GUIDE
+
+
 def seed(db, now):
-    db.execute("""INSERT INTO stores(store_id,name,webhook_key,active,created_at,updated_at)
-                  VALUES(?,?,?,1,?,?) ON CONFLICT(store_id) DO NOTHING""",
-               (STORE_ID, STORE_NAME, STORE_ID, now, now))
-    defaults = {"store_name": STORE_NAME, "store_description": DESCRIPTION,
-                "prompt_main_system": SYSTEM, "prompt_first_message_system": SYSTEM,
-                "prompt_main_rules": GUIDE, "prompt_first_message_rules": GUIDE}
-    for key, value in defaults.items():
-        db.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
-                   (f"store:{STORE_ID}:{key}", value, now))
+    for store_id, name in ((STORE_ID, STORE_NAME), (NASMA_ID, NASMA_NAME)):
+        db.execute("""INSERT INTO stores(store_id,name,webhook_key,active,created_at,updated_at)
+                      VALUES(?,?,?,1,?,?) ON CONFLICT(store_id) DO NOTHING""",
+                   (store_id, name, store_id, now, now))
+        defaults = {"store_name": name, "store_description": DESCRIPTION,
+                    "prompt_main_system": SYSTEM, "prompt_first_message_system": SYSTEM,
+                    "prompt_main_rules": guide(store_id), "prompt_first_message_rules": guide(store_id)}
+        if store_id == NASMA_ID:
+            defaults["ai_enabled"] = "0"  # A new store starts silent; the owner switches it on once it has products.
+        for key, value in defaults.items():
+            db.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+                       (f"store:{store_id}:{key}", value, now))
     for inbox, store in INBOXES.items():
         db.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
                    (f"chatwoot_inbox_store:{inbox}", store, now))
 
 
-def ai_config(db, sender_id, delivery_policy):
+def ai_config(db, sender_id, delivery_policy, store_id=STORE_ID):
     # Shared legacy files and unscoped learning rules describe women's stores.
     # Do not import those into the children's store.
-    instructions = GUIDE + "\nسياسة التوصيل الحالية: " + delivery_policy
+    instructions = guide(store_id) + "\nسياسة التوصيل الحالية: " + delivery_policy
     if sender_id:
         rows = db.execute("SELECT instructions FROM customer_instructions WHERE sender_id=? AND apply_to_all=0",
                           (sender_id,)).fetchall()
         instructions += "\n" + "\n".join(row["instructions"] or "" for row in rows)
-    return instructions, ["لا تخترع معلومات غير موجودة في بيانات منتجات عالم البراءة وإعداداته."]
+    return instructions, [f"لا تخترع معلومات غير موجودة في بيانات منتجات {NASMA_NAME if store_id == NASMA_ID else STORE_NAME} وإعداداته."]

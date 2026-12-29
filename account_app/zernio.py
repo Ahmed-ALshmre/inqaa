@@ -23,7 +23,10 @@ except ImportError:
 
 STORE_ID = 'al-fatena'
 STORE_FLAGS = {'al-fatena': 'ZERNIO_AL_FATENA_ENABLED',
-               'baraah-kids': 'ZERNIO_BARAAH_KIDS_ENABLED'}
+               'baraah-kids': 'ZERNIO_BARAAH_KIDS_ENABLED',
+               'nasmat-tifl': 'ZERNIO_NASMAT_TIFL_ENABLED'}
+# One Zernio workspace holds both children's stores, so either webhook may carry the other's events.
+SHARED_WORKSPACE = {'baraah-kids', 'nasmat-tifl'}
 API_URL = 'https://zernio.com/api/v1'
 PLATFORMS = ('facebook', 'instagram', 'tiktok')
 INCOMING_DIRECTIONS = ('incoming', 'inbound')
@@ -71,6 +74,14 @@ def account_bindings():
             if tiktok in entries and entries[tiktok] != expected:
                 return {}  # Conflicting ownership must never send from another account.
             entries[tiktok] = expected
+        for platform in ('facebook', 'instagram'):
+            account = os.environ.get(f'ZERNIO_NASMAT_TIFL_{platform.upper()}_ACCOUNT_ID', '').strip()
+            if account:
+                expected = {'store_id': 'nasmat-tifl', 'platform': platform}
+                if account in entries and entries[account] != expected:
+                    print(f'[Zernio] nasmat-tifl {platform} account already belongs to another store; ignored', flush=True)
+                    continue
+                entries[account] = expected
         return {key: value for key, value in entries.items()
                 if re.fullmatch(r'[a-fA-F0-9]{24}', key)
                 and isinstance(value, dict) and value.get('store_id') in STORE_FLAGS
@@ -560,7 +571,7 @@ def _binding(module, data, store_key='', *, create_customer=True):
     if not config or not enabled_for_store(config['store_id']):
         raise ValueError('Unmapped Zernio account')
     store = config['store_id']
-    if store_key and store_key != store:
+    if store_key and store_key != store and not {store_key, store} <= SHARED_WORKSPACE:
         raise ValueError('Account does not belong to webhook store')
     if account.get('platform') != config['platform']:
         raise ValueError('Unexpected account platform')

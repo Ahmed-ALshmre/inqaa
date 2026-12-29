@@ -1507,7 +1507,10 @@ class LiveSalesRuntimeTests(unittest.TestCase):
                              {row[0] for row in db.execute('SELECT local_store FROM menger_deliveries')})
         status = self.client.get('/health').get_json()['sales_runtime']
         self.assertEqual('all', status['mode'])
-        self.assertTrue(all(store['active'] and store['percent'] == 100 for store in status['stores']))
+        self.assertTrue(all(store['percent'] == 100 for store in status['stores']))
+        # The newest store stays silent until the owner switches it on.
+        self.assertEqual({**dict.fromkeys(stores, True), 'nasmat-tifl': False},
+                         {store['store']: store['active'] for store in status['stores']})
 
     def seed_legacy_messages(self, last_reply, meta=None, *, later_reply=None):
         with m.app.app_context():

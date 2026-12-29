@@ -859,7 +859,7 @@ class Responses:
                 if cand_aud and not catalog_profile.compatible_audience(cand_aud, target_aud):
                     continue
             # Verify fit for the booked age / size / weight against LIVE warehouse variant_stock FIRST!
-            is_age_item = bool(ordered_mode == 'age' or prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids')
+            is_age_item = bool(ordered_mode == 'age' or prod.get('selection_mode') == 'age' or scope.store in ('baraah-kids', 'nasmat-tifl'))
             if req_age_months is not None and is_age_item:
                 if prod.get('variant_stock'):
                     inv_sz = variant_inventory.size_key(prod, age_months=req_age_months)
@@ -919,7 +919,7 @@ class Responses:
         # Extract verified live colors for the customer's exact age/size so they can pick in 1 turn!
         up_colors = []
         if best_prod.get('variant_stock'):
-            if req_age_months is not None and (ordered_mode == 'age' or best_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids'):
+            if req_age_months is not None and (ordered_mode == 'age' or best_prod.get('selection_mode') == 'age' or scope.store in ('baraah-kids', 'nasmat-tifl')):
                 up_sz = variant_inventory.size_key(best_prod, age_months=req_age_months)
                 up_colors = list(dict.fromkeys(r['color'] for r in variant_inventory.choices(best_prod, size=up_sz) if r.get('color')))
             elif req_size:
@@ -1403,7 +1403,7 @@ class Responses:
                 elif next_q_faq.endswith('.color'):
                     q_txt = f'{price_bit}شنو اللون اللي تحب{"ه أخي" if g_faq == "male" else "يه حياتي"}؟'
                     q_f = next_q_faq
-                elif focus_faq_prod.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
+                elif focus_faq_prod.get('selection_mode') == 'age' or scope.store in ('baraah-kids', 'nasmat-tifl'):
                     faq_ages = self._known_ages(scope)
                     q_txt = (f'{price_bit}{self._age_step(focus_faq_prod, faq_ages, g_faq)}' if faq_ages
                              else f'{price_bit}شكد عمر الطفل {"أخي" if g_faq == "male" else "حياتي"}؟')
@@ -1792,7 +1792,7 @@ class Responses:
                         requested=True, history=messages[:-1],
                     )
                     matches = re_market2.get('matches') or []
-                if not matches and scope.store == 'baraah-kids':
+                if not matches and scope.store in ('baraah-kids', 'nasmat-tifl'):
                     age_hits = self._age_matched_photos(catalog, pitch_query or recent_cust_text, messages, exclude_id=focus, limit=3)
                     if age_hits:
                         matches = [dict(product_id=p['product_id'], colors=[]) for p, _ in age_hits]
@@ -2217,7 +2217,7 @@ class Responses:
                         and not has_known_size
                         and not any(part.get('question_key') == size_key for part in accepted)):
                     single_name = avail_colors[0]
-                    if product.get('selection_mode') == 'age' or scope.store == 'baraah-kids':
+                    if product.get('selection_mode') == 'age' or scope.store in ('baraah-kids', 'nasmat-tifl'):
                         prompt = (f'متوفر باللون {single_name} فقط 🌷 شكد عمر الطفل حياتي حتى أشوفلج القياس المضبوط؟'
                                   if gender == 'female'
                                   else f'متوفر باللون {single_name} فقط 🌷 شكد عمر الطفل عيوني حتى أشوفلك القياس المضبوط؟')
@@ -3882,7 +3882,7 @@ class Responses:
                     return self.catalog_offer_parts(catalog, self.store.snapshot(scope)['data'], market)
             # Batch 3 rescue (rev#16542 "عمر سنتين"): when an image is unresolved (NO matched photos yet!)
             # and customer states a child's age in baraah-kids, keep the sale alive with matching catalog photos!
-            if (scope.store == 'baraah-kids' and not (outcome.get('pending_matched_ids') or [])
+            if (scope.store in ('baraah-kids', 'nasmat-tifl') and not (outcome.get('pending_matched_ids') or [])
                     and product_variants.child_age(current) is not None):
                 age_hits = self._age_matched_photos(catalog, current, messages, limit=3)
                 if age_hits:
@@ -5686,7 +5686,7 @@ class Responses:
         """Every reply, local or written by the model, passes here before it is saved."""
         if not any(isinstance(part.get('text'), str) for part in parts):
             return parts
-        months = self._known_ages(scope) if scope.store == 'baraah-kids' else []
+        months = self._known_ages(scope) if scope.store in ('baraah-kids', 'nasmat-tifl') else []
         row = self.store.db.execute('SELECT payload FROM sales_v2_events WHERE scope=? AND id=?',
                                     (scope.key, turn_id)).fetchone()
         event = json.loads(row[0]) if row else {}

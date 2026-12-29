@@ -116,6 +116,7 @@ STORE_PROFILES = {
         'price_hook_example': 'هلا عيني، السعر {{unit_price}} 🌷 كم سيرية أو قطعة تحتاج؟',
     },
 }
+STORE_PROFILES['nasmat-tifl'] = dict(STORE_PROFILES['baraah-kids'], label='نسمة طفل لملابس الأطفال')
 
 
 def store_profile(store_id):
@@ -952,7 +953,7 @@ def build_playbook(
             examples.append(profile['price_hook_example'])
         elif s == 'fast_close_contact':
             examples.append(profile['close_style'])
-        elif s == 'two_color_upsell_close' and store_id != 'baraah-kids':
+        elif s == 'two_color_upsell_close' and store_id not in ('baraah-kids', 'nasmat-tifl'):
             examples.append(profile['upsell_style'])
         elif s in SITUATION_PLAYBOOK:
             examples.append(SITUATION_PLAYBOOK[s]['example'])
