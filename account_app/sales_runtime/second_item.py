@@ -269,6 +269,20 @@ def agreed_pair_fields(db, store_id, catalog, state, text, *, delivery_fee=None)
     return {k: v for k, v in (part or {}).items() if k not in {'type', 'text', 'question_field'}}
 
 
+_LISTED_GARMENT = r'(?:ال)?(?:قمصل|كوت|قبوط|تراك|فستان|طقم|سوت|جاكيت|دشداش|قميص|بدل[هة])\w*'
+
+
+def listed_pieces(text) -> list[str]:
+    """«قمصلة صبياني قياس ٩ وقمصلة بناتي قياس ١٠»: each garment the customer listed with its own size."""
+    clean = checkout.normalized(text)
+    if re.search(r'[؟?]|(?<!\w)(?:لو|او|اذا|مو|بدل)(?!\w)', str(text or '') + ' ' + clean):
+        return []
+    parts = re.split(rf'\n+|(?<!\w)و\s*(?={_LISTED_GARMENT})', clean)
+    found = [re.search(rf'(?<!\w){_LISTED_GARMENT}[^\n]*?(?:قياس|عمر)\s*\d{{1,2}}(?!\d)', part) for part in parts]
+    items = [hit[0].strip() for hit in found if hit]
+    return items if len(items) > 1 else []
+
+
 def missing_second_child(db, scope, state: dict) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 
@@ -281,7 +295,15 @@ def missing_second_child(db, scope, state: dict) -> dict | None:
            json_extract(payload,'$.two_children_quote') OR json_extract(payload,'$.two_children_check'))
            ORDER BY id DESC LIMIT 1""", (scope.key,))]
     if not rows:
-        return None
+        # Nothing was quoted, but the customer has just listed the pieces themselves.
+        said = [json.loads(row[0]).get('text') or '' for row in db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
+               ORDER BY id DESC LIMIT 4""", (scope.key,))]
+        at = next((i for i, text in enumerate(said) if listed_pieces(text)), None)
+        if at is None or _ONE_PIECE_RE.search(checkout.normalized(' '.join(said[:at]))):
+            return None
+        items = listed_pieces(said[at])
+        return dict(items=items, total=None) if pieces < len(items) else None
     key, part = rows[0]
     turn = re.match(r'answer:(\d+)', key)
     if not turn or not part.get('two_children_items') or pieces >= len(part['two_children_items']):

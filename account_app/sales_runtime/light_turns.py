@@ -34,6 +34,14 @@ def offers_booking(text):
     return bool(_BOOKING_OFFER_RE.search(checkout.normalized(text)))
 
 
+_VIEWING_OFFER_RE = re.compile(r'(?<!\w)(?:تحب|تريد)(?:ين|ون)?\s+(?:تشوف(?:ين|ون)?|[اأ]شوفل[كجچ]|[اأ]دزل[كجچ]|[اأ]راوي[كجچ])(?!\w)[^.؟?\n]*\W*$')
+
+
+def offers_viewing(text):
+    """«تحب تشوف موديل ثاني؟»: a yes to it asks for pictures, never for the phone and address."""
+    return bool(_VIEWING_OFFER_RE.search(str(text or '').strip()) and not offers_booking(text))
+
+
 def classify_light_turn(text: str, media_kind: str = 'text') -> str | None:
     """Return 'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker', or None."""
     if media_kind == 'sticker' and not str(text or '').strip():
@@ -200,7 +208,7 @@ def build_light_reply(kind: str, state: dict, catalog, *, last_reply: dict | Non
             text = ('تدلل أخي 🌷 وإذا عجبك موديل ثاني دزلي صورته وأگلك إذا يلبس وزنك.' if male
                     else 'تدللين حبيبتي 🌷 وإذا عجبج موديل ثاني دزيلي صورته وأگلج إذا يلبس وزنج.')
             return [dict(type='text', text=text, light_turn='ack')]
-        price_shown = bool(
+        price_shown = not offers_viewing(last_text) and bool(
             last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
             or _PRICE_MENTION_RE.search(last_text)
             or offers_booking(last_text)

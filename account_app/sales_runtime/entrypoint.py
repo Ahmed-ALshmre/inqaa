@@ -14,7 +14,7 @@ from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
 from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
 from .known_facts import detect_post_sale_intent, late_delivery_complaint, asks_for_our_answer, waiting_nudge, is_kurdish, kurdish_instruction, update_known_facts
-from .light_turns import build_light_reply, classify_light_turn
+from .light_turns import build_light_reply, classify_light_turn, offers_viewing
 from .photo_orders import requests_two_photos
 from .orders import Orders, migrate_tasks, CONFIRMATION
 from .purchase_signal import can_auto_resume, is_blocked_handoff
@@ -649,7 +649,8 @@ class Entrypoint:
             # (if phone+address are already present, let finish_turn execute booking!).
             contact_now = state.get('contact') or {}
             contact_complete = bool(contact_now.get('phone') and contact_now.get('address'))
-            if light_kind == 'ack' and not contact_complete and last_qf not in {'alternatives.photos', 'catalog.show_option'}:
+            if (light_kind == 'ack' and not contact_complete and last_qf not in {'alternatives.photos', 'catalog.show_option'}
+                    and not offers_viewing(last_text)):
                 from .light_turns import _PRICE_MENTION_RE, offers_booking
                 price_shown = bool(
                     last_qf in {'price.accept', 'purchase_intent', 'contact.details', 'contact.phone', 'contact.address', 'contact.province'}
@@ -704,6 +705,12 @@ class Entrypoint:
                 rows = [(p, ph) for p, ph in self.responses.options_for_need(scope, catalog, '')[0] if ph]
                 if rows:
                     parts = self.responses._offer_rows(rows, gender == 'male')
+        # «تحب تشوف موديل ثاني؟» «اي»: the pictures, not the phone and address.
+        if (light_kind == 'ack' and self.responses and self.responses.product_photos and not state.get('order_id')
+                and offers_viewing((last_reply or {}).get('text'))):
+            rows = [(p, ph) for p, ph in self.responses.options_for_need(scope, catalog, '')[0] if ph]
+            if rows:
+                parts = self.responses._offer_rows(rows, gender == 'male')
         if not parts:
             return dict(action='skipped', event_id=event_id, light_turn=light_kind)
 

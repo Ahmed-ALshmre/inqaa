@@ -412,7 +412,8 @@ def purchase_declined(text):
 
 
 def accepts_purchase_prompt(state, reply):
-    return (reply.get('question_field') == 'purchase_intent'
+    from .light_turns import offers_viewing
+    return (reply.get('question_field') == 'purchase_intent' and not offers_viewing(reply.get('text'))
             and bool(state['cart']) and reply.get('cart_key') == digest(state['cart']))
 
 
