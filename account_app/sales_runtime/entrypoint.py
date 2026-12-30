@@ -635,8 +635,9 @@ class Entrypoint:
             last_qf = (last_reply or {}).get('question_field')
             last_text = str((last_reply or {}).get('text') or '')
             # When opening greeting comes from a verified ad product, reply directly with product+price+age question.
-            if (light_kind == 'greeting' and not state.get('cart') and not state.get('focus_product_id')
-                    and not last_reply and ad and (ad.get('ad_id') or ad.get('ref'))):
+            back = light_kind == 'greeting' and self._back_from_new_ad(scope, event_id, state, ad)
+            if (light_kind == 'greeting' and (back or not state.get('cart') and not state.get('focus_product_id')
+                    and not last_reply) and ad and (ad.get('ad_id') or ad.get('ref'))):
                 cat_g = self.load_catalog(scope.store)
                 ad_id_str = str(ad.get('ad_id') or '')
                 has_ad_prod = bool(ad_id_str and any(
@@ -644,7 +645,7 @@ class Entrypoint:
                     for p in cat_g.products.values()
                 ))
                 if has_ad_prod:
-                    return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad)
+                    return self._enqueue_light_fallback(scope, event_id, light_kind, ad=ad, fresh=back)
             # Handle 'ack' after price/checkout prompt directly when contact details are still missing
             # (if phone+address are already present, let finish_turn execute booking!).
             contact_now = state.get('contact') or {}
@@ -675,7 +676,19 @@ class Entrypoint:
             if self.responses:
                 self.responses.backup = saved_resp_backup
 
-    def _enqueue_light_fallback(self, scope, event_id, light_kind, *, ad=None):
+    def _back_from_new_ad(self, scope, event_id, state, ad):
+        """«سلام» after a day or more, from an ad this chat has never seen: a new visit, not last week's jacket."""
+        ad_id = str((ad or {}).get('ad_id') or '')
+        if not ad_id or state.get('order_id'):
+            return False
+        rows = self.store.db.execute(
+            '''SELECT old.payload,cur.received_at-old.received_at FROM sales_v2_events old JOIN sales_v2_events cur
+               ON old.scope=cur.scope WHERE cur.scope=? AND cur.id=? AND old.id<cur.id AND old.actor='customer'
+               ORDER BY old.id DESC LIMIT 40''', (scope.key, event_id)).fetchall()
+        return bool(rows and rows[0][1] >= 86400
+                    and all(str((json.loads(raw).get('ad') or {}).get('ad_id') or '') != ad_id for raw, _ in rows))
+
+    def _enqueue_light_fallback(self, scope, event_id, light_kind, *, ad=None, fresh=False):
         catalog = self.load_catalog(scope.store)
         snap = self.store.snapshot(scope)
         state = snap['data']
@@ -715,6 +728,10 @@ class Entrypoint:
             return dict(action='skipped', event_id=event_id, light_turn=light_kind)
 
         def persist(st):
+            if fresh and ad_product:
+                st.update(cart=[], conditions=[], purchase_event=None, focus_product_id=None)
+                for key in ('checkout_prompt', 'stated_child_age_months', 'price_request'):
+                    st.pop(key, None)
             if ad_product and not st.get('focus_product_id'):
                 st['focus_product_id'] = ad_product['product_id']
                 st['focus_source'] = 'ad'
