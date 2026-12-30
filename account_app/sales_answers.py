@@ -22,6 +22,13 @@ def same_day_delivery(question):
                           rf'(?<!\w)اليوم\s+(?:راح\s+)?{arrival}(?!\w)', text))
 
 
+def arrival_day(question):
+    """«باجر يجي التوصيل الصبح» after booking asks when it comes, not what it costs."""
+    day = r'(?:باجر|بكر[هة]|اليوم|الصبح|العصر|الليل[هة]?)'
+    return bool(re.search(rf'(?<!\w){day}\s+(?:راح\s+)?(?:يجي|يوصل)\s+(?:ال)?توصيل(?!\w)|'
+                          rf'(?<!\w)(?:ال)?توصيل\s+(?:راح\s+)?(?:يجي|يوصل)\s+{day}(?!\w)', normalized(question)))
+
+
 def fit_question(question):
     text = normalized(question)
     return bool(re.search(r'(?:يا|اي|شنو|شكد|كم)\s*(?:ال)?(?:قياس|مقاس|سايز)\s*'

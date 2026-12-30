@@ -16,13 +16,20 @@ UNCONFIRMED_DAYS = 3  # Only the silence after the number suggests staff took it
 AI_OFF = ('ai_globally_disabled', 'store_ai_off')
 SHORT_SWITCH = timedelta(minutes=30)
 CONFIRMED = re.compile(
-    r'تم\s+تثبيت\s+(?:حجز|طلب|الحجز|الطلب)|ثبتنا?(?:لج|لك)?\s+(?:حجز|طلب|الحجز|الطلب)'
+    r'(?<!ما\s)(?<!اذا\s)(?<!لو\s)(?<!\w)تم\s+(?:ال)?حجز(?:ج|ك|كم)?(?!\w)(?!\s*[؟?])|تم\s+تثبيت\s+(?:حجز|طلب|الحجز|الطلب)|ثبتنا?(?:لج|لك)?\s+(?:حجز|طلب|الحجز|الطلب)'
     r'|لمن\s+يوصل(?:كم|ج|ك)\s+الطلب|من\s+القلب\s+على\s+طلب|طلبكم\s+فحصناه')
 # Words that close the talk: nothing to answer, nothing for staff to do.
 CLOSING = re.compile(
     r'(?:(?:شكرا|شكرن|مشكور(?:[هة]|ين)?|يسلمو+|تسلم(?:ين|ون)?|عاشت\s+(?:ايد(?:ج|ك|كم|يكم))|ممنون(?:[هة]|ين)?|تمام|اوكي?|ماشي|زين|خوش|'
     r'ان\s*شاء\s*الله|انشاء?\s*الله|الله|يبارك|يخلي(?:ج|ك|كم)|يحفظ(?:ج|ك|كم)|يوفق(?:ج|ك|كم)|يسلم(?:ج|ك|كم)|يعطي(?:ج|ك|كم)|العافي[هة]|'
     r'بي(?:ج|ك|كم)|بارك|هلا|حبيبتي|حبيبي|عيني|عيوني|حياتي|عمري|وردة?|ورده|جزيلا|الج|الك|الكم|على|راسي|و)(?:\s+|$))+')
+
+
+def phone_in(text):
+    """Also «٧٨٠١٢٣٤٥٦٧» without its zero, exactly as checkout accepts it."""
+    from .sales_runtime.contact import LOCAL_MOBILE
+    return checkout.phone_number(text) or any(
+        LOCAL_MOBILE.fullmatch(checkout.normalized(line).strip(' .،,:')) for line in str(text or '').splitlines())
 
 
 def is_closing(text):
@@ -52,7 +59,7 @@ def closed_by_staff(db, store_id, sender_id, incoming_id):
     """The customer gave a phone number, no order of ours followed, and a person took it from there."""
     current = db.execute("""SELECT id,text,ad_id,created_at FROM messages WHERE id=? AND sender_id=? AND store_id=?
                             AND direction='incoming'""", (incoming_id, sender_id, store_id)).fetchone()
-    if not current or current['ad_id'] or checkout.phone_number(current['text']):
+    if not current or current['ad_id'] or phone_in(current['text']):
         return False  # A new advert, or a new number, starts a new purchase.
     try:
         since = (datetime.fromisoformat(current['created_at']) - timedelta(days=WINDOW_DAYS)).isoformat()
@@ -62,7 +69,7 @@ def closed_by_staff(db, store_id, sender_id, incoming_id):
             ELSE '{{}}' END,'$.sender_type') AS sender_type FROM messages
         WHERE sender_id=? AND store_id=? AND id<? AND created_at>=? AND {delivery_state.VISIBLE_SQL} ORDER BY id""",
         (sender_id, store_id, incoming_id, since)).fetchall()
-    phones = [r for r in rows if r['direction'] == 'incoming' and checkout.phone_number(r['text'])]
+    phones = [r for r in rows if r['direction'] == 'incoming' and phone_in(r['text'])]
     if not phones:
         return False
     phone = phones[-1]

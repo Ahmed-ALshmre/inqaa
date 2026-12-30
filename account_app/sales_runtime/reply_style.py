@@ -34,6 +34,8 @@ _YES_NO = re.compile(r'(?:هس[هة]\s+)?(?:تحبين|تحب|تريدين|تر�
 _AVAILABLE = re.compile(r'متوفر|موجود|(?<!\w)اكو(?!\w)|باقي')
 _CONFIRMS = re.compile(r'(?<!ما\s)(?<!مو\s)(?<!غير\s)(?:متوفر|موجود)')
 _DENIES = re.compile(r'(?:ما|مو|غير)\s*(?:متوفر|موجود|يلبس|تلبس|يرهم|يناسب)|(?<!\w)(?:مخلص|خلص|خلصت|نفذ)|(?<!\w)حده(?!\w)|اقصى\s+(?:عمر|وزن)')
+_FAREWELL = re.compile(r'(?<!\w)باي\s+وقت(?!\w)')
+_AGE_LIMIT = re.compile(r'(?<!\w)(?:لحد|لعمر|اكبر\s+قياس)(?!\w).{0,25}\d.{0,12}(?<!\w)(?:بس|فقط)(?!\w)')
 _PAUSE = re.compile(r'(?<!\w)(?:افكر|بعدين|اراجع|اشوف\s+وارد|اسال|استشير|مشكور\w*|شكرا|اشكر\w*|اسف[هة]?|ازعاج|ممنون\w*|تسلم\w*|لا|ما\s*اريد|ما\s*عجبني|ما\s*مقبول|ما\s*(?:حبيت|يعجب)\w*|غالي\w*'
                     r'|(?:بس\s+)?(?:دا\s*)?(?:اتفرج|داشوف)|اشوف\s+بس|موظف\w*|شكوى|غلط|مرتجع|ارجاع|استبدال|تاخر\w*|ما\s*وصل\w*|وين\s+طلب\w*)(?!\w)')
 _SERVICE = re.compile(r'(?<!\w)(?:و?[ان]عتذر|اسفين|اسفه|هالتاخير|هذا\s+التاخير|[ان]تابع|شركه\s+التوصيل|شركة\s+التوصيل|سجلت\s+ملاحظ)')
@@ -393,6 +395,9 @@ class Style:
             return parts
         last = texts[-1]
         step = self.next_step()
+        if step and not self.line and (_FAREWELL.search(blob) or step[1].endswith('.age_months') and _AGE_LIMIT.search(blob)
+                                       and re.search(r'(?<!\d)1?\d(?!\d)', self.clean.translate(checkout.DIGITS))):
+            return parts  # Goodbye, or «يلبس لحد ٤ بس» to an age they just wrote: «شكد العمر؟» was already answered.
         if last.get('question_field') in (None, 'purchase_intent') and step and _YES_NO.search(last['text']):
             # «تحبين نثبتلج؟» invites «أفكر»; ask for the choice that is really left.
             last['text'] = _tidy(_YES_NO.sub(step[0], last['text'], count=1))

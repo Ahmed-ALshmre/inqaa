@@ -309,7 +309,7 @@ class Entrypoint:
             r'(?:شو\s+|ليش\s+|لحد\s+هسه\s+|لهسه\s+)?(?:ما\s*|م)وصل(?:ت|ن|ني|تني|نا|و|وا)(?!\w)|'
             r'لهسه\s+ماكو\s+(?:ال)?(?:طلب|طلبي|حجز)|ما\s*اج(?:ى|ه|ت|ني|تني)\s+(?:ال)?(?:طلب|طلبي)', clean))
         tracking = checkout.is_existing_order_followup(text) or bool(state.get('order_id') and
-            sales_answers.same_day_delivery(text)) or bool(re.search(
+            (sales_answers.same_day_delivery(text) or sales_answers.arrival_day(text))) or bool(re.search(
             r'(?:شوكت|يمتى|متى)\s+(?:راح\s+)?(?:يوصل|توصل)\s+(?:ال)?طلب(?!\w)', clean))
         has_contact_now = bool(declarations(text, state['contact']))
         sending_checkout = (
