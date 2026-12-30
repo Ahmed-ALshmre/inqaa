@@ -539,8 +539,11 @@ class Runtime:
                 seen_ad = False
                 if current_ad_id:
                     prior_ads = self.store.db.execute(
-                        "SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' ORDER BY id DESC LIMIT 30",
-                        (scope.key,),
+                        # A click a day later is a new visit, even from an ad this chat came from before.
+                        """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND received_at>
+                           (SELECT MAX(received_at) FROM sales_v2_events WHERE scope=? AND actor='customer')-86400
+                           ORDER BY id DESC LIMIT 30""",
+                        (scope.key, scope.key),
                     ).fetchall()
                     # Skip the very latest event (which is the current turn itself).
                     for (raw_p,) in prior_ads[1:]:

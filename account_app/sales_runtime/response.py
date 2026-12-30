@@ -127,6 +127,7 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
 # «سجلت ملاحظتج», «سجلت يمي يجيبلج ياها», «التبديل راح يوصلج»: a refused piece only staff can send again.
 _RESEND_PROMISE_RE = re.compile(
     r'(?<!\w)سجلت\s+(?:ملاحظت(?:ج|ك)|يمي|عندي)(?!\w)|(?<!\w)طلب\s+(?:ال)?تبديل(?!\w)|(?<!\w)(?:ال)?تبديل\s.{0,30}(?<!\w)(?:ي|ت)وصل(?:ج|ك)(?!\w)')
+_CANCEL_PROMISE_RE = re.compile(r'(?<!\w)(?:(?:دا?|راح|هس[هة])\s+)?(?:[ان]لغي|(?:ال|ل)غيت|لغينا|الغينا)(?:لج|لك|ه)?\s+(?:ال)?(?:طلب|حجز)\w*(?![^.؟?\n]*[؟?])')
 _ORDER_TOTAL_RE = re.compile(
     r'(?<!\w)(?:(?:شكد|اشكد|كم|بيش|بكم|شنو|ايش\s*قد|اعرف|اجمالي|مجموع)\s+)+(?:هو\s+|يصير\s+|صار\s+)?'
     r'(?:(?:ال)?(?:اجمالي|سعر|حساب|مجموع|مبلغ)\s+)*(?:ال)?(?:طلب|حجز|طلبيت?)(?:ي|نا|يتي|ي[هة])?(?!\w)')
@@ -5640,7 +5641,10 @@ class Responses:
         promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
             ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
         booking_now = bool(_BOOKING_NOW_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))
-        resend = bool(_RESEND_PROMISE_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))
+        told = checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))
+        for_staff = ('خدمة مطلوبة: exchange_or_return' if _RESEND_PROMISE_RE.search(told) else
+                     'خدمة مطلوبة: order_cancellation_requires_fulfillment_review'
+                     if _CANCEL_PROMISE_RE.search(told) and not reply_key.startswith('cancellation:') else None)
         def persist(state):
             # «هسه أثبت الطلب» with nothing saved: the customer now waits for an order that does not exist.
             if (promised or booking_now and not state.get('order_id')) and not self.store.db.execute(
@@ -5651,15 +5655,15 @@ class Responses:
                     VALUES(?,?,?,?,'pending',?)''', (scope.sender, scope.store,
                     self.store.evidence(scope, turn_id)['payload'].get('text', ''),
                     'خدمة مطلوبة: order_follow_up', datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
-            if resend and not self.store.db.execute(
+            if for_staff and not self.store.db.execute(
                     """SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending'
-                       AND reason=? AND created_at>=?""", (scope.sender, scope.store, 'خدمة مطلوبة: exchange_or_return',
+                       AND reason=? AND created_at>=?""", (scope.sender, scope.store, for_staff,
                     (datetime.now(ZoneInfo('Asia/Baghdad')) - timedelta(days=2)).isoformat())).fetchone():
                 # An older note about something else must not hide this one from staff.
                 self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
                     VALUES(?,?,?,?,'pending',?)''', (scope.sender, scope.store,
                     self.store.evidence(scope, turn_id)['payload'].get('text', ''),
-                    'خدمة مطلوبة: exchange_or_return', datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
+                    for_staff, datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
             if reply_key.startswith('cancellation:'):
                 if not self.store.db.execute("""SELECT 1 FROM orders WHERE id=? AND store_id=?
                         AND sender_id=? AND status='cancelled'""", (state.get('order_id'), scope.store, scope.sender)).fetchone():
