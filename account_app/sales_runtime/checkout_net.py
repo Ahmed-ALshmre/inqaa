@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from .cart import CartService
 from .intent import explicit_cancellation, purchase_declined
 from .contracts import BusinessChoice, ServiceRequired
-from .store import Conflict
+from .store import Conflict, digest
 from .. import checkout, customer_copy, pricing, product_albums, product_variants
 from ..outage_recovery import CHECKOUT_REASON as REASON
 
@@ -322,6 +322,8 @@ class CheckoutNet:
             part['offered_single_product'] = shown['product_id']
         if field == 'purchase_intent' and line_ready:
             part['checkout_net_line'] = line_ready
+        elif field == 'purchase_intent' and state.get('cart'):
+            part['cart_key'] = digest(state['cart'])  # «تمام» accepts exactly this cart.
         self.store.enqueue_reply(scope, f'checkout-net:{event_id}', snap['version'], [part])
 
     def _only_shown(self, scope, catalog):
