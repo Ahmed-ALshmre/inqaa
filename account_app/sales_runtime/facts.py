@@ -159,7 +159,17 @@ def requested_fields(text):
             fields = [field for field in fields if field != 'delivery_fee']
     if re.search(r'صناعته|صناعتها|منشا|صيني\s*لو\s*تركي|تركي\s*لو\s*صيني',clean):fields.append('origin')
     if re.search(r'بس\s*هو.{0,20}(?:جوار|جنط)|تجي.{0,20}(?:وياه|هديه)',clean):fields.append('composition')
+    if any(comes_with_question(line) for line in clean.splitlines()):fields.append('composition')
     return list(dict.fromkeys(fields))
+
+
+_EXTRA_PIECE = r'(?:ال)?(?:ترواك|تراوك|جاكيت|قمصل|ستر|بلوز|بوليرو|بولير|فرو|بنطرون|بنطلون|كولون|شال|حزام|جوار|جنط|طاقي|شفق)\w*'
+
+
+def comes_with_question(clean):
+    """«الفستان وياه جاكيت؟»: only the card can say what comes with a piece; a guess here loses the sale."""
+    return bool(re.search(rf'(?<!\w)(?:(?:وياه|وياها|معاه|معاها)\s+(?:هم\s+)?{_EXTRA_PIECE}|{_EXTRA_PIECE}\s+(?:هم\s+)?(?:وياه|وياها|معاه|معاها))(?!\w)', clean)
+                and not re.search(r'اريد|نريد|احتاج|ثبت|احجز|حجز|طلب|طالب|ضيف|اخذ|ناخذ|دز|شوف|سعر|شكد|بيش|بكم|توصيل|فحص|قياس|عمر|سن[هةت]|موديل|اكو|متوفر|عدكم|عندكم|\d', clean))
 
 
 def quoted_offer_quantity(text):
