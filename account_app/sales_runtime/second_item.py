@@ -283,12 +283,41 @@ def listed_pieces(text) -> list[str]:
     return items if len(items) > 1 else []
 
 
-def missing_second_child(db, scope, state: dict) -> dict | None:
+_STATED_COUNT_RE = re.compile(r'(?<!\w)(?:طلب[كج]|المجموع)\s+(?:(\d)\s+قطع|(قطعتين))(?!\w)')
+_TAKEN_BACK_RE = re.compile(r'(?<!\w)(?:شيل\w*|الغ\w*|لغ\w*|بدون|بلا|ما\s*[ان]?ريد\w*)(?!\w)')
+
+
+def fewer_than_we_said(db, scope, state: dict, catalog=None) -> bool:
+    """We told the customer «صار طلبك 4 قطع» and the cart about to be booked holds fewer."""
+    cart = state.get('cart') or []
+    names = {pid: p.get('product_name') for pid, p in (catalog.products if catalog else {}).items()}
+    rows = db.execute("""SELECT reply_key,json_extract(payload,'$.text') FROM sales_v2_outbox
+        WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12""", (scope.key,)).fetchall()
+    for key, text in rows:
+        hit = _STATED_COUNT_RE.search(checkout.normalized(text or ''))
+        if not hit:
+            continue
+        count = int(hit[1] or 2)
+        # «تراك 3 قطع» is one piece whose own name carries a count.
+        if (sum(int(line.get('quantity') or 1) for line in cart) >= count
+                or any(f'{count} قطع' in checkout.normalized(names.get(line.get('product_id')) or '') for line in cart)):
+            return False
+        turn = re.search(r':(\d+)', key)
+        later = ' '.join(checkout.normalized(json.loads(row[0]).get('text') or '') for row in db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
+               AND id>? ORDER BY id""", (scope.key, int(turn[1]) if turn else 0)))
+        return not (_ONE_PIECE_RE.search(later) or _TAKEN_BACK_RE.search(later))
+    return False
+
+
+def missing_second_child(db, scope, state: dict, catalog=None) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 
     First time: the quote to confirm. After the customer confirms both and the cart
     still holds one piece: dict(staff=True), so half an order is never booked.
     """
+    if fewer_than_we_said(db, scope, state, catalog):
+        return dict(staff=True)
     pieces = sum(int(line.get('quantity') or 1) for line in state.get('cart') or [])
     rows = [(key, json.loads(payload)) for key, payload in db.execute(
         """SELECT reply_key,payload FROM sales_v2_outbox WHERE scope=? AND (

@@ -2482,7 +2482,7 @@ class Runtime:
                 and not saved.get('separate_photo_product')
                 and not (saved.get('photo_choice') or {}).get('availability_question')
                 and not missing_fact and not staff_stock_conflict and not unavailable_cart and not state.get('order_id')):
-            two_children = missing_second_child(self.store.db, scope, state)
+            two_children = missing_second_child(self.store.db, scope, state, catalog)
             if two_children and two_children.get('staff'):
                 raise ServiceRequired('two_children_order_incomplete')
             try:
