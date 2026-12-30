@@ -5769,7 +5769,7 @@ class Responses:
             parts = honest
         if verified_order(self.store.db, scope, state.get('order_id')):
             saved = self.store.db.execute('SELECT order_items FROM orders WHERE id=?', (state['order_id'],)).fetchone()
-            parts = honest_change(parts, json.loads(saved[0]), gender)
+            parts = honest_change(parts, json.loads(saved[0]), gender, event.get('text') or '')
         parts = [dict(p, text=re.sub(r'(ألفين|الفين)\s+(?:ألف|الف)(?!\w)', r'\1', p['text']))
                  if isinstance(p.get('text'), str) else p for p in parts]
         step = ''

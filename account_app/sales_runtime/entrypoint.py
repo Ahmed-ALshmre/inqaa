@@ -23,7 +23,7 @@ from .second_item import accepted_shown_piece, accepted_two_children, no_child_f
 from .settings import get_store_setting, store_flag_enabled
 from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
-from .. import checkout, child_size_index, product_albums, product_variants, variant_inventory
+from .. import catalog_profile, checkout, child_size_index, product_albums, product_variants, variant_inventory
 
 
 def courier_took_it_back(clean):
@@ -238,6 +238,8 @@ class Entrypoint:
                 state = self.store.snapshot(scope)['data']
             except Conflict:
                 state = self.store.snapshot(scope)['data']
+        if media_kind == 'text' and self._takes_pictured_model(scope, event['id'], state, text):
+            state = self.store.snapshot(scope)['data']
         if media_kind == 'text' and (resent := self._photos_not_received(scope, event['id'], state, text)):
             return resent
         # Task 5.3: Post-sale complaint/tracking detector BEFORE any sales/age logic.
@@ -675,6 +677,45 @@ class Entrypoint:
             self.runtime.backup = saved_backup
             if self.responses:
                 self.responses.backup = saved_resp_backup
+
+    def _takes_pictured_model(self, scope, event_id, state, text):
+        """The navy coat they pictured, «نثبته؟» «تمام»: this morning's unbooked black coat leaves the cart."""
+        cart, focus = state.get('cart') or [], state.get('focus_product_id')
+        if (state.get('order_id') or state.get('focus_source') != 'image' or len(cart) != 1 or not focus
+                or cart[0]['product_id'] == focus or (cart[0].get('quantity') or 1) != 1 or not checkout.is_confirmation(text)):
+            return False
+        products = self.load_catalog(scope.store).products
+        pictured, waiting = products.get(focus), products.get(cart[0]['product_id'])
+        rows = self.store.db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' AND reply_key=(
+            SELECT reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1) ORDER BY id""",
+                                     (scope.key, scope.key)).fetchall()
+        texts = [json.loads(row[0]).get('text') or '' for row in rows]
+        said = checkout.normalized(' '.join(texts))
+        photo = max((int(key) for key, seen in (state.get('media_observations') or {}).items()
+                     if focus in (seen.get('product_ids') or [])), default=0)
+        since = [json.loads(row[0]).get('text') or '' for row in self.store.db.execute(
+            "SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message' AND id>=?", (scope.key, photo))]
+        if (not pictured or not waiting or product_albums.stock_state(pictured) != 'available'
+                or catalog_profile.effective_family(pictured) != catalog_profile.effective_family(waiting)
+                or not re.search(r'(?<!\w)[ان](?:ثبت|حجز)\w*', said)
+                # Any word for a second piece, from either side, and both stay.
+                or re.search(r'(?<!\w)و?(?:ويا\w*|وي|هم|همين|هماتين|الاثنين|الثنين|اثنين\w*|قطعتين|القطعتين|ثاني[هة]?|الثاني[هة]?|ا?ضيف\w*|[ان]ضيف\w*)(?!\w)',
+                             said + '\n' + '\n'.join(map(checkout.normalized, since)))
+                or len(product_variants.child_ages(' '.join(texts))) > 1
+                or set(product_variants.requested(' '.join(texts))['colors']) & set(product_variants.colors(waiting.get('colors')))
+                # Naming the piece already in the cart means the question was about that one.
+                or checkout.normalized(waiting.get('product_name') or '') in said):
+            return False
+
+        def leave(st):
+            st.update(cart=[], conditions=[])
+            st.pop('checkout_prompt', None)
+            return dict(pictured_model=focus)
+        try:
+            self.store.apply(scope, f'pictured-model:{event_id}', self.store.snapshot(scope)['version'], dict(event_id=event_id), leave)
+        except Conflict:
+            return False
+        return True
 
     def _back_from_new_ad(self, scope, event_id, state, ad):
         """«سلام» after a day or more, from an ad this chat has never seen: a new visit, not last week's jacket."""

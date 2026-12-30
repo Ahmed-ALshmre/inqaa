@@ -52,7 +52,7 @@ def honest_booking(parts, state, gender=''):
 _FIXED_CLAIM = re.compile(r'(?<!\w)و?(?:ثبتت|ثبتنا|سجلت|سجلنا|حجزت|حجزنا|اعتمدنا|مثبت|مسجل|محجوز)\w*')
 
 
-def honest_change(parts, items, gender=''):
+def honest_change(parts, items, gender='', message=''):
     """«ثبتنالكم السودة» while the saved order is green: say what is saved and hand the change to staff."""
     saved = {color for item in items for color in product_variants.colors(str(item.get('color') or ''))}
     if not saved:
@@ -64,6 +64,12 @@ def honest_change(parts, items, gender=''):
                 continue
             you, for_you = ('ك', 'لك') if gender == 'male' else ('ج', 'لج')
             pieces = ' و'.join(f"{item.get('product_name') or 'القطعة'} {item.get('color') or ''}".strip() for item in items)
+            asks = checkout.normalized(message)
+            if (re.search(r'(?<!\w)(?:شوكت|يمت[ىه]|متى|شصار|وين|ي?وصل\w*|توصل\w*)(?!\w)', asks)
+                    and not product_variants.requested(message)['colors'] and not re.search(r'(?<!\w)(?:ا?بدل\w*|تبديل|غير\w*)', asks)):
+                # They only asked when it comes: correct our own colour, do not speak of a swap nobody wanted.
+                return [dict(p, text=p['text'].replace(sentence, f'طلب{you} المسجل: {pieces}. ').strip())
+                        if isinstance(p.get('text'), str) else p for p in parts]
             return [dict(type='text', text=f'طلب{you} المسجل هسه: {pieces}. التبديل بعده ما مسجل، '
                                            f'راح نبلغ القسم حتى يأكدو{for_you} قبل ما يطلع الطلب 🌷')]
     return parts
