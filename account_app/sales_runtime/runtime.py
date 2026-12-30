@@ -20,7 +20,7 @@ from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
-from .intent import (accepts_purchase_prompt, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
+from .intent import (accepts_purchase_prompt, recapped_line, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
                      points_at_photo, referred_photo_color, rejected_colors)
 from .orders import only_color_missing, verified_order
@@ -2290,6 +2290,10 @@ class Runtime:
                             except ValueError:pass  # A partial package needs quantity clarification.
                         if pair_lines:
                             # «اي» took both quoted pieces: a colour missing from the first model alone no longer matters.
+                            state['conditions'] = [c for c in state['conditions'] if c.get('kind') not in {'palette', 'choice'}]
+                        elif (text_turn and checkout.is_confirmation(text_now) and complete_choice(state)
+                              and (accepts_purchase_prompt(state, last_reply) or recapped_line(state, last_reply))):
+                            # «أثبتلج الكوت الأسود هسه؟» «تمام»: the colour we did not have is settled by this very cart.
                             state['conditions'] = [c for c in state['conditions'] if c.get('kind') not in {'palette', 'choice'}]
                         keep_draft = separate_product and not commands and not purchase_declined(text_now)
                         withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot or rejected_secondary_offer or just_browsing else apply_intent(

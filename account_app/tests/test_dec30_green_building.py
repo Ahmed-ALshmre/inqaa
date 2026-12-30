@@ -51,6 +51,25 @@ class GreenBuilding(unittest.TestCase):
         outcome, _ = self.send('تمام', ad=False)
         self.assertEqual(('booked', 1), (outcome['action'], self.order_count()))
 
+    def test_yes_settles_the_colour_we_did_not_have(self):
+        self.talk([self.BLACK, self.GREEN], [('', 'IMG:K1'), ('قياس ٩سنوات اسود', 'متوفر، دزيلي العنوان ورقم الموبايل')])
+
+        def say(text, reply, plan=None):
+            self.decide.return_value = plan or dict(intent='continue')
+            self.entry.responses.writer = lambda _context: [dict(type='text', text=reply)]
+            return self.send(text, ad=False)
+        kinds = lambda: [c['kind'] for c in self.entry.store.snapshot(self.scope)['data']['conditions']]
+        green = dict(intent='buy', changes=[dict(new_line=True, values=dict(
+            product_id='K1', quantity=1, size='9 سنوات', color='أخضر'))])
+        say('العنوان بغداد الحميدية يم البستان الاخضر', 'تحبين أجهزلج الطلب؟', green)
+        self.assertEqual(['choice'], kinds())
+        say('تمام', 'تمام')  # a yes to «لون أخضر غير متوفر ... يعجبج؟» settles nothing
+        self.assertEqual(['choice'], kinds())
+        _, parts = say('07700000000', 'وصل الرقم')
+        self.assertIn('أثبتلج', self.text(parts))
+        outcome, _ = say('تمام', 'صار')
+        self.assertEqual(('booked', 1), (outcome['action'], self.order_count()))
+
 
 if __name__ == '__main__':
     unittest.main()
