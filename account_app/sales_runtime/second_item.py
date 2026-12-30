@@ -415,6 +415,15 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
                 break
             chosen_products.append((months, fits[0]))
     ages = [age for _, age in pairs] or product_variants.child_ages(text)
+    asked = product_variants.colors(text)
+    if not pairs and product and len(asked) == 1 and asked[0] not in product_variants.colors(product.get('colors')):
+        # «اثنينهم لون اسود» beside the navy coat: the black coat, when it is the one such model in every age.
+        first = checkout.normalized(product.get('product_name') or '').split()[:1]
+        same = [prod for prod in catalog.products.values()
+                if checkout.normalized(prod.get('product_name') or '').split()[:1] == first
+                and asked[0] in product_variants.colors(prod.get('colors'))
+                and all(child_size_index.available_for_age(prod, round(age * 12), cm_map=cmap) for age in ages)]
+        product = same[0] if len(same) == 1 else product
     if len(ages) < 2 or re.search(r'(?<!\w)(?:[3-9]|ثلاث[هة]?|اربع[هة]?)\s*(?:قطع|قماصل|تراكات|وحد)', checkout.normalized(text)):
         return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
     if len(ages) > 4:
@@ -568,6 +577,15 @@ def only_the_booked_piece(text, cart, offered):
     booked = {color for line in cart for color in product_variants.colors(str(line.get('color') or ''))}
     return bool(named and named <= booked - set(product_variants.colors(offered.get('colors')))
                 and re.search(r'(?<!\w)(?:بس|فقط)(?!\w)', checkout.normalized(text)))
+
+
+def quotes_order_with(text, order, offer):
+    """Our reply gave the total of the saved order together with the add-on."""
+    total, extra = (order or {}).get('total'), (offer or {}).get('price_iqd')
+    if not total or not extra:
+        return False
+    both = checkout.normalized(customer_copy.chat_amount(int(total) + int(extra)))
+    return bool(re.search(rf'(?<!\d){re.escape(both)}(?!\w)', checkout.normalized(text)))
 
 
 def points_without_naming(text):

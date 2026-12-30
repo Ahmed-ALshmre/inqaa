@@ -16,14 +16,14 @@ from .contact import (capture as capture_contact, checkout_followup, checkout_in
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
 from .intent import (accepts_purchase_prompt, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
                      points_at_photo, referred_photo_color, rejected_colors)
-from .orders import only_color_missing
+from .orders import only_color_missing, verified_order
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
                        outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
 from . import photo_orders
@@ -1309,7 +1309,10 @@ class Runtime:
                 # We talked about something else since the offer: «تمام» answers that, not the add-on.
                 moved_on = bool(active_upsell and upsell_rows[0][1] != upsell_key
                                 and not re.search(r'(?:ا|ن)ضيف|اضاف', checkout.normalized(
-                                    json.loads(upsell_rows[0][0]).get('text') or '')))
+                                    json.loads(upsell_rows[0][0]).get('text') or ''))
+                                # «والجاكيت؟» «... المجموع الكلي 34 ألف» «تمام»: our last words were the order plus this very add-on.
+                                and not quotes_order_with(json.loads(upsell_rows[0][0]).get('text'),
+                                                          verified_order(self.store.db, scope, state['order_id']), active_upsell))
                 if (active_upsell and active_upsell['product_id'] in catalog.products and not pictured_other
                         and not leaves_upsell(text_now, catalog.products[active_upsell['product_id']], upsell_text)):
                     clean_u = checkout.normalized(text_now)
