@@ -569,6 +569,8 @@ class Entrypoint:
                     return dict(action='skipped', event_id=event['id'], light_turn='emoji_or_sticker')
                 return dict(action='continue', event_id=event['id'], light_turn='emoji_or_sticker',
                             reply=dict(action='skipped', parts=0))
+        if media_kind == 'text' and (shown := self._others_for_booked_piece(scope, event['id'], state, text)):
+            return shown
         if light_kind == 'ack' and not state.get('order_id') and (
                 accepted_shown_piece(self.store.db, scope, text) if state.get('cart') else
                 accepted_two_children(self.store.db, scope, text) or accepted_line(self.store.db, scope, text)):
@@ -576,6 +578,43 @@ class Entrypoint:
         if light_kind in {'greeting', 'thanks', 'ack', 'ping', 'emoji_or_sticker'}:
             return self._finish_light_turn(scope, event['id'], light_kind, ad=ad)
         return self.finish_turn(scope, event['id'])
+
+    def _others_for_booked_piece(self, scope, event_id, state, text):
+        """A booked piece ran out, «تحبين أشوفلج غيره؟» «ياريت»: pictures for that child; staff save the choice."""
+        from .response import YES_PLEASE
+        if (not state.get('order_id') or not self.responses or not self.responses.product_photos
+                or not YES_PLEASE.fullmatch(checkout.normalized(text).strip(' .،!'))):
+            return None
+        last = self.responses._last_reply(scope)
+        said = checkout.normalized(' '.join(part.get('text') or '' for part in last))
+        gone = {part.get('product_id') for part in last if part.get('product_id')}
+        if not gone or not re.search(r'(?<!\w)[ان]?شوفل[جك]\s+غيره(?!\w)', said):
+            return None
+        row = self.store.db.execute("SELECT order_items FROM orders WHERE id=? AND store_id=? AND sender_id=? AND status='new'",
+                                    (state['order_id'], scope.store, scope.sender)).fetchone()
+        items = json.loads(row[0]) if row else []
+        lines = [item for item in items if item.get('product_id') in gone]
+        ages = product_variants.child_ages(str(lines[0].get('size') or '')) if len(lines) == 1 else []
+        catalog = self.load_catalog(scope.store)
+        piece = catalog.products.get(lines[0]['product_id']) if len(ages) == 1 else None
+        if not piece:
+            return None
+        booked, rows = {item.get('product_id') for item in items}, []
+        family = catalog_profile.effective_family(piece)
+        for wanted in ('sets', 'tracksuits') if family in {'sets', 'tracksuits'} else (family,):
+            for product in child_size_index.rank_alternatives(
+                    self.store.db, scope.store, {pid: p for pid, p in catalog.products.items() if pid not in booked},
+                    known_facts={}, age_months=round(float(ages[0]) * 12), audience=piece.get('audience'),
+                    requested_category=wanted, strict_category=True, limit=3):
+                photo = (self.responses.product_photos(product, [])[:1] or [None])[0]
+                if photo and product['product_id'] not in {p['product_id'] for p, _ in rows}:
+                    rows.append((product, photo))
+        if not rows:
+            return None
+        parts = self.responses._offer_rows(rows[:3], self.responses._customer_gender(scope, text) == 'male')
+        snap = self.store.snapshot(scope)
+        self.store.enqueue_reply(scope, f'booked-others:{event_id}', snap['version'], parts)
+        return dict(action='continue', event_id=event_id, reply=dict(action='queued', parts=len(parts)))
 
     def _addon_colour_wish(self, scope, text):
         """«بس اريد غير لون» right after we asked the add-on's colour is about the add-on, not a received order."""
