@@ -4,7 +4,7 @@ import os
 import re
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
@@ -124,6 +124,12 @@ _FOLLOW_UP_PROMISE_RE = re.compile(
     r'(?<!\w)(?:حولت|حولنا|بلغت|بلغنا|رفعت)\s.{0,30}(?:متابع[هة]|ادار[هة]|القسم|لقسم|المختص|المندوب|التوصيل)'
     r'|(?<!\w)و?راح\s+(?:نرجع\s+)?(?:نرتب|نتابع|نبلغ|نحجي|نتواصل|نتصل)\w*\s.{0,20}(?:مندوب|شرك[هة]|ادار[هة]|القسم|متابع[هة])'
     r'|(?<!\w)تحت\s+متابع[هة]\s+(?:ال)?ادار[هة]|(?<!\w)ملاحظت(?:ج|ك)\s+وصلت\s+للموظفين')
+# «سجلت ملاحظتج», «سجلت يمي يجيبلج ياها», «التبديل راح يوصلج»: a refused piece only staff can send again.
+_RESEND_PROMISE_RE = re.compile(
+    r'(?<!\w)سجلت\s+(?:ملاحظت(?:ج|ك)|يمي|عندي)(?!\w)|(?<!\w)طلب\s+(?:ال)?تبديل(?!\w)|(?<!\w)(?:ال)?تبديل\s.{0,30}(?<!\w)(?:ي|ت)وصل(?:ج|ك)(?!\w)')
+_ORDER_TOTAL_RE = re.compile(
+    r'(?<!\w)(?:(?:شكد|اشكد|كم|بيش|بكم|شنو|ايش\s*قد|اعرف|اجمالي|مجموع)\s+)+(?:هو\s+|يصير\s+|صار\s+)?'
+    r'(?:(?:ال)?(?:اجمالي|سعر|حساب|مجموع|مبلغ)\s+)*(?:ال)?(?:طلب|حجز|طلبيت?)(?:ي|نا|يتي|ي[هة])?(?!\w)')
 # The bot cannot call a customer or the courier company: these acts never happened.
 _INVENTED_CONTACT_RE = re.compile(
     r'(?<!\w)رفع(?:ت|نا)\w*\s.{0,25}(?:اشعار|استعجال|بلاغ)|(?<!\w)(?:دقايق|دقائق)(?!\w).{0,25}(?:(?:ا|ن)رجعل|(?:ا|ن)تواصل|(?:ا|ن)تصل)'
@@ -1087,6 +1093,7 @@ class Responses:
                        if snap['data'].get('order_id') and no_child_for_it(ev_payload.get('text') or '') else {})
             return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=text, **refused)])
         swap = (self._add_on_cost(scope, turn_id, snap['data'])
+                or self._booked_total(scope, turn_id, snap['data'])
                 or self._other_piece_after_booking(scope, turn_id, snap['data'])) if mode == 'continue' else None
         if swap:
             return self.save(scope, key, reply_key, turn_id, snap['version'], [swap])
@@ -5633,18 +5640,26 @@ class Responses:
         promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
             ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
         booking_now = bool(_BOOKING_NOW_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))
+        resend = bool(_RESEND_PROMISE_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))
         def persist(state):
             # «هسه أثبت الطلب» with nothing saved: the customer now waits for an order that does not exist.
             if (promised or booking_now and not state.get('order_id')) and not self.store.db.execute(
                     "SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending' LIMIT 1",
                     (scope.sender, scope.store)).fetchone():
                 # The words promise that someone will follow up: staff must see it, and the bot keeps answering.
-                from datetime import datetime
-                from zoneinfo import ZoneInfo
                 self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
                     VALUES(?,?,?,?,'pending',?)''', (scope.sender, scope.store,
                     self.store.evidence(scope, turn_id)['payload'].get('text', ''),
                     'خدمة مطلوبة: order_follow_up', datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
+            if resend and not self.store.db.execute(
+                    """SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND status='pending'
+                       AND reason=? AND created_at>=?""", (scope.sender, scope.store, 'خدمة مطلوبة: exchange_or_return',
+                    (datetime.now(ZoneInfo('Asia/Baghdad')) - timedelta(days=2)).isoformat())).fetchone():
+                # An older note about something else must not hide this one from staff.
+                self.store.db.execute('''INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                    VALUES(?,?,?,?,'pending',?)''', (scope.sender, scope.store,
+                    self.store.evidence(scope, turn_id)['payload'].get('text', ''),
+                    'خدمة مطلوبة: exchange_or_return', datetime.now(ZoneInfo('Asia/Baghdad')).isoformat()))
             if reply_key.startswith('cancellation:'):
                 if not self.store.db.execute("""SELECT 1 FROM orders WHERE id=? AND store_id=?
                         AND sender_id=? AND status='cancelled'""", (state.get('order_id'), scope.store, scope.sender)).fetchone():
@@ -5698,6 +5713,20 @@ class Responses:
         gender = self._customer_gender(scope, message)
         text = add_on_cost(message, product, order['items'], order['total'], gender, naming)
         return text and dict(type='text', text=text, post_booking_upsell=dict(offer))
+
+    def _booked_total(self, scope, turn_id, state):
+        """«كم اجمالي سعر الطلب مالتي»: the saved order with its delivery, not the price of one piece."""
+        order = verified_order(self.store.db, scope, state.get('order_id'))
+        event = self.store.evidence(scope, turn_id)['payload']
+        message = checkout.normalized(event.get('text') or '')
+        if (not order or event.get('media_kind') not in (None, '', 'text') or not _ORDER_TOTAL_RE.search(message)
+                or re.search(r'(?<!\w)(?:و?(?:ا|ن)?(?:ضيف|زيد)\w*|لو|اذا|ثاني[هة]?|خصم|تخفيض|بدل\w*)(?!\w)', message)
+                or product_variants.child_ages(message)):
+            return None
+        pieces = ' و'.join(f"{i.get('product_name') or 'القطعة'} {i.get('color') or ''}".strip()
+                           + (f" عدد {i['quantity']}" if (i.get('quantity') or 1) > 1 else '') for i in order['items'])
+        you = 'ك' if self._customer_gender(scope, message) == 'male' else 'ج'
+        return dict(type='text', text=f"طلب{you} المسجل {pieces}، ومجموعه ويا التوصيل {customer_copy.chat_amount(order['total'])} 🌷")
 
     def _other_piece_after_booking(self, scope, turn_id, state):
         """The customer points at a picture of a piece that is not the one in the saved order."""

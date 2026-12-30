@@ -296,6 +296,8 @@ class Entrypoint:
                 waiting_nudge(text) and self._promised_follow_up(scope)
                 or asks_for_our_answer(text) and self._promised_follow_up(scope, last=8))):
             return self.handoff_service(scope, event['id'], 'order_follow_up')  # Staff owe this answer; never sell here.
+        if media_kind == 'text' and self._accepts_our_swap(scope, text):
+            return self.handoff_service(scope, event['id'], 'exchange_or_return')
         if courier_took_it_back(clean):
             return self.handoff_service(scope, event['id'], 'exchange_or_return')  # Only staff can send it again.
         if exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq:
@@ -1068,6 +1070,17 @@ class Entrypoint:
         # The first such picture is answered with «اكتبيلي اللون»; only a later turn is stuck.
         return any(asked[0] < int(key) < event_id and pid in (seen.get('product_ids') or [])
                    for key, seen in (state.get('media_observations') or {}).items())
+
+    def _accepts_our_swap(self, scope, text):
+        """«تحبين نثبت طلب التبديل هسه؟» «اي ثبتوو»: staff send it, the bot has no order to save."""
+        row = self.store.db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
+                                    (scope.key,)).fetchone()
+        said = checkout.normalized(json.loads(row[0]).get('text') or '') if row else ''
+        answer = checkout.normalized(text).strip()
+        return bool(re.search(r'(?<!\w)(?:[ان]ثبت\w*\s+(?:طلب\s+)?(?:ال)?تبديل|[ان]بدل(?:ه|ها|هم)?(?!\w)[^.؟?]*[؟?])', said)
+                    and not re.search(r'[؟?]|(?<!\w)(?:لا|ما|مو)(?!\w)', answer)
+                    and (any(checkout.is_confirmation(line) for line in answer.splitlines())
+                         or re.search(r'(?<!\w)(?:ثبت|بدل)\w*', answer)))
 
     def _promised_follow_up(self, scope, last=1):
         """Whether our last few words, within a day, promised to follow up a late order."""
