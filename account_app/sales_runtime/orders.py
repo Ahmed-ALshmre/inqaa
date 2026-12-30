@@ -171,7 +171,7 @@ class Orders:
                         for item, current in zip(items, quote['items']))):
                 raise ServiceRequired('quoted_price_changed_before_booking')
             wanted = color.split('|')
-            if len(wanted) > 1:
+            if len(wanted) > 1 and not (len(pairs) == len(wanted) and all(item['quantity'] == 1 for item, _ in pairs)):
                 # Two pieces kept as one line: give each named colour its own line at the same price.
                 if len(pairs) != 1 or pairs[0][0]['quantity'] != len(wanted) or pairs[0][1]['quantity'] != len(wanted):
                     raise ServiceRequired('order_change_requires_lookup')

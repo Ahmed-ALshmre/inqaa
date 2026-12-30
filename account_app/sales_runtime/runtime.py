@@ -363,6 +363,22 @@ class Runtime:
             return dict(checkout_prompt=outbox_id)
         return self.store.apply(scope, key, version, dict(prompt=outbox_id), handle)
 
+    def past_the_photo(self, scope, state, catalog, pending_id, text):
+        """The model an unread picture must no longer hide: the one we just asked about, or a later visit's ad."""
+        if re.search(r'صور|هذ[اهيو]|هاي|فيديو', checkout.normalized(text)):
+            return None
+        last = self.store.db.execute("""SELECT json_extract(payload,'$.question_field') FROM sales_v2_outbox
+            WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1""", (scope.key,)).fetchone()
+        if state.get('focus_product_id') and last and re.fullmatch(r'cart\..+\.(?:age_months|size|color)', last[0] or ''):
+            return state['focus_product_id']
+        later = self.store.db.execute(
+            """SELECT json_extract(cur.payload,'$.ad') FROM sales_v2_events cur JOIN sales_v2_events old ON old.scope=cur.scope
+               WHERE cur.scope=? AND old.id=? AND cur.id>old.id AND cur.actor='customer'
+               AND cur.received_at-old.received_at>=86400 AND json_extract(cur.payload,'$.ad.ad_id') IS NOT NULL
+               ORDER BY cur.id DESC LIMIT 1""", (scope.key, pending_id)).fetchone()
+        found = References(self.store, catalog).resolve(scope, ad=json.loads(later[0])) if later else {}
+        return found.get('product_id') if found.get('status') == 'known' else None
+
     @staticmethod
     def pending_photo(state):
         observations = state.get('media_observations', {})
@@ -888,8 +904,14 @@ class Runtime:
                 and not re.search(r'قياس|مقاس|سايز', text_now)):
             missing = [line for line in snap_now['data']['cart'] if not line.get('color')
                        and catalog.products.get(line['product_id'], {}).get('colors')]
+            # «واحد رصاصي واحد نيلي» for two children: whose is which is still open, until they say yes to ours.
+            per_child = (len(missing) == color.count('|') + 1 == 2 and all(line['quantity'] == 1 for line in missing)
+                         and missing[0]['product_id'] == missing[1]['product_id'])
+            if per_child and not checkout.is_confirmation(text_now):
+                return dict(action='order_status', status=checkout.COLOR_REVIEW_STATUS, state_version=snap_now['version'],
+                            held_split=color)
             if (missing and len({line['product_id'] for line in missing}) == 1
-                    and ('|' not in color or len(missing) == 1 and missing[0]['quantity'] == color.count('|') + 1)
+                    and ('|' not in color or per_child or len(missing) == 1 and missing[0]['quantity'] == color.count('|') + 1)
                     and not any(product_variants.order_choice_error(catalog.get(missing[0]['product_id']), 'color', one)
                                 for one in color.split('|'))):
                 result = self.orders.complete_color(scope, key+':booking', snap_now['version'], event_id, color)
@@ -1186,6 +1208,11 @@ class Runtime:
                     and (state.get('focus_product_id') or cart_products)):
                 fallback_pid = state.get('focus_product_id') or state['cart'][0]['product_id']
                 reference = dict(status='known', source='checkout', product_id=fallback_pid)
+            elif (pending and not media and reference['status'] not in {'known', 'multiple'}
+                    and len(pending.get('product_ids', [])) < 2
+                    and (moved_to := self.past_the_photo(scope, state, catalog, pending_id, text_now))):
+                reference = dict(status='known', source='ad' if moved_to != state.get('focus_product_id') else 'checkout',
+                                 product_id=moved_to)
             decline = bool(pending and purchase_declined(text_now))
             # If the AI just offered alternative models/photos and the customer says
             # "أي شوفيلي" / "دزيلي" / "اشوف", serve alternatives instead of trapping on an old pending photo!

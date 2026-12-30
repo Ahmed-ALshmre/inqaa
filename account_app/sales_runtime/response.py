@@ -1034,6 +1034,15 @@ class Responses:
             options = ' لو '.join(colors[:4])
             pieces = {2: 'القطعتين ', 3: 'القطع الثلاث '}.get(len(missing), 'القطع ' if len(missing) > 1 else '')
             ask = f'عيوني، باقي لون {pieces}{label or ("" if pieces else "القطعة")} حتى نكمّل الحجز، {options or "يا لون تختارين"}؟'
+            split = (outcome.get('held_split') or '').split('|')
+            if len(split) == len(missing) == 2 and prod and not any(
+                    product_variants.order_choice_error(prod, 'color', color) for color in split):
+                sizes = [line.get('size') or (product_variants.age_text(line['age_months'] / 12) if line.get('age_months') else '')
+                         for line in missing]
+                if all(sizes) and sizes[0] != sizes[1]:
+                    return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                        type='text', text=f'عيوني، ال{split[0]} قياس {sizes[0]} وال{split[1]} قياس {sizes[1]}، هيج أثبتهم؟',
+                        held_color_offer=dict(turn=turn_id, color=outcome['held_split'], order_id=snap['data']['order_id']))])
             if outcome.get('held_palette') and len(missing) == 1 and prod and self.product_photos:
                 raw = self.store.evidence(scope, turn_id)['payload']['text']
                 wanted = product_variants.requested(raw)['colors']
