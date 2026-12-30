@@ -223,9 +223,13 @@ def prepurchase_return_question(text):
     asked_first = re.search(r'(?<!\w)(?:يمكنن[يى]|اكدر|اقدر|ممكن|يصير)\s+(?:ارجاع|ترجيع|ارجع\w*)(?!\w).{0,25}?' + unsuited, value, re.S)
     # «اذا معجبني اعطي بس فلوس التوصيل؟»: what refusing the piece at the door costs.
     fee_only = re.search(unsuited + r'.{0,12}?(?<!\w)(?:ا|ن)(?:نطي|عطي|دفع)\w*\s+(?:بس|فقط)\s+(?:\w+\s+)?(?:ال)?توصيل(?!\w)', value, re.S)
+    # «حتى اذا ارجعها ياخذ التوصيل لازم»: whether sending it back still costs the delivery.
+    back = r'(?<!\w)(?:حتى\s+)?(?:اذا|لو)\s+(?:\w+\s+){0,3}?و?(?:ا|ن)?رجع(?:ت)?(?:ه|ها|هم)?(?!\w)'
+    pays = r'(?<!\w)(?:(?:ا|ن)(?:نطي|عطي|دفع)\w*|(?:ي|ت)اخذ\w*|(?:ي|ت)حاسب\w*)\s+(?:\w+\s+){0,2}?(?:ال)?توصيل(?!\w)'
+    back_fee = re.search(back + r'.{0,25}?' + pays + '|' + pays + r'.{0,15}?' + back, value, re.S)
     turned_out = re.fullmatch(r'(?:زين\s+)?و?(?:اذا|لو|خاف)\s+(?:ا?طلع(?:ت)?|تطلع|يطلع)\s+(?:القياس\s+|كلش\s+|عليه\s+){0,2}'
                               r'(?:جبير|چبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?:\s+عليه)?[\s؟?.،]*', value.strip())
-    return bool(policy or unsuitable or different or asked_first or fee_only or turned_out)
+    return bool(policy or unsuitable or different or asked_first or fee_only or back_fee or turned_out)
 
 
 def prepurchase_exchange_question(text):
