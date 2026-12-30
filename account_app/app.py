@@ -2296,6 +2296,13 @@ def _build_smart_followup_message(db, store_id, sender_id, product, metadata):
         if not any(int(r.get('quantity') or 0) > 0 and variant_inventory.color_key(r.get('color') or '') == variant_inventory.color_key(color)
                    for r in live_product['variant_stock'] if isinstance(r, dict)):
             in_stock = False
+    if in_stock:
+        # Without counted stock the card itself still says which ages and colours exist.
+        if age_months is not None and age_months >= 12 and product_variants.order_choice_error(
+                live_product, 'size', product_variants.age_text(age_months / 12)):
+            return None  # We already told them it does not come in this age.
+        if color and product_variants.order_choice_error(live_product, 'color', color):
+            color = ''
 
     if not in_stock and product:
         alts = child_size_index.rank_alternatives(
