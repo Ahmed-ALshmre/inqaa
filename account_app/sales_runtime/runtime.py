@@ -25,7 +25,7 @@ from .intent import (accepts_purchase_prompt, recapped_line, largest_age, wants_
                      points_at_photo, referred_photo_color, rejected_colors)
 from .orders import only_color_missing, verified_order
 from .recovery import (browsing_photo_request, catalog_photo_request, clothing_size_label, grounded_plan,
-                       outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
+                       moves_known_age, outage_recoverable_turn, recoverable_turn, skirt_length_request, split_color_photo_request, weight_fit)
 from . import photo_orders
 
 
@@ -337,9 +337,11 @@ class Runtime:
                     alternate['changes'] = advice['changes']
                 return alternate, advice
         except BackupFailed as bf_exc:
-            if isinstance(failure, DecisionUnavailable) and str(bf_exc) == 'backup_model_failed':
+            if str(bf_exc) == 'backup_model_failed':
+                # «اثبت» or an age needs no model, whichever way the models failed.
                 outage_plan = outage_recoverable_turn(context)
-                if outage_plan is not None:
+                if outage_plan is not None and (isinstance(failure, DecisionUnavailable)
+                                                or not moves_known_age(context, outage_plan)):
                     return outage_plan, None
             raise
         if isinstance(failure, DecisionUnavailable):

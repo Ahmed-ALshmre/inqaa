@@ -4691,6 +4691,8 @@ class Responses:
                     facts := self._stock_facts_part(context, catalog, state, error)):
                 return [facts]
             said = checkout.normalized(context.get('customer_message') or '')
+            if plain := self._plain_no(context, catalog, state, said):
+                return [plain]
             if (str(error or '').startswith('reply.booking') and context.get('mode') == 'continue'
                     and not state.get('order_id') and re.search(r'عنوان|(?<!\w)(?:ال)?رقم|موبايل|ثبت|حجز', said)
                     and not re.search(r'[؟?]|(?<!\w)(?:شكد|شنو|شلون|شوكت|وين|متوفر|اكو|ليش|ما|مو|لا)(?!\w)', said)):
@@ -4732,6 +4734,29 @@ class Responses:
         if question == 'product' or context.get('progress', {}).get('product_unresolved'):
             raise DecisionUnavailable('product_reply_retryable') from failure
         raise DecisionRejected('writer_invalid_after_validation') from failure
+
+    @staticmethod
+    def _plain_no(context, catalog, state, said):
+        """«وبناطير ماعدكم» or «اريد اشوفه بفيديو» after every draft was refused: the plain truth, no «ثواني»."""
+        if (context.get('mode') != 'continue' or state.get('order_id') or len(said) > 60
+                or re.search(r'(?<!\w)(?:الغ|لغ|رفض|ارجع|ترجيع|استبدال|بدلو|وصل)', said)):
+            return None
+        male = context.get('customer_gender') == 'male'
+        kinds = catalog_profile.query_types(said)
+        if kinds and not any((product.get('status') or 'active') == 'active' and is_garment(product, kinds)
+                             for product in catalog.products.values()):
+            text = 'هالنوع هسه ما متوفر عدنا أخي 🌷' if male else 'هالنوع هسه ما متوفر عدنا عيوني 🌷'
+        elif re.search(r'(?<!\w)(?:ال|ب)?في?ديو(?!\w)', said) and re.search(r'اريد|ممكن|اكو|عندكم|عدكم|دز|اشوف', said):
+            text = ('المتوفر عدنا صور الموديل أخي، وتفحصه براحتك كدام المندوب قبل الدفع 🌷' if male
+                    else 'المتوفر عدنا صور الموديل عيوني، وتفحصينه براحتج كدام المندوب قبل الدفع 🌷')
+        else:
+            return None
+        part = dict(type='text', text=text)
+        if state.get('cart') or state.get('focus_product_id'):
+            from .light_turns import _missing_booking_prompt
+            ask, part['question_field'] = _missing_booking_prompt(state, catalog, gender='male' if male else 'female')
+            part['text'] += '\n' + ask
+        return part
 
     @staticmethod
     def _stock_facts_part(context, catalog, state, error):

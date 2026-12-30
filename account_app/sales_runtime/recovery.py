@@ -72,6 +72,12 @@ def recoverable_turn(context):
     return None
 
 
+def moves_known_age(context, plan):
+    """«وكوت ولادي موجود؟ عمر 8» with an 11-year coat in the cart is a second child, not a new size."""
+    ages = {change['values'].get('age_months') for change in plan.get('changes') or []} - {None}
+    return any(line.get('age_months') and line['age_months'] not in ages for line in context['state']['cart']) if ages else False
+
+
 def outage_recoverable_turn(context):
     """Additional deterministic turn rescues used ONLY during provider outage (DecisionUnavailable)
     when no backup consultant succeeded — prevents unnecessary service_failure on standard turns."""
@@ -121,6 +127,9 @@ def outage_recoverable_turn(context):
             and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
             and not re.search(r'[؟?]|خصم|تخفيض|بدل|غير', clean_t)):
         return grounded_plan(context)
+    if (focus and not state.get('order_id') and len(state['cart']) <= 1 and all(line['product_id'] == focus for line in state['cart'])
+            and re.fullmatch(r'(?:اي|نعم|تمام|يله|خلص)?\s*(?:اثبت|ثبت|احجز)(?:ي)?(?:لي|ه|ها|ي?لي\s*يا[هة]ا?)?', clean_t)):
+        return dict(grounded_plan(context), intent='buy')
     # 7) Pure short confirmation ("اي", "تمام", "ماشي", "اوكي", "موافقة") during active flow.
     if checkout.is_confirmation(text) and not constraint(text):
         return dict(intent='continue')
