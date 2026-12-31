@@ -16,7 +16,7 @@ from .contact import (capture as capture_contact, checkout_followup, checkout_in
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
+from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1345,6 +1345,8 @@ class Runtime:
                                 # «والجاكيت؟» «... المجموع الكلي 34 ألف» «تمام»: our last words were the order plus this very add-on.
                                 and not quotes_order_with(json.loads(upsell_rows[0][0]).get('text'),
                                                           verified_order(self.store.db, scope, state['order_id']), active_upsell))
+                if active_upsell and not pictured_other and corrects_booked_age(text_now, upsell_text):
+                    raise ServiceRequired('booked_cart_requires_order_change_service')
                 if (active_upsell and active_upsell['product_id'] in catalog.products and not pictured_other
                         and not leaves_upsell(text_now, catalog.products[active_upsell['product_id']], upsell_text)):
                     clean_u = checkout.normalized(text_now)
@@ -1373,6 +1375,7 @@ class Runtime:
                             or direct_color(text_now)
                             or active_upsell.get('selected_color') and 'معروض' in clean_u
                             or direct_clothing_size(text_now)
+                            or active_upsell.get('colors_asked') and re.search(r'كل\s*(?:لون|وحد)|[ثت]نين|قطعتين', clean_u)
                             or product_variants.weight_answer(text_now)
                             or product_variants.requested(text_now)['colors']
                             or product_variants.requested(text_now)['sizes']
@@ -1400,6 +1403,7 @@ class Runtime:
                                 price_iqd=active_upsell.get('price_iqd'),
                                 selected_size=active_upsell.get('selected_size'),
                                 selected_color=active_upsell.get('selected_color'),
+                                colors_asked=active_upsell.get('colors_asked'),
                                 explicit=add_now or bool(active_upsell.get('explicit')) or bool(
                                     active_upsell.get('awaiting_consent') and checkout.is_confirmation(clean_u)),
                                 declined=declines_u,

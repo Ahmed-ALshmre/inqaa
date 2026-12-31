@@ -1129,7 +1129,19 @@ class Responses:
             req_sizes = product_variants.requested(raw_u_txt)['sizes']
             req_colors = product_variants.requested(raw_u_txt)['colors']
             chosen_color = req_colors[0] if req_colors else up.get('selected_color') or ''
-            if (len(req_colors) > 1 or len(req_sizes) > 1 or len(product_variants.child_ages(raw_u_txt)) > 1
+            both = [c for c in dict.fromkeys(variant_inventory.color_key(c) for c in req_colors)
+                    if c in {variant_inventory.color_key(a) for a in product_variants.colors(up_prod.get('colors'))}]
+            if (len(both) > 1 and len(both) == len(req_colors) and len(req_sizes) < 2 and not up.get('colors_asked')
+                    and len(product_variants.child_ages(raw_u_txt)) < 2
+                    and (sales_playbook.requested_quantity(raw_u_txt) or 1) == 1
+                    and up_prod.get('status', 'active') == 'active' and product_albums.stock_state(up_prod) == 'available'):
+                # «رصاصي.اسود» repeats the choice we gave: ask once which one, or one of each.
+                return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(
+                    type='text', text=f"{'تريد' if g_u == 'male' else 'تريدين'} {up_name} {' لو '.join(both)}، لو قطعة من كل لون؟ 🌷",
+                    post_booking_upsell=dict(up, colors_asked=True))])
+            each_colour = bool(up.get('colors_asked') and not req_colors and re.search(
+                r'كل\s*(?:لون|وحد)|(?:ال)?[ثت]نين|اثنين|قطعتين', checkout.normalized(raw_u_txt)))  # Staff add two pieces.
+            if (each_colour or len(req_colors) > 1 or len(req_sizes) > 1 or len(product_variants.child_ages(raw_u_txt)) > 1
                     or (sales_playbook.requested_quantity(raw_u_txt) or 1) > 1
                     or up_prod.get('status', 'active') != 'active' or product_albums.stock_state(up_prod) != 'available'):
                 raise ServiceRequired('order_addition_needs_selection')

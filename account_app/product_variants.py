@@ -120,6 +120,9 @@ def normalize_age_words(value):
     text = re.sub(r'\(\s*(\d{1,2})\s*\)', r' \1 ', text)
     # «العمر 14الوزن50الطول130» is written without spaces.
     text = re.sub(r'(\d)(?=(?:ال)?(?:وزن|طول|عمر)(?!\w*(?:ي|ك)\w))', r'\1 ', text)
+    # «٤سنواات»: a doubled letter hid the unit and the age with it.
+    text = re.sub(r'س+ن+و+ا+ت+(?!\w)', 'سنوات', text)
+    text = re.sub(r'س+ن+(?:ة+|ه+)(?!\w)', 'سنه', text) if re.search(r'سن(?:ةة|هه)|سنن|سسن', text) else text
     # «٣» «٧» «سنه» «سنه» sent as four messages: each number owns one unit.
     def pair_units(hit):
         numbers, units = hit[1].split(), hit[2].split()

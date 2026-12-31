@@ -623,6 +623,16 @@ def points_without_naming(text):
         r'[^\w\s]', '', checkout.normalized(text)).strip()))
 
 
+def corrects_booked_age(text, last_reply):
+    """«عفوا اخي بعمر 8 سنوات» right after the booking corrects the saved piece; it is no yes to our add-on."""
+    clean = checkout.normalized(text)
+    return bool(product_variants.child_age(text) is not None
+                and re.search(r'(?<!\w)(?:عفوا|العفو|اسف[هة]?|اعتذر|غلطت|غلطان[هة]?|بالغلط|قصدي|اقصد|صحح\w*|بدلي?|غيري?)(?!\w)', clean)
+                and not re.search(r'(?<!\w)(?:و?ضيف\w*|اضيف\w*|اي|نعم|هم|وياه[ا]?)(?!\w)', clean)
+                and not product_variants.requested(text)['colors']
+                and not re.search(r'شكد العمر|لعمر .{1,30}(?:؟|\?)|يا لون تختار|قياس ثاني', checkout.normalized(last_reply)))
+
+
 def leaves_upsell(text, product, last_reply):
     """True when this message is not an answer to the add-on offered after booking."""
     clean = checkout.normalized(text)
