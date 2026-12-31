@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from account_app import app as m, product_variants
-from account_app.sales_runtime import intent, reply_style
+from account_app.sales_runtime import copy_guard, intent, reply_style
 from account_app.tests import test_dec22_live_conversations as base
 from account_app.tests.test_dec31_after_booking_replies import AfterBooking
 
@@ -42,6 +42,13 @@ class AgreedSize(unittest.TestCase):
         for text in ('واذا قالبه صغير خل يكون مالت ٥ ينوات\nسنوات', 'لا خليه 5 سنرات', 'لا خليه 5 سنوت'):
             self.assertEqual('5 سنوات', self.booked_size(text, 'تمام'), text)
         self.assertEqual([], product_variants.child_ages('اريد 5 حلوات'))
+
+    def test_an_old_order_never_proves_a_new_one(self):
+        for text in ('ملبوس الهنا 🌸 وطلب قمصلة كاروهات الجديدة هم تثبت يمنا ويوصلج بأقرب وقت.', 'طلبج الجديد مثبت عيوني'):
+            with self.assertRaises(ValueError):
+                copy_guard.validate_order_claims(text, dict(order_saved=True))
+        for text in ('طلبج الأول مثبت كما هو', 'الطلب الجديد بعده مو مثبت، دزيلي العنوان', 'تحبين أثبتلج الطلب الجديد؟'):
+            copy_guard.validate_order_claims(text, dict(order_saved=True))
 
     def test_only_the_black_coat_after_booking_is_no_late_order(self):
         self.book()

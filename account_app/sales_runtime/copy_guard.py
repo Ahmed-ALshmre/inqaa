@@ -41,6 +41,10 @@ def validate_order_claims(text, proof):
                  r'(?:ثبتت|ثبتنا|سجلت|سجلنا|حجزت|حجزنا)\w*\s+(?:ال)?قطع[هة]\s+(?:ال)?(?:ثاني[هة]|جديد[هة]|اضافي[هة])|'
                  r'(?:عدلت|بدلت|غيرت|دمجت|عدلنا|بدلنا|غيرنا)\w*\s+(?:ال)?(?:لون|قياس|طلب|حجز))', clean):
         raise ValueError('reply.booking: an existing order cannot prove an amendment')
+    # «وطلب القمصلة الجديدة هم تثبت يمنا»: the saved order is the old one.
+    if re.search(r'(?<!\w)[وب]?(?:ال)?(?:طلب|حجز)(?:[جچك]|كم)?(?:\s+[^\s.،؟?!]+){0,3}?\s+(?:ال)?(?:جديد|ثاني)[هة]?\s+'
+                 r'(?:هم\s+)?(?:ا?تثبت|انثبت|مثبت|انحجز|محجوز|مسجل|تسجل)[هة]?(?!\w)', clean):
+        raise ValueError('reply.booking: an existing order cannot prove a new one')
     if not proof.get('order_changed') and re.search(
             r'(?<!\w)و?(?:تم\s+(?:ال)?الغاء|(?:لغيت|الغيت|لغينا|الغينا|انلغ[ىي]|اتلغ[ىي]|تلغ[ىي])\w*\s+(?:ال)?(?:طلب|حجز))', clean):
         raise ValueError('reply.booking: cancellation requires proof')
