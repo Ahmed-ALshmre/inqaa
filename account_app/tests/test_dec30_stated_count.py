@@ -29,6 +29,21 @@ class StatedCount(unittest.TestCase):
             self.assertNotEqual('booked', outcome.get('action'), said)
             self.assertEqual(0, self.order_count())
 
+    def test_both_models_we_offered_are_never_booked_as_one(self):
+        offer = 'قمصلة كاروهات لعمر 12 وقمصلة بنفسجي لعمر 8. تحبين نعتمد هالموديلين ونثبت الحجز؟'
+        outcome, _ = self.order(self.PLAID, offer, ('القطعة 10', 'تدللين'))
+        self.assertNotEqual('booked', outcome.get('action'))
+        self.assertEqual(0, self.order_count())
+        for said, more in ((offer, (('لا بس وحدة', 'تدللين'),)), ('نثبتلج القطعتين لو وحدة؟', ())):
+            outcome, _ = self.order(self.PLAID, said, *more)
+            self.assertEqual('booked', outcome.get('action'), said)
+
+    def test_order_details_are_not_part_of_the_address(self):
+        from account_app.sales_runtime.contact import declarations
+        found = declarations('تم قطعتين\n12سنه\n8سنوات\nالحله\nالمسيب\n07700000001\nنفس الصور\nاي اختلاف ارجعهن\nالفوك. 12 سنه', {})
+        self.assertEqual(('الحله المسيب', 'بابل'), (found.get('address'), found.get('province')))
+        self.assertEqual('واسط قرب تقاطع الصويره', declarations('واسط\nقرب\nتقاطع\nالصويره\n07700000001', {}).get('address'))
+
     def test_the_rest_still_books(self):
         for model, said, more in (
                 (self.PLAID, 'تدلل، دزلي العنوان', ()),

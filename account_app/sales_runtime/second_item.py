@@ -284,6 +284,8 @@ def listed_pieces(text) -> list[str]:
 
 
 _STATED_COUNT_RE = re.compile(r'(?<!\w)(?:طلب[كج]|المجموع)\s+(?:(\d)\s+قطع|(قطعتين))(?!\w)')
+# «تحبين نعتمد هالموديلين ونثبت الحجز؟»: two shown models, both about to be booked. «القطعتين لو وحدة» is only an offer.
+_BOTH_MODELS_RE = re.compile(r'(?<!\w)(?:نعتمد|[ان]ثبت\w*)\s+(?:(?:هذني\s+ال|هال)(?:موديلين|قطعتين)|الموديلين)(?!\w)(?!.*(?<!\w)لو(?!\w))', re.S)
 _TAKEN_BACK_RE = re.compile(r'(?<!\w)(?:شيل\w*|الغ\w*|لغ\w*|بدون|بلا|ما\s*[ان]?ريد\w*)(?!\w)')
 
 
@@ -295,9 +297,10 @@ def fewer_than_we_said(db, scope, state: dict, catalog=None) -> bool:
         WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12""", (scope.key,)).fetchall()
     for key, text in rows:
         hit = _STATED_COUNT_RE.search(checkout.normalized(text or ''))
-        if not hit:
+        both = not hit and _BOTH_MODELS_RE.search(checkout.normalized(text or ''))
+        if not hit and not both:
             continue
-        count = int(hit[1] or 2)
+        count = int(hit[1] or 2) if hit else 2
         # «تراك 3 قطع» is one piece whose own name carries a count.
         if (sum(int(line.get('quantity') or 1) for line in cart) >= count
                 or any(f'{count} قطع' in checkout.normalized(names.get(line.get('product_id')) or '') for line in cart)):
@@ -306,7 +309,7 @@ def fewer_than_we_said(db, scope, state: dict, catalog=None) -> bool:
         later = ' '.join(checkout.normalized(json.loads(row[0]).get('text') or '') for row in db.execute(
             """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
                AND id>? ORDER BY id""", (scope.key, int(turn[1]) if turn else 0)))
-        return not (_ONE_PIECE_RE.search(later) or _TAKEN_BACK_RE.search(later))
+        return not (_ONE_PIECE_RE.search(later) or _TAKEN_BACK_RE.search(later) or both and _SINGLE_RE.search(later))
     return False
 
 

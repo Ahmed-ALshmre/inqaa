@@ -207,6 +207,9 @@ def declarations(text, previous):
                 continue
             if re.fullmatch(r'(?:تحياتي|شكرا|شكراً|مشكور[هة]?|تسلم(?:ين)?|تمام|اوكي?|ماشي|يعطيكم\s+العافي[هة])', clean_ln):
                 continue
+            # «قطعتين / 12 سنة / نفس الصور / اي اختلاف ارجعهن» sent beside the area describe the order, not the house.
+            if re.search(r'(?<!\w)\d{1,2}\s*(?:سن[هة]|سنوات|سنين|ا?شهر)(?!\w)|(?<!\w)(?:ال)?(?:قطع[هة]?|قطعتين|صور[هة]?)(?!\w)|(?<!\w)[انيت]?رجع\w*', clean_ln):
+                continue
             addr_lines.append(raw_ln.strip())
         if len(addr_lines) >= 2:
             joined = ' '.join(addr_lines)
