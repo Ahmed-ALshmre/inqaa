@@ -20,11 +20,22 @@ except ImportError:
 
 STORES = ('nasmat-tifl',)
 TEXTS = {'name': 200, 'colors': 500, 'sizes': 500, 'fabric': 300, 'lining': 200, 'description': 3000,
-         'audience': 30, 'product_type': 60}
+         'audience': 30, 'product_type': 60,
+         'reply_category': 60, 'product_type_label': 60, 'product_family': 60,
+         'size_system': 30, 'measurements': 3000, 'fit_notes': 3000,
+         'fit_tendency': 30, 'fit_guidance': 300, 'style': 500,
+         'transparency': 300, 'stretch': 300, 'closure': 300,
+         'sale_unit': 200, 'bundle_contents': 1000, 'offer': 1000,
+         'faq': 3000, 'inspection_policy': 1000, 'delivery': 1000,
+         'real_photo_notes': 1000}
+INT_FIELDS = {'stock_quantity': 1000000, 'age_min_months': 216, 'age_max_months': 216,
+              'size_flex_down_months': 36, 'size_flex_up_months': 36}
+LIST_FIELDS = {'occasions'}
+BOOL_FIELDS = {'clearance'}
 STATUSES = {'active': 'active', 'stopped': 'inactive', 'paused': 'inactive', 'inactive': 'inactive'}
 MAX_IMAGES, MAX_IMAGE = 10, 5_000_000
 MAX_BODY = 30_000_000
-ALLOWED = {*TEXTS, 'store_id', 'menger_product_id', 'price', 'available', 'status', 'image_urls', 'images_base64'}
+ALLOWED = {*TEXTS, *INT_FIELDS, *LIST_FIELDS, *BOOL_FIELDS, 'store_id', 'menger_product_id', 'price', 'available', 'status', 'image_urls', 'images_base64'}
 
 
 class Rejected(Exception):
@@ -108,6 +119,26 @@ def changes(data):
     for field, labels in (('audience', catalog_profile.AUDIENCES), ('product_type', catalog_profile.TYPES)):
         if field in result:  # Menger may send the Arabic label shown in the dashboard.
             result[field] = {label: key for key, label in labels.items()}.get(result[field], result[field])
+    for field, maximum in INT_FIELDS.items():
+        if field in data:
+            value = data[field]
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise Rejected(f'الحقل {field} يجب أن يكون عدداً صحيحاً ضمن النطاق')
+            result[field] = value
+    for field in LIST_FIELDS:
+        if field in data:
+            values = data[field]
+            if not isinstance(values, list) or len(values) > 20 or any(
+                    not isinstance(v, str) or v not in catalog_profile.OCCASIONS for v in values):
+                raise Rejected(f'الحقل {field} غير صحيح')
+            result[field] = values
+    for field in BOOL_FIELDS:
+        if field in data:
+            if type(data[field]) is not bool:
+                raise Rejected(f'الحقل {field} يجب أن يكون true أو false')
+            result[field] = data[field]
+    if 'fit_tendency' in result and result['fit_tendency'] not in ('', 'small', 'true', 'large'):
+        raise Rejected('fit_tendency غير صحيح')
     if 'price' in data:
         result['price'] = price_text(data['price'])
     if 'available' in data:
@@ -124,9 +155,13 @@ def changes(data):
 def view(product, menger_id):
     missing = [name for name, key in (('الصور', 'image_url'), ('القياسات', 'sizes'), ('الألوان', 'colors'))
                if not product.get(key)]
+    metadata = {key: product.get(key) for key in sorted((set(TEXTS) - {'name'}) |
+                set(INT_FIELDS) | LIST_FIELDS | BOOL_FIELDS)}
+    unknown_details = [key for key, value in metadata.items() if value is None or value == '' or value == []]
     return dict(menger_product_id=menger_id, product_id=product['product_id'], name=product['product_name'],
                 price=product['price'], status='active' if product['status'] == 'active' else 'stopped',
-                available=product.get('stock') != 'نفذ', missing=missing)
+                available=product.get('stock') != 'نفذ', missing=missing,
+                metadata=metadata, unknown_details=unknown_details)
 
 
 def install(module):
@@ -248,3 +283,4 @@ def install(module):
 
     module.app.add_url_rule('/api/menger/products', 'menger_products', handle, methods=['GET', 'POST'])
     module.app.add_url_rule('/api/menger/products/<menger_id>', 'menger_product', handle, methods=['PATCH', 'DELETE'])
+
