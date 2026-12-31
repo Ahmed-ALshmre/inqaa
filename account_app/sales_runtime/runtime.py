@@ -20,7 +20,7 @@ from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
-from .intent import (accepts_purchase_prompt, recapped_line, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
+from .intent import (prepurchase_return_question, accepts_purchase_prompt, recapped_line, largest_age, wants_largest_size, apply_intent, color_availability, color_correction, complete_choice, constraint, direct_clothing_size, direct_color, explicit_color_order,
                      explicit_cancellation, is_just_browsing, is_scope_closed, photo_replaces_selection, preferred_clothing_size, price_labels, purchase_declined, purchase_selected,
                      points_at_photo, referred_photo_color, rejected_colors)
 from .orders import only_color_missing, verified_order
@@ -1401,8 +1401,11 @@ class Runtime:
                         r'(?<!\w)(?:و?ضيف\w*|اضيف\w*|اريد\w*|وي[اه]?\s+(?:ال)?طلب|نفس\s+(?:ال)?صور[هة]|(?:هذا|هاي)\s+(?:ال)?لون\s+(?:اللي|الي)\s+بالصور[هة])',
                         clean_u,
                     ))
+                    # «رصاصي / واذا مخالف للنشر مرجع»: the condition is our own door policy, not a question that holds the add-on.
+                    asked_u = checkout.normalized('\n'.join(
+                        line for line in text_now.splitlines() if not prepurchase_return_question(line)))
                     if declines_u or (gives_choice_u and not re.search(
-                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|(?:دز|ارسل|شوف|ورين|ممكن)\w*\s*صور|بشرط|اذا|شنو|شلون|تفسر|افتهم|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', clean_u)):
+                            r'[؟?]|(?:سعر|شكد|بكم|متوفر|موجود|(?:دز|ارسل|شوف|ورين|ممكن)\w*\s*صور|بشرط|اذا|شنو|شلون|تفسر|افتهم|القياس\s+شلون|اشوف|اعرف|انتظر|خصم|ما\s*اريد|لا\s*تضيف|بدل|(?<!\w)لو(?!\w))', asked_u)):
                         return dict(
                             action='continue',
                             state_version=snap['version'],

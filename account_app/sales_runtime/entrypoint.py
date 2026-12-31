@@ -12,7 +12,7 @@ from .checkout_net import CheckoutNet, accepted_line
 from .backup import BackupFailed, BackupSuperseded, failure_code
 from .contact import capture as capture_contact, declarations
 from .facts import only_same_day_question
-from .intent import explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
+from .intent import direct_color, explicit_cancellation, exchange_or_return_request, prepurchase_exchange_question, prepurchase_return_question
 from .known_facts import detect_post_sale_intent, late_delivery_complaint, asks_for_our_answer, waiting_nudge, is_kurdish, kurdish_instruction, update_known_facts
 from .light_turns import build_light_reply, classify_light_turn, offers_viewing
 from .photo_orders import requests_two_photos
@@ -300,7 +300,8 @@ class Entrypoint:
             return self.handoff_service(scope, event['id'], 'exchange_or_return')
         if courier_took_it_back(clean):
             return self.handoff_service(scope, event['id'], 'exchange_or_return')  # Only staff can send it again.
-        if exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq:
+        if (exchange_or_return_request(text, has_order=bool(state.get('order_id'))) and not meta_prepurchase_return_faq
+                and not self._addon_colour_wish(scope, text)):
             return self.handoff_service(scope, event['id'], 'exchange_or_return')
         prior_order = bool(re.search(
             r'عندي\s+طلب|وين\s+(?:صار(?:و|ت)?|طلبي)|طلع\s+طلب|متابع[ةه]\s+طلب|ما\s*وصل\s+(?:ال)?طلب|تاخر\s+(?:ال)?طلب|'
@@ -618,7 +619,11 @@ class Entrypoint:
 
     def _addon_colour_wish(self, scope, text):
         """«بس اريد غير لون» right after we asked the add-on's colour is about the add-on, not a received order."""
-        if not wants_other_colour(text):
+        # «رصاصي / واذا مخالف للنشر مرجع»: the add-on's colour, with a condition for the door.
+        lines = [line for line in text.splitlines() if line.strip()]
+        rest = [line for line in lines if not prepurchase_return_question(line)]
+        picks = 0 < len(rest) < len(lines) and direct_color('\n'.join(rest))
+        if not wants_other_colour(text) and not picks:
             return False
         row = self.store.db.execute(
             "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",

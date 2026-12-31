@@ -200,24 +200,35 @@ def price_labels(text):
         r'(?!\s*(?:سن|اشهر|شهر|كيلو|كغم|قطع|حب))', value) if int(hit[1]) >= 5}
 
 
+_MAYBE_WRONG_SIZE = (r'(?<!\w)و?(?:اذا|لو|خاف)\s+(?:(?:ا?طلع(?:ت)?|تطلع|يطلع|صار(?:ت)?)\s+)?(?:القياس\s+|كلش\s+|عليه\s+){0,2}'
+                     r'(?:جبير|چبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?!\w)')
+
+
+def _return_typos(value):
+    """«ماعجني» is «ما عجبني»; «لوتتبدل» is «لو تتبدل»."""
+    return re.sub(r'(?<!\w)لو(?=تتبدل|تبدل|ترجع)', 'لو ', re.sub(r'(?<=عج)(?=ن[يى](?!\w))', 'ب', value))
+
+
 def prepurchase_return_question(text):
     """A shopper asking whether an unsuitable piece can go back, before buying anything.
 
     The caller checks that no order exists. Exchange questions and anything that
     mentions a received piece keep the staff route.
     """
-    value = normalized(text)
+    value = _return_typos(normalized(text))
     if re.search(r'استبدال|تبديل|بدل|اجاني|وصلن[يا]|وصلت|جاني|جتني|اجتني|غلط|تالف|مشكوك|طلبي|حجزي|اشتريت|'
                  r'استلمت|رجعيلي|رجعولي|بعد\s+(?:ال)?(?:دفع|استلام)|البارح|امس', value):
         return False
     policy = re.search(r'(?<!\w)(?:اكو|بي[هة]|عدكم|عندكم|يصير|ممكن)\s+(?:بي[هة]\s+)?(?:ال)?(?:ترجيع|ارجاع|استرجاع)(?!\w)', value)
     unsuitable = re.search(
-        r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|م|مو\s+)'
+        r'(?<!\w)و?(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|م|مو\s+)'
         r'(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
     # «اذا طلع مو نفس الفيديو ارجعه»: a condition for buying, not a piece already received.
     different = re.search(
-        r'(?<!\w)(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:مو\s+(?:نفس|مثل)|غير\s+شكل|(?:ي|م)ختلف)(?!\w)'
-        r'.{0,30}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
+        r'(?<!\w)و?(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:مو\s+(?:نفس|مثل)|غير\s+شكل|(?:ي|م)ختلف|مخالف)(?!\w)'
+        r'.{0,30}?(?<!\w)(?:ا|ن|ي|ت|م)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
+    # «اذا صغير ترجع»: only a worry about the size.
+    wrong_size = re.search(_MAYBE_WRONG_SIZE + r'.{0,20}?(?<!\w)(?:ا|ن|ي|ت)?رجع(?:ه|ها|هم|هن|و|ون)?(?!\w)', value, re.S)
     # «هل يمكنني إرجاع القطعة إذا لم تناسبني؟»: Facebook's ready question puts the return first.
     unsuited = r'(?<!\w)و?(?:اذا|لو|في\s*حال)\s+(?:\w+\s+){0,2}?(?:لم\s+|ما\s*|م|مو\s+)(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*'
     asked_first = re.search(r'(?<!\w)(?:يمكنن[يى]|اكدر|اقدر|ممكن|يصير)\s+(?:ارجاع|ترجيع|ارجع\w*)(?!\w).{0,25}?' + unsuited, value, re.S)
@@ -229,7 +240,7 @@ def prepurchase_return_question(text):
     back_fee = re.search(back + r'.{0,25}?' + pays + '|' + pays + r'.{0,15}?' + back, value, re.S)
     turned_out = re.fullmatch(r'(?:زين\s+)?و?(?:اذا|لو|خاف)\s+(?:ا?طلع(?:ت)?|تطلع|يطلع)\s+(?:القياس\s+|كلش\s+|عليه\s+){0,2}'
                               r'(?:جبير|چبير|كبير|صغير|زغير|ضيق|ضيج)[هة]?(?:\s+عليه)?[\s؟?.،]*', value.strip())
-    return bool(policy or unsuitable or different or asked_first or fee_only or back_fee or turned_out)
+    return bool(policy or unsuitable or different or wrong_size or asked_first or fee_only or back_fee or turned_out)
 
 
 def prepurchase_exchange_question(text):
@@ -238,17 +249,18 @@ def prepurchase_exchange_question(text):
     The caller checks that no order exists. A received piece, a direct request to
     exchange one, and anything about after delivery keep the staff route.
     """
-    value = normalized(text)
+    value = _return_typos(normalized(text))
     if re.search(r'اجاني|اجتني|وصلن[يا]|وصلتن[يا]|وصلت|جاني|جتني|غلط|تالف|مشكوك|مبدلين|طلبي|حجزي|اشتريت|شريت|'
                  r'استلمت|رجعيلي|رجعولي|بدلولي|بدليلي|بعد\s+(?:ما\s+)?(?:ال)?(?:دفع|استلام|استلم|ادفع)|البارح|امس|قبل\s+(?:يوم|اسبوع)', value):
         return False
-    swap = r'(?<!\w)(?:ال)?(?:استبدال\w*|تبديل\w*|(?:ا|ن|ي|ت)(?:ست)?بدل\w*)'
+    swap = r'(?<!\w)(?:ال)?(?:استبدال\w*|تبديل\w*|(?:ا|ن|ي|ت)(?:ست|ت)?بدل\w*)'
     unsuitable = (r'(?<!\w)(?:و?اذا|و?لو|ف?في\s*حال)\s+(?:\w+\s+){0,2}?(?:ما\s*|لم\s+|م|مو\s+)'
                   r'(?:ت|ي)?(?:عجب|رهم|ناسب|طابق|ضبط|صار)\w*')
     policy = re.search(r'(?<!\w)(?:اكو|بي[هة]|عدكم|عندكم|يصير|ممكن)\s+(?:بي[هة]\s+)?(?:ال)?(?:استبدال|تبديل)(?!\w)'
                        # The page's own ready question: «ما هي سياسة الاستبدال والاسترجاع لديكم».
                        r'|(?<!\w)سياس[ةه]\s+(?:ال)?(?:استبدال|تبديل|استرجاع|ارجاع|ترجيع)(?!\w)', value)
-    return bool(policy or re.search(unsuitable + r'.{0,30}?' + swap, value, re.S)
+    return bool(policy or re.search(_MAYBE_WRONG_SIZE + r'.{0,25}?' + swap, value, re.S)
+                or re.search(unsuitable + r'.{0,30}?' + swap, value, re.S)
                 or re.search(swap + r'.{0,30}?' + unsuitable, value, re.S))
 
 
