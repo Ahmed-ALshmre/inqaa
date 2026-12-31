@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from account_app import app as m
+from account_app import app as m, product_variants
 from account_app.sales_runtime import intent, reply_style
 from account_app.tests import test_dec22_live_conversations as base
 from account_app.tests.test_dec31_after_booking_replies import AfterBooking
@@ -37,6 +37,11 @@ class AgreedSize(unittest.TestCase):
 
     def test_the_customer_can_still_keep_the_childs_age(self):
         self.assertEqual('2 سنوات', self.booked_size('لا خليه عمر سنتين', 'تمام'))
+
+    def test_a_misspelt_year_still_changes_the_size(self):
+        for text in ('واذا قالبه صغير خل يكون مالت ٥ ينوات\nسنوات', 'لا خليه 5 سنرات', 'لا خليه 5 سنوت'):
+            self.assertEqual('5 سنوات', self.booked_size(text, 'تمام'), text)
+        self.assertEqual([], product_variants.child_ages('اريد 5 حلوات'))
 
     def test_only_the_black_coat_after_booking_is_no_late_order(self):
         self.book()
