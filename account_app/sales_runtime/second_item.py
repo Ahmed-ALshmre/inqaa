@@ -293,6 +293,23 @@ def offered_addition_fields(db, store_id, catalog, state, text) -> dict:
     return dict(shown_piece_line=dict(product_id=product['product_id'], color=colours[0], quantity=1, **size))
 
 
+def advised_age_months(replies, state, product):
+    """The one larger size our last replies chose for a big child, until the customer answers with an age."""
+    saved = state.get('stated_child_age_months') or {}
+    if not saved.get('age_months') or saved.get('settled') or saved.get('product_id') != (product or {}).get('product_id'):
+        return None
+    said = [checkout.normalized(part.get('text') or '') for part in (replies or [])[-4:]]
+    hits = {int(hit[1]) for line in said for sentence in re.split(r'[.؟?!\n]', line) if not re.search(r'(?<!\w)(?:لو|او)(?!\w)', sentence)
+            for hit in re.finditer(r'(?<!\w)ناخذ(?:له|لها|ه|ها)?\s+(?:ال)?قياس\s+(\d{1,2})\s*سن', sentence)}
+    if len(hits) != 1:
+        return None
+    size = hits.pop()
+    if not 0 < size * 12 - int(saved['age_months']) <= 24 or product_variants.order_choice_error(
+            product, 'size', product_variants.age_text(size)):
+        return None
+    return size * 12
+
+
 _LISTED_GARMENT = r'(?:ال)?(?:قمصل|كوت|قبوط|تراك|فستان|طقم|سوت|جاكيت|دشداش|قميص|بدل[هة])\w*'
 
 

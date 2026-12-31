@@ -2301,6 +2301,11 @@ def _build_smart_followup_message(db, store_id, sender_id, product, metadata):
         if age_months is not None and age_months >= 12 and product_variants.order_choice_error(
                 live_product, 'size', product_variants.age_text(age_months / 12)):
             return None  # We already told them it does not come in this age.
+        listed = re.fullmatch(r'\d{1,2}(?:\s*[،,]\s*\d{1,2})*', str(live_product.get('sizes') or '').strip())
+        if age_months is not None and age_months >= 12 and listed and live_product.get('audience') in {'children', 'girls', 'boys'}:
+            years = [int(n) for n in re.findall(r'\d+', listed[0])]
+            if max(years) <= 16 and not min(years) * 12 <= age_months <= max(years) * 12:
+                return None  # «1، 2، 3» on a child's card are ages too.
         if color and product_variants.order_choice_error(live_product, 'color', color):
             color = ''
 

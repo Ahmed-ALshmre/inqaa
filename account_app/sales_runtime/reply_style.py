@@ -368,6 +368,9 @@ class Style:
         garments = set(_GARMENT.findall(blob))
         elsewhere = bool(garments) and not garments & set(_GARMENT.findall(checkout.normalized(
             f"{(self.product or {}).get('product_name') or ''} {(self.product or {}).get('reply_category') or ''}")))
+        # «متوفر بس البنفسجي» while the model in focus only comes in pink: that is another model's price too.
+        said, palette = (set(product_variants.colors(value)) for value in (blob, (self.product or {}).get('colors')))
+        elsewhere = elsewhere or bool(said and palette and not said & palette)
         if self.in_stock and price and not elsewhere and not denied and not paused and len(blob) < 110 and 'الف' not in blob and 'الاف' not in blob:
             enquiry = _AVAILABLE.search(self.clean) and _CONFIRMS.search(blob)
             if enquiry and checkout.normalized(price.split(' وال')[0].split('بـ')[1]) not in self.told or only_greeting:

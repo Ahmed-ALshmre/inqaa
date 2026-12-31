@@ -16,7 +16,7 @@ from .contact import (adds_to_address, capture as capture_contact, checkout_foll
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
-from .second_item import SecondChildMissing, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
+from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -2124,7 +2124,7 @@ class Runtime:
                         explicit_age_months = largest * 12
                     elif largest:
                         explicit_size = f'{largest} سنوات'
-            stated_photo_age_months = None
+            stated_photo_age_months, age_settled = None, False
             if size_mode == 'age' and focus and not state.get('order_id'):
                 photo_parsed_age = product_variants.child_age(text_now)
                 if photo_parsed_age is not None and len(product_variants.child_ages(text_now)) == 1:
@@ -2147,6 +2147,15 @@ class Runtime:
                                 if p_age is not None and len(product_variants.child_ages(prev_m.get('text', ''))) == 1:
                                     explicit_age_months = round(float(p_age) * 12)
                                     break
+                advised = advised_age_months(context['recent_replies'], state, focus_product)
+                age_settled = bool(advised and stated_photo_age_months is not None)  # Their own age after our advice wins.
+                if (advised and same_product and not decline and not age_settled
+                        and not product_variants.child_ages(text_now) and not product_variants.requested(text_now)['sizes']):
+                    # «ناخذله قياس 3 سنوات» for a big two-year-old stands until the customer says otherwise.
+                    stated_photo_age_months = advised
+                    if explicit_age_months is not None or any(
+                            line['product_id'] == focus and line.get('size_source_kind') == 'age' for line in state['cart']):
+                        explicit_age_months = advised
             for attempt in range(45):  # Bounded local stripping of unavailable choices, never 45 model calls.
                 try:
                     plan=clean_plan(raw)
@@ -2359,7 +2368,8 @@ class Runtime:
                         if newly_rejected_cats:
                             state['rejected_categories'] = sorted(set(state.get('rejected_categories') or ()) | set(newly_rejected_cats))
                         if stated_photo_age_months is not None and focus:
-                            state['stated_child_age_months'] = dict(product_id=focus, age_months=stated_photo_age_months)
+                            state['stated_child_age_months'] = dict(product_id=focus, age_months=stated_photo_age_months,
+                                                                    **({'settled': True} if age_settled else {}))
                         fit_checkout = bool(discussed_size and commands and not business_feedback and not withdrawn)
                         if fit_checkout:
                             state['purchase_event'] = event_id

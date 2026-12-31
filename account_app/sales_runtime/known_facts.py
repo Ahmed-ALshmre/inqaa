@@ -97,6 +97,8 @@ def detect_post_sale_intent(text: str) -> str | None:
     clean = checkout.mask_mosul(checkout.normalized(text))
     if not clean:
         return None
+    # «الكوت أسود ما أريد غير لون» holds on to the booked colour; it asks for no exchange.
+    clean = re.sub(r'(?<!\w)(?:ما\s*|لا\s+|م)اريد\s+غير\s+(?:لون|قياس)(?!\w)', '', clean)
     # Do not hijack an explicit new-purchase request unless it complains about an existing order.
     if POST_SALE_ISSUE_RE.search(clean):
         return 'exchange_or_return'
