@@ -480,6 +480,9 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
 
     if not pairs and wanted and not (product and is_garment(product, wanted)):
         chosen_products = pick(None, {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)})
+    if not chosen_products and not wanted and product:
+        # «قياس ٣ و٨ متوفر؟» under a jacket's picture asks about jackets, though no garment is named.
+        wanted = tuple(filter(None, [catalog_profile.effective_family(product)]))
     if not chosen_products and wanted:
         # «سعر القمصلة عمر سنتين وعمر ٤»: a dress is no answer; say which age has the garment and which has none.
         family = {pid: prod for pid, prod in catalog.products.items() if is_garment(prod, wanted)}
