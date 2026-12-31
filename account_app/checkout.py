@@ -174,6 +174,20 @@ def names_a_coat(clean, match):
     return bool(_COAT_AFTER.match(clean, end) or _COAT_BEFORE.search(before))
 
 
+def names_a_neighbourhood(clean, match):
+    """«المحمودية مجمع القادسية», «عمارة 4»: a quarter many cities have, or a building; no province."""
+    word = match.group().replace('ة', 'ه')
+    if word == 'عماره':
+        return bool(re.match(r'\s*(?:رقم\s*)?\d', clean[match.end():]))
+    if not word.endswith('القادسيه'):
+        return False
+    before = clean[:match.start()]
+    if re.search(r'(?<!\w)(?:حي|مجمع|منطق[هة]|محل[هة]|شارع|ساح[هة]|دور|شقق|مدين[هة]|قري[هة]|جامع[هة]?|مدرس[هة])\s+$', before):
+        return True
+    return any(re.search(r'(?<!\w)(?:بال|ب)?' + re.escape(_fold_kurdish_geo(alias)).replace('ة', '[ةه]') + r'(?!\w)', before)
+               for canonical, aliases in DISTRICT_PROVINCES.items() if canonical != 'الديوانية' for alias in aliases)
+
+
 def contact_fields(text, previous=None):
     """Extract declarations, never an address from a shipping question."""
     previous = previous or {}
@@ -208,8 +222,7 @@ def contact_fields(text, previous=None):
                 folded_alias = _fold_kurdish_geo(alias)
                 pat = r"(?<!\w)(?:بال|ب)?" + re.escape(folded_alias).replace('ة', '[ةه]') + r"(?!\w)"
                 for m in re.finditer(pat, locality):
-                    # "حي القادسية" is a common neighborhood in Tikrit/Baghdad/Karbala, not Al-Diwaniyah province.
-                    if alias == "القادسية" and re.search(r'(?<!\w)حي\s+$', locality[:m.start()]):
+                    if names_a_neighbourhood(locality, m):
                         continue
                     # The text was cut at «شارع» or «قرب»: a street follows, so this is the city.
                     street_next = locality_raw != clean and not locality[m.end():].strip()
