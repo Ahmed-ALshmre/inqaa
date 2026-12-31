@@ -1928,7 +1928,10 @@ class Runtime:
                     text_now_norm_w,
                 )
             )
-            alternatives_requested = bool(text_turn and focus and not label_named and (
+            # «نعم» to «تحبين أضيفه للطلب؟» adds that piece; it does not ask for more pictures.
+            adds_shown = bool(text_turn and len(state['cart']) == 1 and not state.get('order_id')
+                              and accepted_shown_piece(self.store.db, scope, text_now))
+            alternatives_requested = bool(text_turn and focus and not label_named and not adds_shown and (
                 alternative_photo_request(text_now, offered_alternatives) or alt_filter_reply or pitched_photo_want))
             if alternatives_requested and recent_pitched_ids and not decline and not captured.get('fields'):
                 return dict(

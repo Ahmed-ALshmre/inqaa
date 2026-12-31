@@ -215,6 +215,11 @@ def build_light_reply(kind: str, state: dict, catalog, *, last_reply: dict | Non
             or (state or {}).get('checkout_prompt')
             or (state or {}).get('purchase_event')
         )
+        if price_shown and not ad_product and not (state or {}).get('cart') and not (state or {}).get('focus_product_id'):
+            # «يا قطعة تقصدين حتى أگولج سعرها؟» «اي»: no piece is known, so there is nothing to book yet.
+            text = ('يا قطعة تقصد أخي؟ دزلي صورتها أو اسمها 🌷' if male
+                    else 'يا قطعة تقصدين حبيبتي؟ دزيلي صورتها أو اسمها 🌷')
+            return [dict(type='text', text=text, question_field='product', light_turn='ack')]
         if price_shown:
             text, qf = _missing_booking_prompt(state or {}, catalog, gender=gender)
             return [dict(type='text', text=text, question_field=qf, light_turn='ack', checkout_prompt=qf.startswith('contact.'))]

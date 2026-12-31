@@ -26,7 +26,7 @@ from .known_facts import (
     missing_answer_topics, reasked_known_fact, update_known_facts,
 )
 from .second_item import (
-    agreed_pair_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
+    agreed_pair_fields, offered_addition_fields, build_second_item_offer_parts, cart_with_shown_piece, is_garment, build_two_children_parts, coloured_ages,
     declined_second_item, no_child_for_it, pieces_label, real_two_piece_offer, second_item_already_offered, two_children_check_part, wants_other_colour, pair_sold_out_part,
     without_unfillable_bundles,
 )
@@ -5679,6 +5679,9 @@ class Responses:
                 cleaned_parts[-1].update(agreed_pair_fields(
                     self.store.db, scope.store, self.catalog_loader(scope.store), self.store.snapshot(scope)['data'],
                     said, delivery_fee=fee))
+            elif 'ضيف' in said and not cleaned_parts[-1].get('shown_piece_line'):
+                cleaned_parts[-1].update(offered_addition_fields(
+                    self.store.db, scope.store, self.catalog_loader(scope.store), self.store.snapshot(scope)['data'], said))
         promised = bool(_FOLLOW_UP_PROMISE_RE.search(checkout.normalized(
             ' '.join(p.get('text') or '' for p in cleaned_parts if not p.get('service_reassurance')))))
         booking_now = bool(_BOOKING_NOW_RE.search(checkout.normalized(' '.join(p.get('text') or '' for p in cleaned_parts))))

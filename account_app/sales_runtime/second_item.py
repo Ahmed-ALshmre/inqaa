@@ -269,6 +269,30 @@ def agreed_pair_fields(db, store_id, catalog, state, text, *, delivery_fee=None)
     return {k: v for k, v in (part or {}).items() if k not in {'type', 'text', 'question_field'}}
 
 
+_ADD_TO_ORDER_RE = re.compile(r'(?<!\w)تحب(?:ين)?\s+(?:ا|ن)?ضيف(?:ه|ها)\s+(?:لل?طلب\w*|لطلب\w*|ويا\w*)')
+
+
+def offered_addition_fields(db, store_id, catalog, state, text) -> dict:
+    """«سعر تراك الأبطال الكريمي 15 ألف. تحبين أضيفه للطلب لعمر سنتين ونص؟»: remember that piece for the «نعم»."""
+    clean, cart = checkout.normalized(text), state.get('cart') or []
+    ages = product_variants.child_ages(text)
+    if len(cart) != 1 or state.get('order_id') or len(ages) != 1 or not _ADD_TO_ORDER_RE.search(clean):
+        return {}
+    named = [p for pid, p in catalog.products.items()
+             if (name := checkout.normalized(p.get('product_name') or '').strip()) and len(name) >= 5
+             and re.search(rf"(?<!\w)و?{re.escape(name)}(?!\w)", clean)]
+    if len(named) != 1 or named[0]['product_id'] == cart[0]['product_id'] or named[0].get('variant_stock'):
+        return {}
+    product, months = named[0], round(ages[0] * 12)
+    palette = product_variants.colors(product.get('colors'))
+    colours = [c for c in product_variants.requested(text)['colors'] if c in palette] or (palette if len(palette) == 1 else [])
+    if len(colours) != 1 or not child_size_index.available_for_age(
+            product, months, cm_map=child_size_index.load_cm_age_map(db, store_id)):
+        return {}
+    size = dict(age_months=months) if product.get('size_system') == 'age' else dict(size=product_variants.age_text(ages[0]))
+    return dict(shown_piece_line=dict(product_id=product['product_id'], color=colours[0], quantity=1, **size))
+
+
 _LISTED_GARMENT = r'(?:ال)?(?:قمصل|كوت|قبوط|تراك|فستان|طقم|سوت|جاكيت|دشداش|قميص|بدل[هة])\w*'
 
 
