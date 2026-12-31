@@ -109,6 +109,7 @@ NAMED_PHOTO = re.compile(r'(?=.*(?:صور|اشوف(?:ه|ها)(?!\w)|وين(?:ه|
                          r'|(?:ال)?صور(?:[هة]|ته|تها)?|(?:ال)?(?:تراك|قمصل[هة]|فستان|طقم|جاكيت|بدل[هة]|موديل))(?:\s+|$))+')
 
 
+SEND_IT = re.compile(r'(?:(?:ابعث|دز|ارسل)(?:ي|لي|يلي)?|(?:دزي|دزلي|دزيلي|ابعثي|ارسلي)\s+صورت[هة])')
 YES_PLEASE = re.compile(r'(?:اي|نعم|تمام|اوكي?|يا ?ريت|اكيد|ممكن)(?: (?:و ?الله|ولله|يا ?ريت|عيني|عيوني|حبيبتي|عفي[هة]|فدو[هة]|اكيد|رجاء|بلا زحم[هة]))*')
 # «بس هذني موديلات عدكم؟»: asks whether anything beyond the shown pictures exists.
 ONLY_THESE = re.compile(r'(?<!\w)بس\s+(?:هذني|هذنه|ذني|هذول|هاي|هذي|هذن)(?!\w).{0,12}(?:موديل|مديل|مودل|مدل|عدكم|عندكم|موجود|متوفر)')
@@ -2137,6 +2138,19 @@ class Responses:
             if rows:
                 return self.save(scope, key, reply_key, turn_id, snap['version'], self._offer_rows(
                     rows[:3], self._customer_gender(scope, current, messages) == 'male'))
+        second = (self._second_model_offered(catalog, focus, accepted) if product and not photo_prefix
+                  and not state.get('order_id') and self.product_photos and (SHOW_ME.fullmatch(clean) or SEND_IT.fullmatch(clean)
+                  or any(YES_PLEASE.fullmatch(line.strip(' .،!؟?')) for line in clean.split('\n'))) else None)
+        shots = self.product_photos(*second)[:1] if second else []
+        if shots:
+            other = second[0]
+            male_s = self._customer_gender(scope, current, messages) == 'male'
+            return self.save(scope, key, reply_key, turn_id, snap['version'], shots + [dict(
+                type='text', text=f"هذا هو الموديل الثاني، {customer_copy.fact(other['product_name'])} بـ"
+                                  f"{customer_copy.chat_amount(pricing.terms(other)[1])}، وألوانه {customer_copy.fact(other['colors'])}. "
+                                  f"{'يعجبك؟' if male_s else 'يعجبج؟'} 🌷",
+                question_field='product', question_key='product', question_stage='alternatives',
+                offered_match_ids=[other['product_id']], offered_single_product=other['product_id'])])
         see_any = any(SEE_ANY.fullmatch(line.strip(' .،!؟?')) for line in clean.split('\n'))
         if (product_unresolved and self.product_photos and not photo_prefix and not state.get('order_id')
                 and (SHOW_ME.fullmatch(clean) or see_any or (offered_photo and re.fullmatch(r'(?:اي|نعم|تمام|اوك|يا\s*ريت)', clean)))):
@@ -4286,6 +4300,21 @@ class Responses:
         if outcome.get('shown_alternatives'):
             parts[-1]['shown_alternatives'] = ids
         return parts
+
+    @staticmethod
+    def _second_model_offered(catalog, focus, accepted):
+        """«تحبين تشوفين الموديل الثاني بالجوزي؟»: the one other model of that kind in a colour this one lacks."""
+        offer = checkout.normalized((accepted[-1].get('text') or '') if accepted else '')
+        if not re.search(r'(?<!\w)(?:[ات]شوف\w*|ا?دز(?:لك|لج))(?!\w).*(?<!\w)(?:ال)?موديل\s+(?:ال)?ثاني', offer):
+            return None
+        here = catalog.products[focus]
+        wanted = [c for c in product_variants.requested(re.sub(r'(?<!\w)بال', 'ال', offer))['colors']
+                  if c not in product_variants.colors(here.get('colors'))]
+        family = catalog_profile.effective_family(here)
+        found = [p for pid, p in catalog.products.items() if pid != focus and wanted and p.get('status', 'active') == 'active'
+                 and product_albums.stock_state(p) == 'available' and catalog_profile.effective_family(p) == family
+                 and set(wanted) <= set(product_variants.colors(p.get('colors')))]
+        return (found[0], wanted) if len(found) == 1 else None
 
     @staticmethod
     def shown_after_photo_question(catalog, accepted):

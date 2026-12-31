@@ -309,6 +309,8 @@ def _iraqi_affirmative_la_arid(value):
 
 def purchase_selected(text):
     value=normalized(text)
+    if re.fullmatch(r'\s*لا\s*\n\s*اريد\s+(?:قمصل[هة]|كوت|تراك|فستان|طقم|جاكيت|قبوط)\s*', value):
+        return False  # «لا» to the model just shown, then the kind of piece they want instead: nothing is chosen yet.
     if _iraqi_affirmative_la_arid(value):
         return True
     if (re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value)
