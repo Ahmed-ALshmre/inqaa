@@ -54,6 +54,8 @@ def validate_order_claims(text, proof):
             r'(?<!\w)و?(?:تم(?:ت)?\s+(?:ال)?(?:تثبيت|حجز|تاكيد|تسجيل)|(?:انثبت|تثبت|محجوز|مثبت)\w*\s+(?:ال)?(?:طلب|حجز))|'
             r'(?<!\w)و?(?:ثبتت|ثبتنا|سجلت|سجلنا|اكدت|حجزت|حجزنا)\w*\s+(?:كل\s+|جميع\s+)?'
             r'(?:ال)?(?:بيانات|معلومات|تفاصيل|طلبات|طلب|حجز|رقم|عنوان|قطعتين)|'
+            # «الطلب كيد التجهيز»: it is being packed, so it must exist.
+            r'(?<!\w)(?:ال)?(?:طلب|حجز)(?:[جچك]|كم)?\s+(?:هسه\s+|صار\s+)?[قك]يد\s+(?:ال)?(?:تجهيز|توصيل|شحن)|'
             r'(?<!\w)(?:تم|تمام)\s+(?:الحجز|الطلب)(?!\w)', clean):
         raise ValueError('reply.booking: no persisted order')
 
@@ -218,7 +220,7 @@ def validate_copy(parts,question,action_results=None):
     if re.search(r'(?:مو|ما)\s*(?:محدد|موضح|متوفر|موجود).{0,20}(?:معلومات|بيانات)|البيانات\s*(?:غير|مو)|منشا\s*الصنع\s*مو\s*محدد',text):
         raise ValueError('reply.missing_fact: genuine missing facts require silent handoff')
     # Owner, Dec 24: a refused piece goes back free of any fee, delivery included.
-    if re.search(r'(?:اذا|لو)\s.{0,40}(?:(?<!ما )(?<!بدون )(?:ت|ي)?دفع\w*)\s+(?:بس|فقط)\s+(?:اجور\s+|سعر\s+)?(?:ال)?توصيل'
+    if re.search(r'(?:اذا|لو)\s[^.؟?!]{0,90}?(?:(?<!ما )(?<!بدون )(?:ت|ي)?دفع\w*)\s+(?:بس|فقط)\s+(?:اجور\s+|سعر\s+)?(?:ال)?توصيل'
                  # «ترجع وما تدفعين غير أجور التوصيل»: the same fee behind a negation.
                  r'|(?:اذا|لو|رجع\w*)(?!\w).{0,60}(?<!\w)و?ما\s*(?:ت|ي)?دفع\w*\s+(?:شي\s+)?(?:غير|الا|سوى|بس)\s+(?:اجور\s+|اجر[هة]\s+|سعر\s+|فلوس\s+)?(?:ال)?توصيل', text):
         raise ValueError('reply.return_fee: a refused piece costs nothing, not even delivery')

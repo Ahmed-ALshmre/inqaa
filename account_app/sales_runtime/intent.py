@@ -278,7 +278,7 @@ def constraint(text):
     )
     if is_hypothetical_eta_q:
         return None
-    if re.search(r'(?:اريد[هة]|لازم|بشرط|ضروري|اذا|لو).{0,30}(?:باجر|باچر|غدا|الصبح|الخميس|الجمعه|السبت)',value):
+    if re.search(r'(?<!\w)[وف]?(?:اريد[هة]|لازم|بشرط|ضروري|اذا|لو).{0,30}(?:باجر|باچر|غدا|الصبح|الخميس|الجمعه|السبت)',value):
         return dict(kind='delivery_deadline',text=text,status='pending')
     if re.search(r'(?:لازم|بشرط|ضروري|اذا|لو)\s+.{0,24}(?:يوصل\w*|توصل\w*|التوصيل)\s+اليوم(?!\w)', value):
         return dict(kind='delivery_deadline',text=text,status='pending')

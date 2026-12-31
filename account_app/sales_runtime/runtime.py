@@ -2355,7 +2355,9 @@ class Runtime:
                               and (accepts_purchase_prompt(state, last_reply) or recapped_line(state, last_reply))):
                             # «أثبتلج الكوت الأسود هسه؟» «تمام»: the colour we did not have is settled by this very cart.
                             state['conditions'] = [c for c in state['conditions'] if c.get('kind') not in {'palette', 'choice'}]
-                        keep_draft = separate_product and not commands and not purchase_declined(text_now)
+                        # «أثبتلك كوت نيلي هسه؟» «تمام ثبت»: the answer is for the piece we named, not the last photo.
+                        named_yes = bool(text_turn and checkout.is_confirmation(text_now) and accepts_purchase_prompt(state, last_reply))
+                        keep_draft = separate_product and not commands and not purchase_declined(text_now) and not named_yes
                         withdrawn = False if keep_draft or addon_reply == 'keep' or mismatch_soft_pivot or rejected_secondary_offer or just_browsing else apply_intent(
                             state,plan,event_id,evidence,price,last_reply,
                             confirmed_color_correction=confirmed_color_correction)

@@ -743,7 +743,10 @@ class Entrypoint:
             "SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message' AND id>=?", (scope.key, photo))]
         if (not pictured or not waiting or product_albums.stock_state(pictured) != 'available'
                 or catalog_profile.effective_family(pictured) != catalog_profile.effective_family(waiting)
-                or not re.search(r'(?<!\w)[ان](?:ثبت|حجز)\w*', said)
+                # Either we offered to book it, or they said «تمام ثبت» under our words about that very colour.
+                or not (re.search(r'(?<!\w)[ان](?:ثبت|حجز)\w*', said)
+                        or re.search(r'(?<!\w)ثبت\w*', checkout.normalized(text))
+                        and set(product_variants.requested(' '.join(texts))['colors']) & set(product_variants.colors(pictured.get('colors'))))
                 # Any word for a second piece, from either side, and both stay.
                 or re.search(r'(?<!\w)و?(?:ويا\w*|وي|هم|همين|هماتين|الاثنين|الثنين|اثنين\w*|قطعتين|القطعتين|ثاني[هة]?|الثاني[هة]?|ا?ضيف\w*|[ان]ضيف\w*)(?!\w)',
                              said + '\n' + '\n'.join(map(checkout.normalized, since)))
