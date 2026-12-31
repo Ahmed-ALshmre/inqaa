@@ -31,6 +31,26 @@ class AfterBooking(unittest.TestCase):
         self.assertNotIn('تراك', self.text(parts))
         self.assertTrue(self.db.execute("SELECT COUNT(*) FROM human_reviews WHERE status='pending'").fetchone()[0], result)
 
+    def test_a_landmark_after_booking_is_noted_for_the_courier(self):
+        for detail in ('مخبز الزهراء', 'مقابل المسبح', 'بغداد طريق الجزيرة قرية ابو علي'):
+            with self.subTest(detail):
+                self.tearDown()
+                self.setUp()
+                self.book()
+                result, parts = self.send(detail, ad=False)
+                self.assertIn('لعنوان طلب', self.text(parts))
+                self.assertEqual('active', self.entry.store.snapshot(self.scope)['data']['control_mode'], result)
+                self.assertIn('خدمة مطلوبة: address_addition',
+                              [row[0] for row in self.db.execute("SELECT reason FROM human_reviews WHERE status='pending'")])
+
+    def test_other_words_after_booking_are_not_an_address(self):
+        from account_app.sales_runtime.contact import adds_to_address
+        for text in ('اريد قمصلة مدرسة', 'قمصلة مدرسة رصاصي', 'رصاصي', 'عمر 7', 'شارع فلسطين يوصل؟', 'لا شكرا', 'وين محلكم',
+                     'اي', 'تمام', 'اسود قياس 7', 'يمتى يوصل', 'تسلمين حبيبتي',
+                     'اخي بدون زحمه الطلب موصل شنو الموضوع'):
+            self.assertFalse(adds_to_address(text), text)
+        self.assertFalse(adds_to_address('شارع المنظمة', 'العامرية شارع المنظمة'))
+
     def test_a_plain_age_still_answers_the_add_on(self):
         self.book()
         _, parts = self.send('اي عمر 7 سنوات', ad=False)

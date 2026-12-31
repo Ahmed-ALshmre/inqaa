@@ -41,6 +41,20 @@ class ReturningVisit(unittest.TestCase):
         self.send('شكد توصيل')
         self.assertEqual('D1', focus())
 
+    def test_a_click_whose_turn_was_cut_short_still_counts(self):
+        self.begin()
+        self.products[1]['ad_ids'] = ['ad-audit']
+        self.entry.media = lambda *_: dict(status='matched', product_ids=['T1'], latest_match='T1', product_id='T1')
+        self.send('', kind='image', refs=['p1'], ad=False)
+        self.entry.media = lambda *_: None
+        self.db.execute('UPDATE sales_v2_events SET received_at=received_at-1300000')
+        self.db.commit()
+        # The next message arrives before this one is answered.
+        self.entry.store.append(self.scope, 'cut-short', kind='message', actor='customer', payload=dict(
+            text='السلام عليكم بنوته عمر 5 سنوات', ad={'ad_id': 'ad-audit'}, media_kind='text', media_ref=None))
+        self.send('وشنو الالوان المتوفره')
+        self.assertEqual('D1', self.entry.store.snapshot(self.scope)['data']['focus_product_id'])
+
     def test_waiting_since_a_date_is_a_late_order(self):
         for text in ('طلبت هذا الموديل من يوم 19 ولسه ماكو', 'حاجزة من عدكم قمصلة ولحد هسه ماكو', 'طلبت تراك ولسه ما وصلني'):
             self.assertTrue(late_delivery_complaint(text), text)

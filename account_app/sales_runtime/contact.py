@@ -91,6 +91,22 @@ def delivery_line(line):
     return parts[0] if len(parts) == 2 and checkout_followup(parts[1]) else line
 
 
+_PLACE = re.compile(r'(?:و|ب)?(?:قرب|مقابل|مقابيل|خلف|يم|مجاور|بجانب|بجوار|شارع|حي|محل[هة]\s+\d+|زقاق|نقط[هة]\s+دال[هة]|قري[هة]|'
+                    r'مخبز|فرن|اسواق|سوق|جامع|حسيني[هة]|مدرس[هة]|مستشفى|مستوصف|صيدلي[هة]|مجمع|مطعم|محط[هة]|مول|ساح[هة]|جسر)\s+\S{2,}')
+
+
+def adds_to_address(text, saved=''):
+    """«مقابل المسبح» or «مخبز الزهراء» right after the booking: a detail for the courier, nothing else."""
+    clean = checkout.normalized(text).strip(' .،,:')
+    if (not clean or len(clean.split()) > 14 or checkout.phone_number(text) or clean in checkout.normalized(saved)
+            or re.search(r'[؟?]|(?<!\w)(?:و?شكد|و?شوكت|و?يمت[هةى]|وين|شلون|ليش|هل|اكو|ماكو|عدكم|عندكم|اريد|اريدها|اريده|ريد|دز\w*|لا|مو|ما|'
+                         r'عمر\w*|سن[هة]|سنوات|قياس\w*|لون\w*|سعر\w*|غير\w*|بدل\w*|الغ\w*|ضيف\w*|اضيف\w*|توصل\w*|يوصل\w*|وصل\w*|توصيل|مندوب|اي|نعم|(?:ال)?طلب\w*|شنو|موضوع|بس|احنا)(?!\w)', clean)
+            or re.search(r'(?<!\w)(?:ال)?(?:قمصل|تراك|فستان|كوت|جاكيت|طقم|قاط|بنطرون|بيجام|قطع)', clean)):
+        return False
+    return bool(_PLACE.match(clean) or checkout.has_shipping_landmark(clean)
+                or contact_only(text) and checkout.contact_fields(text).get('address'))
+
+
 def _locality(line, province):
     # "سماوي" alone also means sky blue. Require the locality, or its declared province.
     clean = checkout.normalized(line).strip(' .،,:')

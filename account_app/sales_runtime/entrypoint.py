@@ -1135,7 +1135,7 @@ class Entrypoint:
         from datetime import datetime
         from zoneinfo import ZoneInfo
         reassure_continue = bool(
-            kind in {'order_tracking', 'delivery_deadline'}
+            kind in {'order_tracking', 'delivery_deadline', 'address_addition'}
             and self.responses
             and store_flag_enabled(self.store.db, scope.store, 'sales_service_reassure_continue', default=True)
         )
@@ -1160,6 +1160,9 @@ class Entrypoint:
             if kind == 'delivery_deadline':
                 msg = ('حقك علينا، ما نكدر نضمن موعد ساعة محددة، هسه نتابعها ويا شركة التوصيل ونرجعلك 🌷'
                        if male else 'حقج علينا، ما نكدر نضمن موعد ساعة محددة، هسه نتابعها ويا شركة التوصيل ونرجعلج 🌷')
+            elif kind == 'address_addition':
+                msg = ('وصلتني أخي 🌷 هسه أبلغ قسم التجهيز يضيفوها لعنوان طلبك.'
+                       if male else 'وصلتني عيوني 🌷 هسه أبلغ قسم التجهيز يضيفوها لعنوان طلبج.')
             else:
                 msg = ('حقك علينا، هسه نتابع طلبك ويا شركة التوصيل ونرجعلك 🌷'
                        if male else 'حقج علينا، هسه نتابع طلبج ويا شركة التوصيل ونرجعلج 🌷')

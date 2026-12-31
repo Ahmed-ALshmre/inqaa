@@ -12,7 +12,7 @@ from .. import catalog_profile, checkout, child_size_index, pricing, product_alb
 from ..sales_recovery import alternative_photo_request, clearance_addon_answer
 from .backup import BackupFailed, consult, failure_code
 from .cart import CartService
-from .contact import (capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
+from .contact import (adds_to_address, capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line
@@ -540,10 +540,15 @@ class Runtime:
                 if current_ad_id:
                     prior_ads = self.store.db.execute(
                         # A click a day later is a new visit, even from an ad this chat came from before.
-                        """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND received_at>
+                        # A click whose turn a second message cut short was never answered, so it is still new.
+                        """SELECT e.payload FROM sales_v2_events e WHERE scope=? AND actor='customer' AND received_at>
                            (SELECT MAX(received_at) FROM sales_v2_events WHERE scope=? AND actor='customer')-86400
-                           ORDER BY id DESC LIMIT 30""",
-                        (scope.key, scope.key),
+                           AND (id=(SELECT MAX(id) FROM sales_v2_events WHERE scope=e.scope AND actor='customer')
+                                OR id<=COALESCE((SELECT MAX(a.id) FROM sales_v2_events a JOIN sales_v2_outbox r
+                                                 ON r.scope=a.scope AND r.status='accepted' AND r.reply_key LIKE '%:'||a.id
+                                                 WHERE a.scope=? AND a.actor='customer'),e.id))
+                           ORDER BY e.id DESC LIMIT 30""",
+                        (scope.key, scope.key, scope.key),
                     ).fetchall()
                     # Skip the very latest event (which is the current turn itself).
                     for (raw_p,) in prior_ads[1:]:
@@ -1310,6 +1315,10 @@ class Runtime:
                     and str(state.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}
                     and not explicit_cancellation(text_now)
                     and not checkout.is_existing_order_followup(text_now)):
+                if adds_to_address(text_now, state['contact'].get('address') or '') and self.store.db.execute(
+                        "SELECT 1 FROM orders WHERE id=? AND status='new' AND julianday('now')-julianday(created_at)<1",
+                        (state['order_id'],)).fetchone():
+                    raise ServiceRequired('address_addition')
                 upsell_rows = self.store.db.execute(
                     "SELECT payload,reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12",
                     (scope.key,),
