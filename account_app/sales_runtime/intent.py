@@ -312,6 +312,8 @@ def purchase_selected(text):
     value=normalized(text)
     if re.fullmatch(r'\s*لا\s*\n\s*اريد\s+(?:قمصل[هة]|كوت|تراك|فستان|طقم|جاكيت|قبوط)\s*', value):
         return False  # «لا» to the model just shown, then the kind of piece they want instead: nothing is chosen yet.
+    if re.search(r'(?<!\w)(?:كل\s*شي|كولشي|كلشي|كلما|شما|شو?\s*ما|ا?للي|الي)\s+اريد(?:ه|ها|هم)?\s+(?:ماكو|ما\s*موجود|مو\s*موجود|مخلص)(?!\w)', value):
+        return False  # «كولشي اريده ماكو»: everything they wanted is missing; nothing is chosen.
     if _iraqi_affirmative_la_arid(value):
         return True
     if (re.search(r'لا\s*(?:تحجز|تثبت)|الغ[يى]', value)

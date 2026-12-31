@@ -44,5 +44,12 @@ class SecondModel(unittest.TestCase):
             self.assertTrue(purchase_selected(text), text)
 
 
+    def test_everything_i_want_is_missing_is_not_a_purchase(self):
+        for text in ('كولشي اريده ماكو', 'ياااا\nكل شي اريده ماكو', 'اللي اريده مو موجود'):
+            self.assertFalse(purchase_selected(text), text)
+        for text in ('اريده', 'كولشي اريده احجزي', 'اي اريدها ماكو مشكلة'):
+            self.assertTrue(purchase_selected(text), text)
+
+
 if __name__ == '__main__':
     unittest.main()
