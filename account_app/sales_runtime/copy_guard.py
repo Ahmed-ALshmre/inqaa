@@ -120,6 +120,21 @@ def validate_fulfillment(parts, proof):
             raise ValueError('reply.delivery_time: use the approved 24-hour to two-day window')
 
 
+def charges_for_refusal(text):
+    """Owner, Dec 24: a refused piece goes back free of any fee, delivery included."""
+    return bool(re.search(r'(?:اذا|لو)\s[^.؟?!]{0,90}?(?:(?<!ما )(?<!بدون )(?:ت|ي)?دفع\w*)\s+(?:بس|فقط)\s+(?:اجور\s+|سعر\s+)?(?:ال)?توصيل'
+             # «ترجع وما تدفعين غير أجور التوصيل»: the same fee behind a negation.
+             r'|(?:اذا|لو|رجع\w*)(?!\w).{0,60}(?<!\w)و?ما\s*(?:ت|ي)?دفع\w*\s+(?:شي\s+)?(?:غير|الا|سوى|بس)\s+(?:اجور\s+|اجر[هة]\s+|سعر\s+|فلوس\s+)?(?:ال)?توصيل', text))
+
+
+def without_refusal_fee(text):
+    """Last look before sending, whoever wrote it: «ترجعيها وتدفعين بس أجور التوصيل» becomes free."""
+    if not charges_for_refusal(re.sub(r'[أإآ]', 'ا', str(text or ''))):
+        return text
+    return re.sub(r'\s*و?(?:ما\s*)?تدفع(ين)?\s+(?:شي\s+)?(?:بس|فقط|غير|[إا]لا|سوى)\s+(?:[أا]جور\s+|[أا]جر[ةه]\s+|سعر\s+|فلوس\s+)?(?:ال)?توصيل',
+                  lambda hit: f' بدون ما تدفع{hit[1] or ""} أي شي، حتى أجور التوصيل', text)
+
+
 def validate_copy(parts,question,action_results=None):
     proof=action_results or {}
     if not isinstance(parts,list) or not 1<=len(parts)<=5:
@@ -219,10 +234,7 @@ def validate_copy(parts,question,action_results=None):
         raise ValueError('reply.media: do not announce photos without an attachment')
     if re.search(r'(?:مو|ما)\s*(?:محدد|موضح|متوفر|موجود).{0,20}(?:معلومات|بيانات)|البيانات\s*(?:غير|مو)|منشا\s*الصنع\s*مو\s*محدد',text):
         raise ValueError('reply.missing_fact: genuine missing facts require silent handoff')
-    # Owner, Dec 24: a refused piece goes back free of any fee, delivery included.
-    if re.search(r'(?:اذا|لو)\s[^.؟?!]{0,90}?(?:(?<!ما )(?<!بدون )(?:ت|ي)?دفع\w*)\s+(?:بس|فقط)\s+(?:اجور\s+|سعر\s+)?(?:ال)?توصيل'
-                 # «ترجع وما تدفعين غير أجور التوصيل»: the same fee behind a negation.
-                 r'|(?:اذا|لو|رجع\w*)(?!\w).{0,60}(?<!\w)و?ما\s*(?:ت|ي)?دفع\w*\s+(?:شي\s+)?(?:غير|الا|سوى|بس)\s+(?:اجور\s+|اجر[هة]\s+|سعر\s+|فلوس\s+)?(?:ال)?توصيل', text):
+    if charges_for_refusal(text):
         raise ValueError('reply.return_fee: a refused piece costs nothing, not even delivery')
     # «نرجع نرتب ويا المندوب» is "arrange it again", not taking the piece back.
     if not proof.get('order_saved') and re.search(

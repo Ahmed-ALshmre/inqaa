@@ -18,7 +18,7 @@ from .contracts import DecisionRejected, DecisionUnavailable, FACT_FIELDS, messa
 from .copy_guard import (
     ROOMY_FIT, enforce_single_question, has_verified_low_stock, is_repetitive_reply,
     mirror_short_customer_bubbles, moderate_pet_names_and_emojis, strip_fake_scarcity,
-    validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims,
+    validate_copy, validate_fulfillment, validate_material, validate_no_bare_oos, validate_order_claims, without_refusal_fee,
 )
 from . import objections
 from .known_facts import (
@@ -5672,7 +5672,7 @@ class Responses:
             if part.get('type') != 'text' or not isinstance(part.get('text'), str):
                 cleaned_parts.append(part)
                 continue
-            text = natural_weight_wording(part['text'])
+            text = without_refusal_fee(natural_weight_wording(part['text']))
             bubbles = self.split_short_bubbles([text], max_len=115, max_parts=2)
             # Only the final bubble can activate checkout or an offer when delivered.
             for lead in bubbles[:-1]:

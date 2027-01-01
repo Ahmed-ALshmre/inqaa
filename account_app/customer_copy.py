@@ -68,7 +68,13 @@ def chat_wording(text):
 
 
 def reply_category(product):
-    return fact((product or {}).get('reply_category') or (product or {}).get('product_type_label')).strip()
+    product = product or {}
+    label = fact(product.get('reply_category') or product.get('product_type_label')).strip()
+    if product.get('reply_category') or ' / ' not in label:
+        return label
+    # «جاكيت / معطف» is the catalogue editor's own heading: a customer reads the garment in the title.
+    garment = re.match(r'\s*(قمصلة|كوت|جاكيت|تراك|طقم|سوت|بدلة|قاط|قميص|بلوزة)(?!\w)', str(product.get('product_name') or ''))
+    return garment[1] if garment else label.split(' / ')[0]
 
 
 def public_product_wording(result, products):

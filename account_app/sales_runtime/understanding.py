@@ -11,7 +11,7 @@ import time
 
 from .. import catalog_profile, checkout, customer_copy, pricing, product_albums, product_variants, variant_inventory
 from .contracts import DecisionUnavailable
-from .copy_guard import validate_fulfillment
+from .copy_guard import charges_for_refusal, validate_fulfillment
 from .gateway import _emit_usage, _post_with_transient_fallback, structured_content
 
 _TEXT = {'type': 'string'}
@@ -172,6 +172,8 @@ def checked_reply(result, context):
         raise ValueError('amount')
     if set(product_variants.requested(said)['colors']) - set(product_variants.requested(everything)['colors']):
         raise ValueError('color')
+    if charges_for_refusal(blob):
+        raise ValueError('return_fee')
     parts = [dict(type='text', text=text) for text in texts]
     if len(re.findall(r'[؟?]+', said)) > 1:
         raise ValueError('questions')
