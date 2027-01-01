@@ -25,6 +25,9 @@ from .store import Store, Scope, Conflict
 from .contracts import DecisionRejected, DecisionUnavailable,ServiceRequired
 from .. import catalog_profile, checkout, child_size_index, product_albums, product_variants, variant_inventory
 
+# Facebook's ready button under a jacket ad, written by Facebook: no Iraqi customer calls a قمصلة a shirt.
+_SHIRTS_BUTTON = re.compile(r'(?m)^\s*كم عدد القمصان المتاحة\s*[؟?]?\s*$')
+
 
 def courier_took_it_back(clean):
     """«المندوب رجع الطلب بدون ما اشوفه» or «دزوا الطلب مرة ثانية»: a delivery already failed."""
@@ -155,6 +158,10 @@ class Entrypoint:
         if media_kind not in {'text', 'image', 'sticker', 'video', 'audio', 'file'}:
             raise ValueError('unsupported_media')
         scope = Scope(store_id, channel, account_id, sender_id)
+        if actor == 'customer' and _SHIRTS_BUTTON.search(text or '') and not any(
+                'tops' in catalog_profile.query_types(product.get('product_name'))
+                for product in self.load_catalog(store_id).products.values()):
+            text = _SHIRTS_BUTTON.sub(lambda hit: hit[0].replace('القمصان', 'القماصل'), text)
         payload = dict(text=text, ad=ad or {}, media_kind=media_kind, media_ref=media_ref)
         if media_kind == 'image' and photo_sizes:
             from .photo_orders import caption_size
