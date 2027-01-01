@@ -22,9 +22,22 @@ QUIET_HOURS = range(1, 8)  # Baghdad: nobody is messaged first between 1 and 8 i
 
 
 def _attempts(db, sender_id, incoming_id):
-    rows = db.execute("SELECT payload FROM ai_jobs WHERE sender_id=? AND kind='resume'", (sender_id,)).fetchall()
-    payloads = [json.loads(payload or '{}') for (payload,) in rows]
-    return sum(bool(data.get('outage_recovery')) and data.get('incoming_id') == incoming_id for data in payloads)
+    """(real attempts, all queued so far): a turn the credit refused was never an attempt."""
+    rows = db.execute("SELECT payload,result FROM ai_jobs WHERE sender_id=? AND kind='resume'", (sender_id,)).fetchall()
+    results = [str(result or '') for payload, result in rows
+               if (data := json.loads(payload or '{}')).get('outage_recovery') and data.get('incoming_id') == incoming_id]
+    return sum('ai_credit_out' not in result for result in results), len(results)
+
+
+def _answered(module, db, sender_id, incoming_id):
+    """«ممكن لقطة أوضح لرقم 2؟» leaves the turn open for staff, but it is an answer: never send it twice."""
+    if module.delivery_state.has_answer_after(db, sender_id, incoming_id):
+        return True
+    rows = db.execute("SELECT raw_payload FROM messages WHERE sender_id=? AND direction='outgoing' AND id>?",
+                      (sender_id, incoming_id)).fetchall()
+    return any(info.get('sales_runtime') == 'v2' and info.get('_delivery_status') == 'accepted'
+               and info.get('_reply_to_message_id') == incoming_id
+               for info in (module.delivery_state.metadata(row[0]) for row in rows))
 
 
 def _lost_retries(db, store_id, since):
@@ -52,7 +65,7 @@ def candidates(module, db, store_id, now=None):
         latest = module.latest_incoming_message(db, sender_id)
         if not latest or str(latest.get('created_at') or '') < cutoff or latest.get('message_type') == 'sticker':
             continue
-        if module.delivery_state.has_answer_after(db, sender_id, latest['id']):
+        if _answered(module, db, sender_id, latest['id']):
             continue
         # Another open review (complaint, order change, cancellation) belongs to staff.
         if db.execute("SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' AND COALESCE(reason,'') NOT LIKE ?"
@@ -60,9 +73,9 @@ def candidates(module, db, store_id, now=None):
             continue
         if not module.is_platform_ai_enabled(db, store_id, sender_id=sender_id) or not module.is_customer_ai_enabled(db, sender_id):
             continue
-        used = _attempts(db, sender_id, latest['id'])
+        used, queued = _attempts(db, sender_id, latest['id'])
         if used < MAX_ATTEMPTS:
-            found.append((sender_id, latest['id'], used))
+            found.append((sender_id, latest['id'], queued))
     return found
 
 
@@ -72,7 +85,7 @@ def close_answered(module, db, store_id):
             "SELECT id,sender_id FROM human_reviews WHERE store_id=? AND status='pending' AND reason LIKE ?",
             (store_id, LIKE)).fetchall():
         latest = module.latest_incoming_message(db, sender_id)
-        if latest and module.delivery_state.has_answer_after(db, sender_id, latest['id']):
+        if latest and _answered(module, db, sender_id, latest['id']):
             db.execute("UPDATE human_reviews SET status='reviewed',replied_at=? WHERE id=?",
                        (module.now_baghdad_iso(), review_id))
     db.commit()

@@ -586,19 +586,23 @@ def make_entry(module, db, scope, allow_write, *, use_backup_model=False):
         from .contracts import DecisionUnavailable
         try:
             res = observe(current, kind, references, products)
-            if (current.channel == 'zernio' and isinstance(res, dict) and res.get('status') == 'matched'
-                    and isinstance(references, list) and len(references) == 1
-                    and len(res.get('product_ids') or []) == 1
-                    and hasattr(module, 'zernio')):
-                try:
-                    module.zernio.link_incoming_image_product(
-                        db, current.store, current.sender, references[0], res['product_ids'][0],
-                    )
-                except Exception:
-                    pass
-            return res
         except DecisionUnavailable:
-            return dict(status='unavailable')
+            res = dict(status='unavailable')
+        if module.ai_transport.credit_refused() and isinstance(res, dict) and (
+                res.get('status') not in {'matched', 'sticker', 'contact_image'} or res.get('unmatched_count')):
+            # The credit ran out while reading it: the picture is not «مو واضحة», it was never looked at.
+            raise DecisionUnavailable('media_provider_http_402')
+        if (current.channel == 'zernio' and isinstance(res, dict) and res.get('status') == 'matched'
+                and isinstance(references, list) and len(references) == 1
+                and len(res.get('product_ids') or []) == 1
+                and hasattr(module, 'zernio')):
+            try:
+                module.zernio.link_incoming_image_product(
+                    db, current.store, current.sender, references[0], res['product_ids'][0],
+                )
+            except Exception:
+                pass
+        return res
 
     def text_reference(current, text, catalog, *, preferred=None):
         if module.is_product_objection(text) or checkout.is_existing_order_followup(text):
@@ -1278,6 +1282,13 @@ def process(module, db, row, incoming_id, *, staff_retry=False, retry_attempt=0,
             return dict(ok=True, reason='conversation_changed')
         stays_active = result['action'] == 'needs_review' and entry.store.snapshot(scope)['data']['control_mode'] == 'active'
         if stays_active or (result['action'] == 'service_failure' and result.get('retryable')):
+            if not stays_active and module.ai_transport.credit_refused():
+                # Not marked handled: the outage recovery answers it once the credit is back.
+                if not allowed(scope):
+                    return dict(ok=True, reason='conversation_changed')
+                review_id = module.create_human_review(db, dict(latest, sender_id=scope.sender),
+                                                       module.outage_recovery.CREDIT_REASON, notify_telegram=False)
+                return dict(ok=True, needs_human=True, human_review_id=review_id, reason='ai_credit_out')
             retry_enabled = module.get_app_setting('sales_service_failure_retry_enabled', '1', db, scope.store) != '0'
             if retry_enabled and retry_attempt < 1 and not stays_active:
                 db.commit()
