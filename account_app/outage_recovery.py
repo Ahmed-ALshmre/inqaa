@@ -12,6 +12,8 @@ CREDIT_REASON = REASON + ' (رصيد الذكاء خالص؛ البوت ساكت
 LIKE = f'%{REASON}%'  # A customer who sent phone and address gets «🔥 حجز جاهز» in front of it.
 # The bot is still closing this sale itself; the review only shows it to staff.
 CHECKOUT_REASON = '🔥 حجز جاهز: الزبون أرسل الرقم وما تثبّت الطلب'
+# Notes the bot left about itself. Nobody closes them, and days later they kept a waiting buyer unanswered.
+OWN_NOTES = ('مراجعة تقنية بعد استنفاد تصحيح القرار%', 'سؤال قياس يحتاج جواب الموظفة%', 'AI متوقف (ai_globally_disabled)%')
 PROBE_SECONDS = 60
 _last_probe = 0.0
 WINDOW_HOURS = 12
@@ -69,7 +71,8 @@ def candidates(module, db, store_id, now=None):
             continue
         # Another open review (complaint, order change, cancellation) belongs to staff.
         if db.execute("SELECT 1 FROM human_reviews WHERE sender_id=? AND status='pending' AND COALESCE(reason,'') NOT LIKE ?"
-                      " AND COALESCE(reason,'')<>?", (sender_id, LIKE, CHECKOUT_REASON)).fetchone():
+                      " AND COALESCE(reason,'')<>? AND NOT (created_at<? AND (reason LIKE ? OR reason LIKE ? OR reason LIKE ?))",
+                      (sender_id, LIKE, CHECKOUT_REASON, cutoff, *OWN_NOTES)).fetchone():
             continue
         if not module.is_platform_ai_enabled(db, store_id, sender_id=sender_id) or not module.is_customer_ai_enabled(db, sender_id):
             continue
