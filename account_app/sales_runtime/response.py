@@ -293,7 +293,15 @@ class Responses:
         return f'نكمّلل{end} حجز القطع اللي اختر{"ت" if gender == "male" else "تي"}ها؟'
 
     def _known_ages(self, scope):
-        return consistency.known_ages(self.store.snapshot(scope)['data'].get('known_facts'),
+        state = self.store.snapshot(scope)['data']
+        if state.get('order_id') and state.get('purchase_event'):
+            # The booked child is served: an age named since then is the one being shopped for now.
+            for row in self.store.db.execute(
+                    """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+                       AND id>? ORDER BY id DESC LIMIT 12""", (scope.key, state['purchase_event'])):
+                if ages := product_variants.child_ages(json.loads(row[0]).get('text') or ''):
+                    return list(dict.fromkeys(round(float(age) * 12) for age in ages))
+        return consistency.known_ages(state.get('known_facts'),
                                       consistency.customer_texts(self.store.db, scope.key, 12))
 
     def _size_is_told(self, scope, state, pid):
