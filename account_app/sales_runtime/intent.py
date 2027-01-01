@@ -536,6 +536,13 @@ def apply_intent(state,plan,event_id,evidence,quote=None,last_reply=None, *, con
     elif (any(c.get('kind')=='delivery_deadline' for c in state['conditions'])
           and not pending and (explicit_purchase(text) or re.search(r'اريد\s+احجز|اشلون\s+احجز|شلون\s+احجز', value))):
         state['conditions']=[c for c in state['conditions'] if c['kind']!='delivery_deadline']
+    elif (not pending and reply.get('question_field') in {'delivery_deadline.accept','purchase_intent'}
+          and '؟' not in text and '?' not in text
+          and (is_confirmation(text) or reply['question_field']=='delivery_deadline.accept'
+               and re.search(r'(?<!\w)(?:عادي|يناسبني|ماكو\s+مشكل[هة])(?!\w)',value)
+               and not re.search(r'(?<!\w)(?:لا|ما|مو)(?!\w)',value))):
+        # «يناسبج هالوقت حتى نثبت؟» «تمام»: they took our window instead of «اريدهن باجر».
+        state['conditions']=[c for c in state['conditions'] if c['kind']!='delivery_deadline']
     contacts=state.get('contact_events',{})
     contextual=state.get('checkout_prompt') and bool(state['cart']) and any(
         state['contact'].get(f) and contacts.get(f) == event_id for f in ('phone','address'))
