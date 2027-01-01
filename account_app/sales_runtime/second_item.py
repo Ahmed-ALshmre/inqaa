@@ -189,6 +189,14 @@ _ONE_PIECE_RE = re.compile(r'(?<!\w)(?:بس(?!\s+(?:كون|خل[يى]|اريد(?
 _SINGLE_RE = re.compile(r'(?<!\w)و?(?:وحد[هة]|واحد[هة]?)(?!\w)')
 _BOTH_RE = re.compile(r'(?<!\w)(?:نعم|اي|اثنين(?:هم|هن)?|ثنين(?:هم|هن)?|القطعتين|قطعتين|كلهم|كلهن)(?!\w)')
 
+_TWO_NAMED_RE = re.compile(r'(?<!\w)(?:ال)?(?:قطعتين|ا?ثنين(?:هم|هن)?)(?!\w)')
+_NOT_TWO_RE = re.compile(r'(?<!\w)(?:بس|فقط|الغي\w*|بلا|بدون|ما|مو|م[انا]?ريد)(?!\w)')
+
+
+def insists_on_two(clean: str) -> bool:
+    """«لا حبي قطعتين، وحدة بنفسجية وحدة وردية»: the «لا» rejects «لو قطعة وحدة بس؟», not the second piece."""
+    return bool((_TWO_NAMED_RE.search(clean) or len(_SINGLE_RE.findall(clean)) > 1) and not _NOT_TWO_RE.search(clean))
+
 
 def accepted_two_children(db, scope, text) -> list[dict]:
     """«اي» right after «تحبين أثبتلج القطعتين؟»: the two quoted pieces, ready for the cart."""
@@ -385,10 +393,10 @@ def missing_second_child(db, scope, state: dict, catalog=None) -> dict | None:
         """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
            AND id>? ORDER BY id""", (scope.key, int(turn[1]))))
     # «وحدة وردي ووحدة أخضر» still describes two pieces.
-    if _ONE_PIECE_RE.search(later) or len(_SINGLE_RE.findall(later)) == 1:
+    if not insists_on_two(later) and (_ONE_PIECE_RE.search(later) or len(_SINGLE_RE.findall(later)) == 1):
         return None
     if part.get('two_children_check'):
-        if _BOTH_RE.search(later):
+        if _BOTH_RE.search(later) or insists_on_two(later):
             return dict(staff=True)
         if len(set(product_variants.child_ages(later))) == 1:
             return None
@@ -643,7 +651,8 @@ def asks_other_garment(text, product):
 
 def wants_other_colour(text):
     """«بس اريد غير لون»: only a wish for another colour, no complaint about a received piece."""
-    return bool(re.fullmatch(r'(?:لا |بس |اي )*(?:اريد[هة]? |اكو |عدكم |عندكم )?(?:غير لون|لون (?:ثاني|غير))(?: عيني| عيوني| حبيبتي)?',
+    return bool(re.fullmatch(r'(?:لا |بس |اي )*(?:اريد[هة]? |اكو |عدكم |عندكم |بي(?:ه|ها)? |منه |منها )?(?:غير لون|لون (?:ثاني|غير))'
+                             r'(?: اكو| عدكم| عندكم| موجود| متوفر| بي(?:ه|ها)?)?(?: عيني| عيوني| حبيبتي)?',
                              re.sub(r'[\s،,.؟?!]+', ' ', checkout.normalized(text)).strip()))
 
 

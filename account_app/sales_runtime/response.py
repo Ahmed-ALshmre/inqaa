@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import add_on_cost, fur_is_recorded, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
+from .checkout_net import ASKS_IF_GIFT, add_on_cost, fur_is_recorded, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -5765,7 +5765,8 @@ class Responses:
         booked = {catalog_profile.effective_family(self.catalog_loader(scope.store).products.get(i['product_id']) or {})
                   for i in order['items']}
         both = re.search(r'(?<!\w)(?:القطعتين|الاثنين|الثنين|ثنينهم|كلهم)(?!\w)', checkout.normalized(message))
-        naming = bool(asked & alike and not (asked & booked) - alike and not alike & booked or both and not asked)
+        gift = ASKS_IF_GIFT.search(checkout.normalized(message)) and any(part.get('post_booking_upsell') for part in sent[:4])
+        naming = bool(asked & alike and not (asked & booked) - alike and not alike & booked or (both or gift) and not asked)
         gender = self._customer_gender(scope, message)
         text = add_on_cost(message, product, order['items'], order['total'], gender, naming)
         return text and dict(type='text', text=text, post_booking_upsell=dict(offer))

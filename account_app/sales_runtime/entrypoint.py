@@ -635,7 +635,15 @@ class Entrypoint:
         row = self.store.db.execute(
             "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
             (scope.key,)).fetchone()
-        return bool(row and json.loads(row[0]).get('post_booking_upsell'))
+        if row and json.loads(row[0]).get('post_booking_upsell'):
+            return True
+        # «اكو بناتي» was answered in between: «غير لون اكو» still asks what the offered add-on comes in.
+        if not re.search(r'(?<!\w)(?:و?اكو|متوفر|موجود|عدكم|عندكم)(?!\w)', checkout.normalized(text)):
+            return False
+        recent = self.store.db.execute(
+            "SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 4",
+            (scope.key,)).fetchall()
+        return any(json.loads(row[0]).get('post_booking_upsell') for row in recent)
 
     def _leave_unfinished_line(self, scope, event_id):
         """«تمام» to a newly pictured model moves on from the earlier model, whose colour was never chosen."""

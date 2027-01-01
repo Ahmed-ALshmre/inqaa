@@ -16,7 +16,7 @@ from .contact import (adds_to_address, capture as capture_contact, checkout_foll
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line, confirmed_stated_line
-from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
+from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with, wants_other_colour
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1434,6 +1434,11 @@ class Runtime:
                                 declined=declines_u,
                             ),
                         )
+                    if (wants_other_colour(text_now) and not active_upsell.get('selected_color')
+                            and len(product_variants.colors(offered_u.get('colors'))) > 1):
+                        # «غير لون اكو» about the add-on: name its colours again.
+                        return dict(action='continue', state_version=snap['version'], post_booking_upsell_reply=dict(
+                            active_upsell, order_id=state['order_id'], explicit=False))
             # Zero-risk post-booking pure courtesy/thanks fast-path (skips DecisionGateway -> 0 tokens!)
             if (state.get('order_id') and not media and text_now
                     and str(state.get('order_status') or '').lower() not in {'cancelled', 'canceled', 'ملغي'}

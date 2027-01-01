@@ -147,12 +147,14 @@ def fur_is_recorded(parts, product):
 
 
 _ASKS_COST = re.compile(r'(?<!\w)(?:سعر\w*|شكد|اشكد|بيش|بكم|بشكد|كم|يصير)(?!\w)')
+# «هذا هدية وياها لو ينحسب ويا المجموع؟»: the price of the add-on, never of the booked piece.
+ASKS_IF_GIFT = re.compile(r'(?<!\w)(?:هدي[هة]|مجان\w*|بلاش)(?!\w).*(?<!\w)[يت]?نحسب\w*(?!\w)')
 
 
 def add_on_cost(message, product, items, total, gender, naming):
     """Price of the piece offered after booking and the bill with it, from its card and the saved order."""
     clean = checkout.normalized(message)
-    if not _ASKS_COST.search(clean) or not naming or re.search(r'(?<!\w)(?:خصم|تخفيض|اقل|قياس|عمر)(?!\w)', clean):
+    if not (_ASKS_COST.search(clean) or ASKS_IF_GIFT.search(clean)) or not naming or re.search(r'(?<!\w)(?:خصم|تخفيض|اقل|قياس|عمر)(?!\w)', clean):
         return None
     try:
         units, amount, _ = pricing.terms(product)
