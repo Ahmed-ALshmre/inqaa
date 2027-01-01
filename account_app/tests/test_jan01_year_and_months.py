@@ -16,6 +16,13 @@ class YearAndMonths(unittest.TestCase):
             self.assertEqual([months], [round(age * 12) for age in product_variants.child_ages(text)], text)
         self.assertEqual([3, 5], product_variants.child_ages('سنه 3، سنه 5'))
 
+    def test_a_child_who_has_just_turned_three(self):
+        for text in ('توه كمل ال3', 'ي هو عمره\nسنين\nتوه كمل ال3\nيوم عيد ميلاده', 'اريد عمر كمل التلث سنين', 'كمل ال3 سنين',
+                     'تلاث سنوات'):
+            self.assertEqual([3], product_variants.child_ages(text), text)
+        for text in ('كمل ال3 قطع', 'كمل ال30', 'كمل 3', 'ثلث المبلغ'):
+            self.assertEqual([], product_variants.child_ages(text), text)
+
     def test_the_age_stays_known_for_the_next_reply(self):
         dress = base.model('D', 'فستان كاروهات', 'dresses', 'girls', '1، 2، 3', 12000, colors='اسود', size_system='legacy')
         self.talk([dress], [('', 'IMG:D'), ('سنه 11شهر', 'إي عيوني، يرهم لعمرها.'), ('نوعيه شنو', 'قماشها تركي شتوي')])

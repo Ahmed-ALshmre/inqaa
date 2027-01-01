@@ -133,6 +133,14 @@ def normalize_age_words(value):
                   pair_units, text)
     # «ثالث.سنوات» / «ثالث سنين» is «ثلاث» misspelt; «الثالث» stays the third child.
     text = re.sub(r'(?<!\w)ثالث[\s.]*(?=(?:سنوات|سنين)(?!\w))', 'ثلاث ', text)
+    # «كمل التلث سنين», «ال3 سنين»: three, misspelt or with the article stuck to the digit.
+    text = re.sub(r'(?<!\w)(ال)?(?:تلث|تلاث|ثلث)\s+(?=(?:سنوات|سنين)(?!\w))', 'ثلاث ', text)
+    text = re.sub(r'(?<!\w)ال(\d{1,2})\s*(?=(?:سنوات|سنين|سن[هة])(?!\w))', r'\1 ', text)
+    # «توه كمل ال3»: a child has just turned three; «كمل ال3 قطع» is not an age.
+    text = re.sub(r'(?m)(?<!\w)((?:توه|توها|هسه)\s+(?:م?كمل\w*|صار\w*|دخل\w*)|م?كمل(?:ت|[هة])?)\s+'
+                  r'((?:ال)?)(\d{1,2})(?=[ \t.،!]*$)',
+                  lambda hit: f'{hit[1]} {hit[3]} سنوات' if 1 <= int(hit[3]) <= 16 and (hit[2] or hit[1].startswith('تو'))
+                  else hit[0], text)
     text = shared_age_unit(text)
     # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال", "4 سنە")
     # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
