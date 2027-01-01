@@ -462,6 +462,17 @@ class Runtime:
             ref['available_photo_color'] = picked['color']
         return ref
 
+    def answers_details_request(self, scope, state, text):
+        """The address we asked for, sent from under another ad: it is still for the piece we asked about."""
+        if state.get('order_id') or not {'phone', 'address'} & set(checkout.contact_fields(text, {})):
+            return False
+        rows = self.store.db.execute("""SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' AND reply_key=(
+            SELECT reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1)""",
+                                     (scope.key, scope.key)).fetchall()
+        asked = checkout.normalized(' '.join(json.loads(row[0]).get('text') or '' for row in rows))
+        return bool(re.search(r'(?<!\w)(?:ال)?(?:عنوان\w*|رقم\s+(?:ال)?(?:موبايل|تلفون|هاتف)\w*)', asked)
+                    and not product_variants.child_ages(text) and not product_variants.requested(text)['colors'])
+
     def reference_for(self, scope, catalog, state, payload):
         text = payload.get('text', '')
         if payload.get('staff_verified_product') == state.get('focus_product_id') and payload.get('staff_verified_product'):
@@ -537,6 +548,8 @@ class Runtime:
                 # but honor a brand-new ad click for a different product.
                 current_ad_id = (ad or {}).get('ad_id') if isinstance(ad, dict) else (ad if isinstance(ad, str) else None)
                 seen_ad = False
+                if current_ad_id and self.answers_details_request(scope, state, text):
+                    return dict(status='none')
                 if current_ad_id:
                     prior_ads = self.store.db.execute(
                         # A click a day later is a new visit, even from an ad this chat came from before.
