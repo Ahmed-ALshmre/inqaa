@@ -15,7 +15,7 @@ from .cart import CartService
 from .contact import (adds_to_address, capture as capture_contact, checkout_followup, checkout_inspection_question, contact_only,
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
-from .checkout_net import accepted_line
+from .checkout_net import accepted_line, confirmed_stated_line
 from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
@@ -2003,6 +2003,7 @@ class Runtime:
             newly_rejected_colors = rejected_colors(text_now) if text_turn and not state.get('order_id') else []
             newly_rejected_cats = catalog_profile.excluded_types(text_now) if text_turn and not state.get('order_id') else []
             pair_lines = (accepted_two_children(self.store.db, scope, text_now) or accepted_line(self.store.db, scope, text_now)
+                          or confirmed_stated_line(self.store.db, scope, catalog, state, text_now)
                           if text_turn and not state['cart'] and not state.get('order_id') else
                           accepted_shown_piece(self.store.db, scope, text_now)
                           if text_turn and len(state['cart']) == 1 and not state.get('order_id') else [])
@@ -2010,6 +2011,11 @@ class Runtime:
                 raw = dict(intent='buy' if photo_orders.requests_two_photos(text_now) else 'continue', changes=album_changes)
             elif addon_values:
                 raw = dict(intent='buy', changes=[dict(new_line=True, values=addon_values)])
+            elif (text_turn and not state.get('order_id') and len(state['cart']) == 1 and not state['cart'][0].get('color')
+                  and (told := confirmed_stated_line(self.store.db, scope, catalog, state, text_now))
+                  and told[0].get('color') and told[0]['product_id'] == state['cart'][0]['product_id']):
+                # «أثبت» with the address: the colour they named earlier completes the waiting piece.
+                raw = dict(intent='buy', changes=[dict(line_ref=state['cart'][0]['line_id'], values=dict(color=told[0]['color']))])
             elif pair_lines:
                 raw = dict(intent='buy', changes=[dict(new_line=True, values=values) for values in pair_lines])
             elif addon_reply == 'keep' or rejected_secondary_offer or just_browsing:

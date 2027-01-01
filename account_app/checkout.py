@@ -45,6 +45,10 @@ def explicit_purchase(value):
     if re.fullmatch(r'(?:(?:نعم|اي|اكيد|تمام|اوكي?|موافق[هة]?)\s+(?:اريد\s+)?(?:ال)?(?:تثبيت|حجز)|(?:اريد\s+)?(?:تثبيت|حجز))'
                     r'(?:\s+(?:ال)?(?:طلب|حجز|قطع[هة]))?(?:\s+(?:عيني|عيوني|حبيبتي|حياتي|رجاء|هسه|فدو[هة]))*[\s.!،]*', text.strip()):
         return True
+    # «أثبت، ناحية كذا 07…»: the answer to «أثبتلك الطلب؟» written together with where it goes.
+    if (re.match(r'\s*(?:(?:اي|نعم|تمام|خلص|اوكي?)[\s،,.]+)?ا?ثبت(?=[\s،,.]+\S)', text) and phone_number(text)
+            and not re.search(r'[؟?]|(?<!\w)(?:اذا|لو|بشرط|بعدين|ما|مو)(?!\w)', text)):
+        return True
     direct = r'(?<!\w)(?:ثبتي(?:لي|ه|ها|هن|هم)?|ثبت(?:\s*لي|ولي|وا)|ا?حجزي(?:لي|لنا|ه|ها|هن|هم)?|احجز(?:يلي|ي|لي|ولي|وا)?)(?!\w)'
     requested = (r'(?<!\w)(?:اريد(?:ج|ك)?|ممكن)\s+(?:ان\s+)?'
                  r'(?:ت?حجز(?:ينلي|يلي|لي|ولي|ين|ون)?|ت?ثبت(?:ينلي|يلي|لي|ولي|ين|ون|ي)?|اطلب|احجز|اشتري)(?!\w)')
@@ -214,6 +218,10 @@ def contact_fields(text, previous=None):
     locality_raw = re.split(r"(?:قرب|مقابل|مقابيل|خلف|يم|مجاور|شارع|مول|جامع|مستشفى)\s", clean, maxsplit=1)[0]
     if not locality_raw.strip():
         locality_raw = clean
+    # «شيخان طابعة للموصل»: which province the place belongs to.
+    belongs = re.search(r'(?<!\w)[تط]ابع(?:[هة]|ين)?\s+(?:الى\s+|الي\s+)?ل?(?:ل|محافظ[هة]\s+)?(?=\w)', clean)
+    if belongs:
+        locality_raw = clean[:belongs.start()] + ' ' + clean[belongs.end():]
     locality = _fold_kurdish_geo(locality_raw)
     if declaration or not is_question:
         province_hits = []
@@ -258,9 +266,12 @@ def contact_fields(text, previous=None):
     if explicit:
         address = explicit.group(1).strip(" ,،.\n")
     elif not is_question and not re.search(r"\b(?:اريد|احجز|فستان|سوت|قميص|وزن|قياس)\b", clean) and (location_marker or province):
-        address = re.sub(r"^(?:اني من|انا من|من)\s+", "", without_phone).strip()
+        address = re.sub(r"^(?:اني من|انا من|من|[أا]?ثبت[\s،,.]+)\s*", "", without_phone).strip()
+        address = re.sub(r"^ل(?=(?:ناحي|قضاء|قري|حي)\w*\s)", "", address)
     else:
         address = ""
+    if belongs and province and (previous.get('address') or not clean[:belongs.start()].strip()):
+        address = ''  # It names the province of the address they already wrote; it does not replace it.
     if province and address and not explicit:
         # Mixed bargaining + contact messages must not print the proposed price
         # or purchase instruction on the courier's address label.

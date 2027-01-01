@@ -133,6 +133,11 @@ def normalize_age_words(value):
                   pair_units, text)
     # «ثالث.سنوات» / «ثالث سنين» is «ثلاث» misspelt; «الثالث» stays the third child.
     text = re.sub(r'(?<!\w)ثالث[\s.]*(?=(?:سنوات|سنين)(?!\w))', 'ثلاث ', text)
+    # «لم يبق من الشتاء إلى شهرين»: how long the winter lasts, not a child of two months.
+    text = re.sub(r'((?<!\w)[وب]?(?:ال)?(?:شتاء?|صيف|موسم|برد)(?!\w)(?:(?!عمر)[^\n\d]){0,20}?)(?<!\w)(?:\d{1,2}\s*)?(?:شهرين|شهر|اشهر|شهور)(?!\w)',
+                  r'\1', text)
+    # «لولد عشر السنوات»: the article moved from the number to the unit.
+    text = re.sub(r'(?<!\w)((?:ال)?(?:ثلاث|اربع|خمس|ست|سبع|ثمان[يى]?|تسع|عشر)[هة]?|\d{1,2})\s+ال(سنوات|سنين)(?!\w)', r'\1 \2', text)
     # «كمل التلث سنين», «ال3 سنين»: three, misspelt or with the article stuck to the digit.
     text = re.sub(r'(?<!\w)(ال)?(?:تلث|تلاث|ثلث)\s+(?=(?:سنوات|سنين)(?!\w))', 'ثلاث ', text)
     text = re.sub(r'(?<!\w)ال(\d{1,2})\s*(?=(?:سنوات|سنين|سن[هة])(?!\w))', r'\1 ', text)

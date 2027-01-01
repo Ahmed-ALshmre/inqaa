@@ -249,6 +249,30 @@ def accepted_line(db, scope, text):
     return [line] if line else []
 
 
+def confirmed_stated_line(db, scope, catalog, state, text):
+    """«تحب أثبتلك الطلب؟» «أثبت، ناحية كذا 07…»: the yes and the address together book the piece they described."""
+    product = catalog.products.get(state.get('focus_product_id') or '')
+    if not product or not checkout.phone_number(text) or not checkout.explicit_purchase(text):
+        return []
+    replies = [json.loads(row[0]).get('text') or '' for row in db.execute(
+        """SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' AND reply_key=(
+           SELECT reply_key FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1)""",
+        (scope.key, scope.key))]
+    if not re.search(r'(?<!\w)[ان]ثبت\w*', checkout.normalized(' '.join(replies))):
+        return []
+    line = stated_line(catalog, product, customer_words(db, scope))
+    return [line] if line else []
+
+
+def customer_words(db, scope):
+    """What the customer wrote in the last day."""
+    said = '\n'.join(json.loads(r[0]).get('text') or '' for r in db.execute(
+        """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
+           AND received_at>=? ORDER BY id DESC LIMIT 25""", (scope.key, time.time() - 86400)))
+    # «عمر7سماوه» is one glued word: the age still counts.
+    return re.sub(r'(عمر\w{0,2}?)\s*(\d{1,2})(?=[ء-ي])', r'\1 \2 ', checkout.normalized(said))
+
+
 class CheckoutNet:
     """Runs after every customer turn, whichever path answered it."""
 
@@ -308,12 +332,8 @@ class CheckoutNet:
             missing = CartService(self.store, catalog).readiness(scope)['missing_fields']
         except Conflict:
             return  # The chosen piece left the catalogue; staff have the review.
-        said = '\n'.join(json.loads(r[0]).get('text') or '' for r in self.store.db.execute(
-            """SELECT payload FROM sales_v2_events WHERE scope=? AND actor='customer' AND kind='message'
-               AND received_at>=? ORDER BY id DESC LIMIT 25""", (scope.key, time.time() - 86400)))
+        said = customer_words(self.store.db, scope)
         gender, shown = self.gender(scope, text), self._only_shown(scope, catalog)
-        # «عمر7سماوه» is one glued word: the age still counts.
-        said = re.sub(r'(عمر\w{0,2}?)\s*(\d{1,2})(?=[ء-ي])', r'\1 \2 ', checkout.normalized(said))
         candidate = None if state.get('cart') else shown if not state.get('focus_product_id') else \
             catalog.products.get(state['focus_product_id'])
         line_ready = stated_line(catalog, candidate, said) if candidate else None
