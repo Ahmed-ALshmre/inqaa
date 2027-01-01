@@ -136,7 +136,7 @@ def normalize_age_words(value):
     text = shared_age_unit(text)
     # Normalize common Iraqi/Kurdish year typos right after a digit (e.g. "٤سوات", "٣سنوان", "13 ساڵ", "٣سال", "4 سنە")
     # and compacted ranges like "7ال8 سنه" so they NEVER mis-parse as bare "سنه" (= 1 year)!
-    text = re.sub(r'(\d{1,2}(?:\.\d+)?)\s*(?:سوات|سنوان|ينوات|شنوات|سنرات|سنولت|سنواو|سنوت|شنوت|ساڵ|سال)(?!\w)', r'\1 سنوات', text)
+    text = re.sub(r'(\d{1,2}(?:\.\d+)?)\s*(?:سوات|سنوان|ينوات|شنوات|سنرات|سنولت|سنواو|سنوت|شنوت|سين|ساڵ|سال)(?!\w)', r'\1 سنوات', text)
     text = re.sub(r'(\d{1,2})\s*ال\s*(\d{1,2})\s*(?=سنوات|سن[هة]|سنين)', r'\1 الي \2 ', text)
     # «يدخل ل7 سنه»: the joined preposition hid the number and left a bare "سنه" (= 1 year).
     text = re.sub(r'(?<!\w)([لب])(?=\d{1,2}(?:\.\d+)?\s*(?:سنوات|سن[هة]|سنين|اشهر|شهور|شهر)(?!\w))', r'\1 ', text)
@@ -145,6 +145,9 @@ def normalize_age_words(value):
     for between in (rf'(\d{{1,2}})(?:{year})?\s*و\s*بين\s*(?:ال)?(\d{{1,2}})', rf'بين\s*(?:ال)?(\d{{1,2}})(?:{year})?\s*و\s*(?:ال)?(\d{{1,2}})'):
         text = re.sub(rf'(?<!\w)(عمر(?:ه|ها)\s*){between}(?={year})',
                       lambda hit: f'{hit[1]}{hit[2]} الي {hit[3]}' if int(hit[3]) == int(hit[2]) + 1 else hit[0], text)
+    # «سنه 11شهر» without «و» is one child of a year and eleven months, never eleven years.
+    text = re.sub(r'(?<!\w)((?:\d{1,2}[ \t]*)?(?:سن[هة]|سنتين|سنوات|سنين))[ \t]+(\d|1[01])[ \t]*(اشهر|شهور|شهر)(?!\w|[ \t]*\d)',
+                  r'\1 و\2 \3', text)
     # Iraqi declarations also put the unit first: "سنه 3، سنه 5".
     # Do not let the standalone word "سنة" become a separate one-year child.
     def unit_first(hit):
