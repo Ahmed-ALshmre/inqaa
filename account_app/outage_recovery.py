@@ -13,7 +13,7 @@ LIKE = f'%{REASON}%'  # A customer who sent phone and address gets «🔥 حجز
 # The bot is still closing this sale itself; the review only shows it to staff.
 CHECKOUT_REASON = '🔥 حجز جاهز: الزبون أرسل الرقم وما تثبّت الطلب'
 # Notes the bot left about itself. Nobody closes them, and days later they kept a waiting buyer unanswered.
-OWN_NOTES = ('مراجعة تقنية بعد استنفاد تصحيح القرار%', 'سؤال قياس يحتاج جواب الموظفة%', 'AI متوقف (ai_globally_disabled)%')
+OWN_NOTES = ('مراجعة تقنية بعد استنفاد تصحيح القرار%', 'سؤال قياس يحتاج جواب الموظفة%', 'AI متوقف (%')
 PROBE_SECONDS = 60
 _last_probe = 0.0
 _started = False

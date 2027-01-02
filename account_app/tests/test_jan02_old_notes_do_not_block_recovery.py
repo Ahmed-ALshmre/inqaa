@@ -8,7 +8,8 @@ from account_app.tests.test_dec23_outage_recovery import NOON, OutageRecoveryTes
 
 OWN = ('مراجعة تقنية بعد استنفاد تصحيح القرار: primary_reply_failed_after_consultation:reply.booking',
        'سؤال قياس يحتاج جواب الموظفة',
-       'AI متوقف (ai_globally_disabled); رسالة جديدة من الزبون تحتاج تدخل بشري')
+       'AI متوقف (ai_globally_disabled); رسالة جديدة من الزبون تحتاج تدخل بشري',
+       'AI متوقف (ai_disabled_for_conversation); رسالة جديدة من الزبون تحتاج تدخل بشري')
 
 
 class OldNotesDoNotBlockRecovery(unittest.TestCase):
@@ -36,6 +37,13 @@ class OldNotesDoNotBlockRecovery(unittest.TestCase):
         self.assertTrue(result.get('deliveries'), result)
         self.assertEqual(0, self.tick(), 'answered once')
         self.assertEqual(len(OWN), self.pending(), 'only the outage note is closed')
+
+    def test_a_conversation_still_switched_off_stays_silent(self):
+        self.outage()
+        self.note(OWN[3], timedelta(days=3))
+        with m.app.app_context():
+            m.set_customer_ai_enabled(m.get_db(), self.sender, False, reason='manual')
+        self.assertEqual(0, self.tick())
 
     def test_a_fresh_note_still_belongs_to_staff(self):
         self.outage()
