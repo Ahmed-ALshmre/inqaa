@@ -566,6 +566,8 @@ def build_two_children_parts(db, store_id: str, catalog, product: dict | None, t
         product = same[0] if len(same) == 1 else product
     if len(ages) < 2 or re.search(r'(?<!\w)(?:[3-9]|ثلاث[هة]?|اربع[هة]?)\s*(?:قطع|قماصل|تراكات|وحد)', checkout.normalized(text)):
         return None  # «٣ قطع، وحدة عمر ٤ و٢ عمر سنتين» is not one piece per age.
+    if not pairs and max(len(set(asked)), len(re.findall(r'(?<!\w)سن(?:وات|ين|[هة])(?!\w)', checkout.normalized(text)))) > max(len(ages), 2):
+        return None  # «الكريمي ٤ والأحمر ٥ والقمصلة الوردي ٥»: more pieces than ages; two alternatives would drop some.
     if len(ages) > 4:
         return None  # A list of sizes, not a family; quoting only some of them would drop a child.
     age_months_list = [round(float(a) * 12) for a in ages]

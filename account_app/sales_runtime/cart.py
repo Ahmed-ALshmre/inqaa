@@ -25,6 +25,12 @@ class Catalog:
                     and tuple(map(int,numeric.groups()))==tuple(declared[0])):
                 product['_raw_sizes']=product['sizes']
                 product['sizes']=f'وزن {numeric[1]} إلى {numeric[2]} كيلو'
+            listed=[int(n) for n in re.findall(r'\d+',raw)] if re.fullmatch(r'\d{1,2}(?:\s*[،,]\s*\d{1,2})+',raw.strip()) else []
+            if (listed and product.get('size_system') in (None,'','legacy') and product.get('audience') in {'girls','boys','children'}
+                    and max(listed)<=17 and sorted(listed)==list(range(min(listed),max(listed)+1))):
+                # «1، 2، 3» on a child's card are years; the bot asked «شنو قياسج؟» right after «عمر 3 سنوات».
+                product['_raw_sizes']=product['sizes']
+                product['sizes']=f'من {min(listed)} الى {max(listed)} سنة'
             data=product_variants.size_data(product.get('sizes') or '')
             product['selection_mode']=(product.get('size_system') if product.get('size_system') not in (None,'','legacy') else
                 'weight' if product_variants.weight_only_ranges(product) else

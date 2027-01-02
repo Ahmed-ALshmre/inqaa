@@ -76,6 +76,26 @@ def honest_change(parts, items, gender='', message=''):
     return parts
 
 
+_TWO_SIZES = re.compile(r'(?<!\w)(?:ن|ا)?(?:نجهز|اجهز|ندز|ادز|دز|نرسل|ارسل|رسل)\w*\s+(?:ال)?(?:قياسين|ثنين\w*|اثنين\w*|قطعتين)(?!\w)')
+_TO_CHOOSE = re.compile(r'(?<!\w)و?(?:ت?ختار\w*|تاخذ\w*\s+اللي|اللي\s+(?:يناسب|تناسب|يعجب|تعجب|يرهم|ترهم)\w*)')
+
+
+def one_of_two_sizes(parts, items, gender=''):
+    """«ندزلج القياسين وتاخذين اللي يناسبها» is a service nobody agreed to, and the order holds one piece."""
+    said = checkout.normalized(' '.join(p['text'] for p in parts if isinstance(p.get('text'), str)))
+    if not _TWO_SIZES.search(said) or not _TO_CHOOSE.search(said) or sum(int(i.get('quantity') or 1) for i in items or []) > 1:
+        return None
+    male = gender == 'male'
+    for_you = 'لك' if male else 'لج'
+    if items:
+        item = items[0]
+        saved = ' '.join(filter(None, (item.get('product_name') or 'القطعة', item.get('color'), f"قياس {item['size']}" if item.get('size') else '')))
+        return dict(type='text', text=f"طلب{'ك' if male else 'ج'} المسجل هسه: {saved}. إرسال قياسين حتى {'تختار' if male else 'تختارين'} "
+                                      f'بعده ما مسجل، راح نبلغ القسم حتى يأكدو{for_you} 🌷')
+    return dict(type='text', text=f"إرسال قياسين حتى {'تختار' if male else 'تختارين'} لازم يأكده القسم أول. "
+                                  f"هسه يا قياس {'تريد' if male else 'تريدين'} أثبت{for_you}؟")
+
+
 _WANTS_PICTURED = re.compile(r'(?<!\w)(?:اريد|رايد|ردت|هاي|هاذي|هذي|هذا|نفس|بدل\w*)(?!\w)')
 _NOT_A_SWAP = re.compile(r'(?<!\w)(?:بيش|سعر\w*|شكد|اشكد|كم|شوكت|وصل\w*|واصل\w*|يوصل|استلم\w*|غلط|مو\s+نفس\w*|رجع\w*|ارجاع|الغي|الغاء|لا\s+اريد|ما\s+اريد)(?!\w)')
 _INSTEAD, _TOO = re.compile(r'(?<!\w)(?:بدال\w*|بدل\w*|مكان\w*)'), re.compile(r'(?<!\w)(?:ويا\w*|الاثنين|الثنين|ثنينهم|هم)(?!\w)')

@@ -10,7 +10,7 @@ from .. import child_fit
 from .. import catalog_profile, checkout, child_size_index, customer_copy, owner_sales, pricing, product_albums, product_links, product_variants, reply_layout, sales_answers, sales_intelligence, sales_playbook, sales_strategy, sales_voice, variant_inventory
 from ..sales_recovery import real_photo_request
 from . import consistency, hybrid_playbook, reply_style, understanding
-from .checkout_net import ASKS_IF_GIFT, add_on_cost, fur_is_recorded, honest_booking, honest_change, pictured_instead, swap_answer, swap_question
+from .checkout_net import ASKS_IF_GIFT, add_on_cost, fur_is_recorded, honest_booking, honest_change, one_of_two_sizes, pictured_instead, swap_answer, swap_question
 from .backup import BackupFailed, consult
 from .cart import CartService
 from .store import Conflict, digest
@@ -5845,6 +5845,15 @@ class Responses:
             print(f'[ReplyStyle] reply kept: {type(exc).__name__} {str(exc)[:60]}', flush=True)
             return parts
 
+    def _ask_staff_two_sizes(self, scope, text):
+        reason = 'خدمة مطلوبة: two_sizes_to_choose'
+        with self.store.transaction():
+            self.store.db.execute("""INSERT INTO human_reviews(sender_id,store_id,message_text,reason,status,created_at)
+                SELECT ?,?,?,?,'pending',? WHERE NOT EXISTS
+                (SELECT 1 FROM human_reviews WHERE sender_id=? AND store_id=? AND reason=? AND status='pending')""",
+                (scope.sender, scope.store, text, reason, datetime.now(ZoneInfo('Asia/Baghdad')).isoformat(),
+                 scope.sender, scope.store, reason))
+
     def _consistent(self, scope, turn_id, parts):
         """Every reply, local or written by the model, passes here before it is saved."""
         if not any(isinstance(part.get('text'), str) for part in parts):
@@ -5873,6 +5882,11 @@ class Responses:
         if verified_order(self.store.db, scope, state.get('order_id')):
             saved = self.store.db.execute('SELECT order_items FROM orders WHERE id=?', (state['order_id'],)).fetchone()
             parts = honest_change(parts, json.loads(saved[0]), gender, event.get('text') or '')
+        else:
+            saved = None
+        if one := one_of_two_sizes(parts, json.loads(saved[0]) if saved else [], gender):
+            parts = [one]
+            self._ask_staff_two_sizes(scope, event.get('text') or '')
         parts = [dict(p, text=re.sub(r'(ألفين|الفين)\s+(?:ألف|الف)(?!\w)', r'\1', p['text']))
                  if isinstance(p.get('text'), str) else p for p in parts]
         step = ''

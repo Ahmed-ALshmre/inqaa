@@ -1043,6 +1043,7 @@ class Entrypoint:
         continue_selling = bool(
             self.responses and store_flag_enabled(self.store.db, scope.store, 'sales_missing_fact_continue', default=True)
         )
+        asked_before = []
         def handle(state):
             if self.runtime.orders.allow_write and not self.runtime.orders.allow_write(scope):
                 raise Conflict('turn_superseded')
@@ -1060,6 +1061,8 @@ class Entrypoint:
                 DO UPDATE SET status='pending',updated_at=excluded.updated_at,review_id=excluded.review_id''',
                 (scope.store,product['product_id'],product.get('product_name',''),missing['field'],question,
                  question_key(question),scope.sender,review,now,now))
+            asked_before[:] = [q for q in state['pending_questions'] if q.get('field') == missing['field']
+                               and q.get('product_id') == missing['product_id']]
             state['pending_questions'].append(dict(event_id=event_id,review_id=review,**missing))
             if continue_selling:
                 state['control_mode'] = 'active'
@@ -1084,6 +1087,9 @@ class Entrypoint:
             parts = [dict(type='text', text=f'{honest} {follow_q}', question_field=qf, missing_fact=missing['field'])]
             if snap['data'].get('order_id'):  # Already booked: nothing left to ask for.
                 parts = [dict(type='text', text=honest, missing_fact=missing['field'])]
+            if asked_before:  # The same question again: the same sentence with another question looks like a machine.
+                parts = [dict(type='text', missing_fact=missing['field'], text=(
+                    f'سؤال{"ك" if male else "ج"} وصل للموظفين وبعده ما وصلني الجواب، أول ما يجاوبون أكتبل{"ك" if male else "ج"} 🌷'))]
             self.store.enqueue_reply(scope, f'missing-fact-reply:{event_id}', res['state_version'], parts)
             res = dict(res, reply=dict(action='queued', parts=1))
         return res
