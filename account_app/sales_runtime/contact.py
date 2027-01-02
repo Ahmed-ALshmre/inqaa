@@ -150,7 +150,11 @@ def declarations(text, previous):
     fields = {}
     address_text, _ = delivery_note(text)
     from .intent import will_return
+    joined_text = re.sub(r'\s+', ' ', checkout.normalized(address_text)).strip()
     for line in address_text.splitlines():
+        if (checkout.normalized(line).strip(' .،,') in {'كوت', 'الكوت'}
+                and any(checkout.names_a_coat(joined_text, hit) for hit in re.finditer(r'(?<!\w)(?:ال)?كوت(?!\w)', joined_text))):
+            continue  # «احجزلي / الكوت / الاسود», one word a bubble, is the garment and not the city.
         if will_return(line):
             continue  # «اني من بغداد وحاليا بالبصرة وارجع واراسلكم» is a goodbye, not a delivery address.
         if SAME_PHONE.search(checkout.normalized(line)):

@@ -1082,6 +1082,8 @@ class Entrypoint:
                 else:
                     follow_q, qf = ('شنو القياس واللون اللي ببالك؟' if male else 'شنو القياس واللون اللي ببالج؟'), 'cart.new.size'
             parts = [dict(type='text', text=f'{honest} {follow_q}', question_field=qf, missing_fact=missing['field'])]
+            if snap['data'].get('order_id'):  # Already booked: nothing left to ask for.
+                parts = [dict(type='text', text=honest, missing_fact=missing['field'])]
             self.store.enqueue_reply(scope, f'missing-fact-reply:{event_id}', res['state_version'], parts)
             res = dict(res, reply=dict(action='queued', parts=1))
         return res

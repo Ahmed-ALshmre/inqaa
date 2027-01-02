@@ -16,7 +16,7 @@ from .contact import (adds_to_address, capture as capture_contact, checkout_foll
                       declined_phone, delivery_note, shipping_selection, stated_checkout_total)
 from .references import References
 from .checkout_net import accepted_line, confirmed_stated_line
-from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, points_without_naming, missing_second_child, quotes_order_with, wants_other_colour
+from .second_item import SecondChildMissing, advised_age_months, accepted_shown_piece, accepted_two_children, is_garment, corrects_booked_age, leaves_upsell, no_child_for_it, only_the_booked_piece, names_piece_and_colour, points_without_naming, missing_second_child, quotes_order_with, wants_other_colour
 from .store import Conflict, Store, digest
 from .contracts import clean_plan, validate_plan, DecisionRejected, DecisionUnavailable, BusinessChoice,ServiceRequired,message_context
 from .facts import resolve as resolve_fact,PRODUCT_FACT_FIELDS,POLICY_FIELDS,requested_fields,only_same_day_question
@@ -1097,6 +1097,11 @@ class Runtime:
                     picks = self.resolved_multi_photo_picks(
                         catalog, offered, text_now, has_contact=bool(captured.get('fields'))
                     )
+                    # «احجزلي الكوت الاسود» under two alternatives still names the black coat they came for.
+                    if (len(picks) == 1 and state.get('focus_product_id') not in {None, *offered}
+                            and names_piece_and_colour(text_now, catalog.products.get(state['focus_product_id']))
+                            and not names_piece_and_colour(text_now, catalog.products[picks[0]])):
+                        picks = [state['focus_product_id']]
                     if len(picks) == 1:
                         reference = dict(status='known', source='presentation', product_id=picks[0])
                     elif (not picks and not captured.get('fields') and not state.get('cart')
