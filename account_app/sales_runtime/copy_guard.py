@@ -98,6 +98,9 @@ def validate_fulfillment(parts, proof):
     if not proof.get('carrier_contacted') and re.search(
             r'(?<!\w)و?(?:ثبتت|ثبتنا|رتبت|رتبنا|نسقت|نسقنا|بلغت|بلغنا|وصيت|وصينا|استعجلت|استعجلنا)\w*\s+[^.؟!\n]{0,15}(?:(?:ال)?شرك[هة]|(?:ال)?مندوب)', text):
         raise ValueError('reply.action: nothing was arranged with the carrier; say the staff will follow up')
+    if not proof.get('carrier_contacted') and re.search(
+            r'(?<!\w)و?(?:رفعت|رفعنا|سويت|سوينا|قدمت|قدمنا|دزيت|دزينا|سجلت|سجلنا)\w*\s+(?:\w+\s+)?(?:طلب\s+)?(?:ال)?استعجال', text):
+        raise ValueError('reply.action: no urgent request was filed; say the staff will follow up')
     if not proof.get('order_dispatched') and re.search(
             r'(?:طلبج|طلبك|الطلب)\s*(?:تجهز|طلع|طالع|انشحن|بالطريق)|'
             r'(?:اليوم|باجر)\s+(?:ال)?مندوب.{0,20}(?:يسلم|يوصل)', text):

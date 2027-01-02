@@ -421,13 +421,33 @@ def fewer_than_we_said(db, scope, state: dict, catalog=None) -> bool:
     return False
 
 
+_EACH_DIFFERENT_RE = re.compile(r'(?<!\w)كل\s+(?:واحد[هة]?|وحد[هة]|قطع[هة])\s*(?:ب?(?:شكل|لون)|غير\s+(?:شكل|لون))')
+_ALL_THE_SAME_RE = re.compile(r'(?<!\w)(?:كلهن|كلهم|ثنينهن|ثنينهم|نفس\s+(?:ال)?لون)(?!\w)')
+
+
+def wanted_each_different(db, scope, state: dict) -> bool:
+    """«لا اريد كل واحد شكل او لون», and the cart about to be booked holds them all in one colour."""
+    cart = state.get('cart') or []
+    if (sum(int(line.get('quantity') or 1) for line in cart) < 2
+            or len({(line.get('product_id'), line.get('color')) for line in cart}) != 1):
+        return False
+    for row in db.execute("""SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
+            ORDER BY id DESC LIMIT 8""", (scope.key,)):
+        said = checkout.normalized(json.loads(row[0]).get('text') or '')
+        if _EACH_DIFFERENT_RE.search(said):
+            return True
+        if _ALL_THE_SAME_RE.search(said) and not re.search(r'[؟?]|(?<!\w)(?:شكد|بيش|سعر\w*|يصير\w*)(?!\w)', said):
+            return False
+    return False
+
+
 def missing_second_child(db, scope, state: dict, catalog=None) -> dict | None:
     """The customer asked for a piece per child, but the cart about to be booked holds one.
 
     First time: the quote to confirm. After the customer confirms both and the cart
     still holds one piece: dict(staff=True), so half an order is never booked.
     """
-    if fewer_than_we_said(db, scope, state, catalog):
+    if fewer_than_we_said(db, scope, state, catalog) or wanted_each_different(db, scope, state):
         return dict(staff=True)
     pieces = sum(int(line.get('quantity') or 1) for line in state.get('cart') or [])
     rows = [(key, json.loads(payload)) for key, payload in db.execute(
@@ -458,7 +478,8 @@ def missing_second_child(db, scope, state: dict, catalog=None) -> dict | None:
         if _BOTH_RE.search(later) or insists_on_two(later):
             return dict(staff=True)
         if len(set(product_variants.child_ages(later))) == 1:
-            return None
+            # «الثانيه عمر ١٤» corrects the second piece; it does not drop the first.
+            return dict(staff=True) if re.search(r'(?<!\w)و?ل?(?:ال)?ثاني[هة](?!\w)', later) else None
         # «بس كون نفس الصورة» answers neither: ask once more, never book half the order.
         asked = db.execute("""SELECT COUNT(*) FROM sales_v2_outbox
             WHERE scope=? AND json_extract(payload,'$.two_children_check')""", (scope.key,)).fetchone()[0]
