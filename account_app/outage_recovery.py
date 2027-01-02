@@ -95,6 +95,17 @@ def close_answered(module, db, store_id):
     db.commit()
 
 
+def _staff_answered(module, db, store_id, sender_id, now):
+    """Staff answered from the Facebook app meanwhile: nothing is waiting, and the note is done."""
+    latest = module.latest_incoming_message(db, sender_id)
+    if not module.staff_sale._page_replies(db, store_id, sender_id, latest['created_at'], now.isoformat()):
+        return False
+    db.execute("UPDATE human_reviews SET status='reviewed',replied_at=? WHERE sender_id=? AND store_id=? AND status='pending'"
+               " AND reason LIKE ?", (module.now_baghdad_iso(), sender_id, store_id, LIKE))
+    db.commit()
+    return True
+
+
 def service_is_back(module, db):
     """A low balance refuses by max_tokens, so ask for as many as a real reply does."""
     try:
@@ -141,15 +152,21 @@ def tick(module, db, store_id, now=None):
     waiting = candidates(module, db, store_id, now)
     if not waiting or not service_is_back(module, db):
         return 0
-    for place, (sender_id, incoming_id, used) in enumerate(waiting[:BATCH]):
+    place = 0
+    for sender_id, incoming_id, used in waiting:
+        if place >= BATCH:
+            break
+        if _staff_answered(module, db, store_id, sender_id, now):
+            continue
         route = module.sales_runtime_live.route(db, sender_id)
         module.ai_jobs.enqueue(
             db, store_id, sender_id, 'resume',
             dict(incoming_id=incoming_id, control_revision=route['control_revision'] if route else None,
                  outage_recovery=True),
             f'outage:{incoming_id}:{used + 1}', delay=place * 5)
-    print(f'[OutageRecovery] store={store_id} queued={len(waiting[:BATCH])}', flush=True)
-    return len(waiting[:BATCH])
+        place += 1
+    print(f'[OutageRecovery] store={store_id} queued={place}', flush=True)
+    return place
 
 
 def loop(module, interval=120):
