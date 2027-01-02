@@ -16,6 +16,7 @@ CHECKOUT_REASON = '🔥 حجز جاهز: الزبون أرسل الرقم وما
 OWN_NOTES = ('مراجعة تقنية بعد استنفاد تصحيح القرار%', 'سؤال قياس يحتاج جواب الموظفة%', 'AI متوقف (ai_globally_disabled)%')
 PROBE_SECONDS = 60
 _last_probe = 0.0
+_started = False
 WINDOW_HOURS = 12
 MAX_ATTEMPTS = 2
 BATCH = 10
@@ -114,8 +115,17 @@ def service_is_back(module, db):
 
 def credit_out(module, db):
     """Owner's rule: no credit, no automatic message of any kind. Asks the service once a minute."""
-    global _last_probe
-    if not module.ai_transport.credit_refused():
+    global _last_probe, _started
+    refused = module.ai_transport.credit_refused()
+    if not refused and not _started:
+        # A restart forgets that the credit ran out; the customers still waiting for it say so.
+        since = datetime.now(module.sales_intelligence.BAGHDAD) - timedelta(hours=WINDOW_HOURS)
+        refused = db.execute("SELECT 1 FROM human_reviews WHERE status='pending' AND reason LIKE ? AND created_at>=? LIMIT 1",
+                             (f'%{CREDIT_REASON}', since.isoformat())).fetchone() is not None
+        if refused:
+            module.ai_transport.remember_credit_refused()
+    _started = True
+    if not refused:
         return False
     if time.monotonic() - _last_probe < PROBE_SECONDS:
         return True

@@ -43,6 +43,12 @@ def reset_billing_cooldown():
         _credit_refused = False
 
 
+def remember_credit_refused():
+    global _credit_refused
+    with _billing_lock:
+        _credit_refused = True
+
+
 def credit_refused():
     return _credit_refused
 
