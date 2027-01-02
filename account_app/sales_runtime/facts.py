@@ -60,6 +60,11 @@ def product_fact(product,field):
             options = list(dict.fromkeys(row[key] for row in rows if row[key]))
         return dict(field=field, value='، '.join(options) if options else 'ماكو خيارات متوفرة حالياً')
     if field=='sizes' and product.get('size_system')=='none':return dict(field='size_system',value='none')
+    if field == 'sizes' and re.fullmatch(r'\d{1,3}(?:\s*[،,]\s*\d{1,3})+', str(product.get('sizes') or '').strip()):
+        # «1، 2، 3» on a child's card is the answer itself, not a missing fact.
+        listed = list(dict.fromkeys(int(n) for n in re.findall(r'\d+', str(product['sizes']))))
+        years = ' سنوات' if max(listed) <= 17 and product.get('audience') in {'girls', 'boys', 'children'} else ''
+        return dict(field=field, value='، '.join(map(str, sorted(listed))) + years)
     if field=='fabric':value=customer_copy.fact(product.get('fabric'))
     elif field in {'length','width','thigh_width'}:value=sales_strategy.measurement_fact(product,field)
     elif field=='season':value=sales_answers.season_fact(product)

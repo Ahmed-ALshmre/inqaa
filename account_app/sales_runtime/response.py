@@ -58,6 +58,19 @@ def refused_order_complaint(messages):
                 and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|ممكن|شكد|شنو|شوكت|احجز\w*|ثبت\w*|ابدل\w*|دز\w*|عندكم|عدكم)(?!\w)', text))
 
 
+def refused_for_mourning(messages):
+    """«والله صارت عدنه فاتحه» answering our «بلغونا رفضتوا الطلب»: condolences, never more models."""
+    said = []
+    for message in reversed(messages):
+        if message.get('actor') != 'customer':
+            text = checkout.normalized(' '.join(reversed(said)))
+            return 'رفضتوا الطلب' in checkout.normalized(message.get('text') or '') and bool(re.search(
+                r'(?<!\w)(?:صار\w*|عد?ن\w*|عند\w*)\s+(?:\w+\s+)?(?:ال)?فاتح[هة](?!\w)|(?<!\w)(?:وفا[هة]|توف[يىه]\w*|المرحوم\w*)(?!\w)', text)
+                and not re.search(r'[؟?]|(?<!\w)(?:اريد|رايد[هة]?|شكد|احجز\w*|ثبت\w*)(?!\w)', text))
+        said.append(str(message.get('text') or ''))
+    return False
+
+
 def question_before_photo(messages):
     """Recover the question a new photo answers, stopping at a real prior answer."""
     for message in reversed(messages[:-1][-8:]):
@@ -1361,6 +1374,10 @@ class Responses:
                 and snap['data'].get('media_observations', {}).get(str(turn_id), {}).get('status') == 'matched'):
             current = question_before_photo(messages)
         clean = checkout.normalized(current).strip(' .،!؟?')
+        if mode in {'continue', 'media_unresolved'} and refused_for_mourning(messages):
+            male = self._customer_gender(scope, current, messages) == 'male'
+            return self.save(scope, key, reply_key, turn_id, snap['version'], [dict(type='text', text=(
+                f'البقاء لله، الله يرحمه ويصبركم. ولا يهم{"ك أخي" if male else "ج عيوني"} أبد بخصوص الطلب.'))])
         if mode == 'continue' and refused_order_complaint(messages):
             # Why the order was sent back, not a price or size question about a new one.
             g_ref = self._customer_gender(scope, current, messages)

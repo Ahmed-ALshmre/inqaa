@@ -3,7 +3,7 @@ import json
 import re
 from copy import copy
 
-from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_variants, variant_inventory
+from .. import catalog_profile, checkout, child_size_index, customer_copy, pricing, product_albums, product_variants, variant_inventory
 from .intent import is_scope_closed
 from .wording import quote_amounts
 
@@ -349,9 +349,57 @@ _BOTH_MODELS_RE = re.compile(r'(?<!\w)(?:نعتمد|[ان]ثبت\w*)\s+(?:(?:ه�
 _TAKEN_BACK_RE = re.compile(r'(?<!\w)(?:شيل\w*|الغ\w*|لغ\w*|بدون|بلا|ما\s*[ان]?ريد\w*)(?!\w)')
 
 
+def _named_at_price(catalog, words, amount):
+    """The one available model our sentence named by its own word or colour at this price."""
+    tokens = {re.sub(r'^و?(?:ال)?', '', word) for word in re.findall(r'\w+', words)}
+    colours, found = set(product_variants.requested(words)['colors']), []
+    for product in catalog.products.values():
+        if product.get('status', 'active') != 'active' or product_albums.stock_state(product) != 'available':
+            continue
+        try:
+            units, price, _ = pricing.terms(product)
+        except ValueError:
+            continue
+        name = {re.sub(r'^ال', '', word) for word in checkout.normalized(product.get('product_name') or '').split()[1:]}
+        if units == 1 and price == amount and (
+                {w for w in name if len(w) > 2} & tokens or colours & set(product_variants.colors(product.get('colors')))):
+            found.append(product)
+    return found[0] if len(found) == 1 else None
+
+
+def agreed_two_models(db, scope, catalog) -> list[dict]:
+    """«الخضراء بـ 18 ألف والكاروهات بـ 12 ألف، مجموعهن 30 ألف، نثبتلج القطعتين؟» and they went on with both."""
+    replies = {}
+    for key, text in db.execute("""SELECT reply_key,json_extract(payload,'$.text') FROM sales_v2_outbox
+            WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 20""", (scope.key,)).fetchall():
+        replies.setdefault(key, []).insert(0, checkout.normalized(text or ''))
+    for key, texts in replies.items():
+        said, turn = ' '.join(texts), re.search(r':(\d+)', key)
+        amounts = list(re.finditer(r'(?<!\d)(\d{1,3})\s*الف(?!\w)', said))
+        if (not turn or len(amounts) != 3 or not re.search(r'(?<!\w)(?:ال)?قطعتين(?!\w)', said)
+                or int(amounts[0][1]) + int(amounts[1][1]) != int(amounts[2][1])):
+            continue
+        pair = [_named_at_price(catalog, said[start:hit.start()], int(hit[1]) * 1000)
+                for start, hit in ((0, amounts[0]), (amounts[0].end(), amounts[1]))]
+        if None in pair or pair[0]['product_id'] == pair[1]['product_id']:
+            return []
+        later = [checkout.normalized(json.loads(row[0]).get('text') or '') for row in db.execute(
+            """SELECT payload FROM sales_v2_events WHERE scope=? AND kind='message' AND actor='customer'
+               AND id>? ORDER BY id""", (scope.key, int(turn[1])))]
+        words = ' '.join(later)
+        both = (_TWO_NAMED_RE.search(words) or re.search(rf'(?<!\d){amounts[2][1]}\s*الف(?!\w)', words)
+                or next((checkout.is_confirmation(text) for text in later if text.strip()), False))
+        refused = _ONE_PIECE_RE.search(words) or _TAKEN_BACK_RE.search(words) or _SINGLE_RE.search(words)
+        return pair if both and not refused else []
+    return []
+
+
 def fewer_than_we_said(db, scope, state: dict, catalog=None) -> bool:
     """We told the customer «صار طلبك 4 قطع» and the cart about to be booked holds fewer."""
     cart = state.get('cart') or []
+    if catalog and len(cart) == 1 and int(cart[0].get('quantity') or 1) == 1 and cart[0].get('product_id') in {
+            product['product_id'] for product in agreed_two_models(db, scope, catalog)}:
+        return True
     names = {pid: p.get('product_name') for pid, p in (catalog.products if catalog else {}).items()}
     rows = db.execute("""SELECT reply_key,json_extract(payload,'$.text') FROM sales_v2_outbox
         WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 12""", (scope.key,)).fetchall()

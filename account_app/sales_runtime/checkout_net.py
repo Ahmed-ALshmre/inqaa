@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from .cart import CartService
 from .intent import explicit_cancellation, purchase_declined
 from .contracts import BusinessChoice, ServiceRequired
+from .second_item import agreed_two_models
 from .store import Conflict, digest
 from .. import checkout, customer_copy, pricing, product_albums, product_variants
 from ..outage_recovery import CHECKOUT_REASON as REASON
@@ -247,8 +248,9 @@ def accepted_line(db, scope, text):
         return []
     row = db.execute("SELECT payload FROM sales_v2_outbox WHERE scope=? AND status='accepted' ORDER BY id DESC LIMIT 1",
                      (scope.key,)).fetchone()
-    line = json.loads(row[0]).get('checkout_net_line') if row else None
-    return [line] if line else []
+    part = json.loads(row[0]) if row else {}
+    line = part.get('checkout_net_line')
+    return part.get('checkout_net_lines') or ([line] if line else [])
 
 
 def confirmed_stated_line(db, scope, catalog, state, text):
@@ -264,6 +266,15 @@ def confirmed_stated_line(db, scope, catalog, state, text):
         return []
     line = stated_line(catalog, product, customer_words(db, scope))
     return [line] if line else []
+
+
+def agreed_lines(db, scope, catalog, text=None):
+    """Both models they took at a quoted total, each complete from their own words; with `text`, only once the phone is in it."""
+    if text is not None and not checkout.phone_number(text):
+        return []
+    pair = agreed_two_models(db, scope, catalog)
+    lines = [stated_line(catalog, product, customer_words(db, scope)) for product in pair]
+    return [] if None in lines else lines
 
 
 def customer_words(db, scope):
@@ -340,6 +351,11 @@ class CheckoutNet:
             catalog.products.get(state['focus_product_id'])
         line_ready = stated_line(catalog, candidate, said) if candidate else None
         question, field = next_question(state, catalog, missing, said, gender, shown, line_ready)
+        both = [] if state.get('cart') or field != 'purchase_intent' else agreed_lines(self.store.db, scope, catalog)
+        if both:
+            # They took two models at a total we quoted: name both, never only the last one discussed.
+            you = 'ك' if gender == 'male' else 'ج'
+            question = f'وصلتني بيانات{you} 🌷 أثبتل{you} {" و".join(described(catalog, line) for line in both)} هسه؟'
         repeats = sum(p['question_field'] == field for p in asked)
         if repeats >= 2:
             return
@@ -348,7 +364,9 @@ class CheckoutNet:
         part = dict(type='text', text=question, question_field=field, question_key=field)
         if field == 'product' and shown:
             part['offered_single_product'] = shown['product_id']
-        if field == 'purchase_intent' and line_ready:
+        if both:
+            part['checkout_net_lines'] = both
+        elif field == 'purchase_intent' and line_ready:
             part['checkout_net_line'] = line_ready
         elif field == 'purchase_intent' and state.get('cart'):
             part['cart_key'] = digest(state['cart'])  # «تمام» accepts exactly this cart.
